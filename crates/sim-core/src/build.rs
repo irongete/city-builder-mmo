@@ -14,6 +14,7 @@ use crate::time::{GameTime, HOUR, MINUTE};
 pub const ROAD_COST_PER_M: i64 = 10 * 100;
 pub const SCHOOL_COST: i64 = 50_000 * 100;
 pub const PARK_COST: i64 = 10_000 * 100;
+pub const FIRE_STATION_COST: i64 = 40_000 * 100;
 /// Cada cuánto llegan inmigrantes y se busca trabajo.
 pub const GROWTH_TICK_S: u32 = 15 * MINUTE;
 
@@ -55,6 +56,7 @@ pub fn build_time(kind: BuildingKind) -> u32 {
         BuildingKind::Shop | BuildingKind::Office => 45 * MINUTE,
         BuildingKind::School => HOUR,
         BuildingKind::Park => 20 * MINUTE,
+        BuildingKind::FireStation => HOUR,
         _ => 0,
     }
 }
@@ -148,6 +150,7 @@ impl Sim {
                             | BuildingKind::Office
                             | BuildingKind::School
                             | BuildingKind::Park
+                            | BuildingKind::FireStation
                     )
                 {
                     return Err("Solar no válido".into());
@@ -162,6 +165,7 @@ impl Sim {
                 let cost = match kind {
                     BuildingKind::School => SCHOOL_COST,
                     BuildingKind::Park => PARK_COST,
+                    BuildingKind::FireStation => FIRE_STATION_COST,
                     _ => 0,
                 };
                 if c.treasury < cost {
@@ -182,6 +186,7 @@ impl Sim {
                     BuildingKind::Shop => "Comercio",
                     BuildingKind::Office => "Oficinas",
                     BuildingKind::Park => "Parque",
+                    BuildingKind::FireStation => "Parque de bomberos",
                     _ => "Colegio",
                 };
                 let paid = if cost > 0 {
@@ -237,7 +242,12 @@ impl Sim {
             } else {
                 1.0
             };
-            if !rng.chance(0.7 * park * tax_appeal(b.income_tax_pct, b.sales_tax_pct)) {
+            let fire = if self.city.fire_station_near(home) != NONE {
+                1.15
+            } else {
+                1.0
+            };
+            if !rng.chance(0.7 * park * fire * tax_appeal(b.income_tax_pct, b.sales_tax_pct)) {
                 continue;
             }
             let new = self.city.add_household(home, &mut rng, true);

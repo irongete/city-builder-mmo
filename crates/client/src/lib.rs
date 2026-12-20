@@ -249,7 +249,7 @@ impl App {
         // Solares y edificios, girados hacia su calle.
         let half = 8.0 * s;
         for lot in &l.lots {
-            let k = lot.kind & !(kind::UNDER_CONSTRUCTION | kind::CLOSING);
+            let k = lot.kind & !kind::FLAGS;
             if k == kind::VOID || k == kind::GATEWAY {
                 continue;
             }

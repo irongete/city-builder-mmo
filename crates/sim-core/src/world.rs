@@ -65,6 +65,7 @@ pub struct CityLayout {
 pub const KIND_UNDER_CONSTRUCTION: u8 = 0x80;
 /// Bit de `CityLayout::lots`: en demolición (esperando a que se vacíe).
 pub const KIND_CLOSING: u8 = 0x40;
+pub const KIND_FIRE: u8 = 0x20;
 
 impl WorldParams {
     pub fn city_size(&self, hex: u32) -> u32 {
@@ -141,6 +142,8 @@ pub struct CityReport {
     pub demand_shops: u32,
     pub demand_jobs: u32,
     pub demand_parks: u32,
+    /// Vecinos cuya casa queda fuera del alcance de los bomberos.
+    pub demand_fire: u32,
 }
 
 enum Reply {
@@ -277,6 +280,9 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                 for &b in &c.closing {
                     kinds[b as usize] |= KIND_CLOSING;
                 }
+                for &(b, _, _) in &c.fires {
+                    kinds[b as usize] |= KIND_FIRE;
+                }
                 tx.send(Reply::Layout(CityLayout {
                     hex,
                     size: c.size,
@@ -305,8 +311,9 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                         let c = &s.city;
                         let rs = &c.roads.stats;
                         let free_homes = seats(c, BuildingKind::Residential);
-                        let free_jobs =
-                            seats(c, BuildingKind::Shop) + seats(c, BuildingKind::Office);
+                        let free_jobs = seats(c, BuildingKind::Shop)
+                            + seats(c, BuildingKind::Office)
+                            + seats(c, BuildingKind::FireStation);
                         let unemployed = (0..c.num_citizens())
                             .filter(|&i| {
                                 c.c_flags[i] == 0
@@ -354,6 +361,22 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                             },
                             demand_shops: c.budget.unmet_leisure[0].max(c.budget.unmet_leisure[1]),
                             demand_jobs: unemployed.saturating_sub(free_jobs as u32),
+                            demand_fire: {
+                                let covered: Vec<bool> = (0..c.num_buildings() as u32)
+                                    .map(|b| {
+                                        c.b_kind[b as usize] == BuildingKind::Residential as u8
+                                            && c.fire_station_near(b) != NONE
+                                    })
+                                    .collect();
+                                (0..c.num_citizens())
+                                    .filter(|&i| {
+                                        c.c_flags[i] == 0
+                                            && c.c_home_hex[i] == c.hex
+                                            && (c.c_home[i] as usize) < covered.len()
+                                            && !covered[c.c_home[i] as usize]
+                                    })
+                                    .count() as u32
+                            },
                             demand_parks: {
                                 let near: Vec<bool> = (0..c.num_buildings() as u32)
                                     .map(|b| {
@@ -1192,7 +1215,7 @@ mod tests {
                         && (l.lots[b as usize].0.x - 450.0).abs() < 30.0
                 })
                 .collect();
-            for (k, &b) in lots[..lots.len() - 2].iter().enumerate() {
+            for (k, &b) in lots[..lots.len() - 3].iter().enumerate() {
                 let kind = match k % 4 {
                     0 | 1 => BuildingKind::Residential,
                     2 => BuildingKind::Office,
@@ -1216,6 +1239,17 @@ mod tests {
                 },
             )
             .unwrap();
+            // Solo la ciudad 0 tiene bomberos.
+            if hex == 0 {
+                w.order(
+                    hex,
+                    Order::Zone {
+                        lot: lots[lots.len() - 3],
+                        kind: BuildingKind::FireStation,
+                    },
+                )
+                .unwrap();
+            }
         }
         let mut last = (0i64, 0i64);
         for d in [1u32, 2, 3, 6, 10, 20] {
@@ -1254,10 +1288,28 @@ mod tests {
             );
             assert!(b.yesterday[crate::city::BUDGET_INCOME_TAX] > 0);
             assert!(b.yesterday[crate::city::BUDGET_ROADS] < 0);
-            assert!(b.yesterday[crate::city::BUDGET_SCHOOLS] < 0);
+            // (En la ciudad sin bomberos el colegio puede haber ardido.)
+            assert!(r.hex == 1 || b.yesterday[crate::city::BUDGET_SCHOOLS] < 0);
             assert!(b.yesterday[crate::city::BUDGET_PARKS] < 0);
             assert!(r.stats.park_visits > 0, "nadie va al parque");
         }
+        for r in &rep {
+            eprintln!(
+                "  ciudad {}: incendios {}, apagados {}, edificios perdidos {}; sin bomberos cerca {}",
+                r.hex, r.stats.fires, r.stats.fires_put_out, r.stats.buildings_burned, r.demand_fire
+            );
+        }
+        assert!(
+            rep[0].stats.fires_put_out > 0,
+            "los bomberos no han apagado nada"
+        );
+        // (Alguno puede perderse antes de que el parque de bomberos tenga plantilla.)
+        assert!(rep[0].stats.fires_put_out > 3 * rep[0].stats.buildings_burned);
+        assert!(
+            rep[1].stats.buildings_burned > 0,
+            "sin bomberos no arde nada"
+        );
+        assert!(rep[0].budget.yesterday[crate::city::BUDGET_FIRE] < 0);
         // Con impuestos altos se cobra más por cada euro de sueldo.
         let per_wage =
             |r: &CityReport| r.budget.yesterday[0] as f64 / r.stats.wages_paid.max(1) as f64;

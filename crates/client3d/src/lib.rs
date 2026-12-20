@@ -149,6 +149,7 @@ impl Tool {
             "office" => Tool::Zone(kind::OFFICE),
             "school" => Tool::Zone(kind::SCHOOL),
             "park" => Tool::Zone(kind::PARK),
+            "fire" => Tool::Zone(kind::FIRE_STATION),
             _ => Tool::Look,
         }
     }
@@ -164,6 +165,7 @@ impl Tool {
             Tool::Zone(kind::SHOP) => "shop",
             Tool::Zone(kind::OFFICE) => "office",
             Tool::Zone(kind::PARK) => "park",
+            Tool::Zone(kind::FIRE_STATION) => "fire",
             Tool::Zone(_) => "school",
         }
     }
@@ -666,10 +668,11 @@ fn rebuild_city(
         );
     }
     let construction = shape(&cat.construction, &assets, &mut meshes, &mut mats);
+    let flames = shape(&cat.fire, &assets, &mut meshes, &mut mats);
     let empty = shape(&cat.empty_lot, &assets, &mut meshes, &mut mats);
     let show_empty = matches!(tool.tool, Tool::Zone(_));
     for (i, lot) in l.lots.iter().enumerate() {
-        let k = lot.kind & !(kind::UNDER_CONSTRUCTION | kind::CLOSING);
+        let k = lot.kind & !kind::FLAGS;
         let p = V2::new(lot.pos[0], lot.pos[1]);
         if k == kind::VOID {
             continue;
@@ -687,10 +690,16 @@ fn rebuild_city(
             place(&mut commands, &construction, p, lot.rot, ());
             continue;
         }
+        if lot.kind & kind::FIRE != 0 {
+            // Llamas: una forma del catálogo que envuelve el edificio.
+            place(&mut commands, &flames, p, lot.rot, ());
+        }
         let name = if k == kind::GATEWAY {
             "gateway"
         } else if k == kind::PARK {
             "park"
+        } else if k == kind::FIRE_STATION {
+            "fire_station"
         } else {
             names.get(k as usize).copied().unwrap_or("residential")
         };
@@ -884,6 +893,7 @@ fn tools(
         (KeyCode::Digit9, Tool::Zone(kind::SCHOOL)),
         (KeyCode::Digit0, Tool::Demolish),
         (KeyCode::KeyP, Tool::Zone(kind::PARK)),
+        (KeyCode::KeyB, Tool::Zone(kind::FIRE_STATION)),
     ];
     for (k, t) in shortcuts {
         if keys.just_pressed(k) {
@@ -1145,6 +1155,7 @@ fn tools(
                 kind::SHOP => "Comercio · arrastra para pintar solares",
                 kind::OFFICE => "Oficinas · arrastra para pintar solares",
                 kind::PARK => "Parque (10.000 €) · clic en un solar",
+                kind::FIRE_STATION => "Bomberos (40.000 €) · cubren 1,5 km · clic en un solar",
                 _ => "Colegio (50.000 €) · clic en un solar",
             };
             web::set_html("tip", tip);
@@ -1176,7 +1187,7 @@ fn tools(
             }
             if buttons.pressed(MouseButton::Left) {
                 // Un colegio por clic; las zonas se pintan arrastrando.
-                let only_one = k == kind::SCHOOL || k == kind::PARK;
+                let only_one = k == kind::SCHOOL || k == kind::PARK || k == kind::FIRE_STATION;
                 if only_one && !buttons.just_pressed(MouseButton::Left) {
                     return;
                 }
@@ -1317,7 +1328,7 @@ fn pick_building(
         let t = (h as f32 - ray.origin.y) / ray.direction.y;
         let p = ray.origin + *ray.direction * t;
         for (i, x) in l.lots.iter().enumerate() {
-            let k = x.kind & !(kind::UNDER_CONSTRUCTION | kind::CLOSING);
+            let k = x.kind & !kind::FLAGS;
             if k == kind::EMPTY
                 || k == kind::VOID
                 || k == kind::GATEWAY
@@ -1355,7 +1366,7 @@ fn budget_panel(st: &CityStats) {
     };
     web::set_html("tax-income", &format!("{} %", st.income_tax_pct));
     web::set_html("tax-sales", &format!("{} %", st.sales_tax_pct));
-    for i in 0..5 {
+    for i in 0..6 {
         web::set_html(&format!("b{i}t"), &money(st.budget_today[i]));
         web::set_html(&format!("b{i}y"), &money(st.budget_yesterday[i]));
     }
@@ -1368,6 +1379,7 @@ fn budget_panel(st: &CityStats) {
         ("d-shops", st.demand_shops),
         ("d-jobs", st.demand_jobs),
         ("d-parks", st.demand_parks),
+        ("d-fire", st.demand_fire),
     ] {
         let w = (n as f32 / scale).min(1.0) * 100.0;
         web::set_style(id, "width", &format!("{w:.0}%"));
@@ -1506,6 +1518,10 @@ fn hud(mut view: ResMut<View>) {
             thousands(st.free_school_seats as i64),
         ));
         html.push_str(&row("En paro", thousands(st.unemployed as i64)));
+        html.push_str(&row(
+            "Incendios apagados / perdidos",
+            format!("{} / {}", st.fires_put_out, st.buildings_burned),
+        ));
         html.push_str(&row(
             "Inmigrantes llegados",
             thousands(st.immigrants as i64),

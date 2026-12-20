@@ -44,10 +44,17 @@ pub enum BuildingKind {
     Void = 6,
     /// Parque: ocio gratis que paga la ciudad.
     Park = 7,
+    /// Parque de bomberos: puestos pagados por la ciudad; apaga los incendios cercanos.
+    FireStation = 8,
 }
-pub const NUM_KINDS: usize = 8;
+pub const NUM_KINDS: usize = 9;
 
 impl BuildingKind {
+    /// ¿Da puestos de trabajo a adultos?
+    pub fn is_workplace(self) -> bool {
+        matches!(self, Self::Shop | Self::Office | Self::FireStation)
+    }
+
     pub fn from_u8(v: u8) -> Self {
         match v {
             0 => Self::Residential,
@@ -57,6 +64,7 @@ impl BuildingKind {
             4 => Self::Empty,
             5 => Self::Gateway,
             7 => Self::Park,
+            8 => Self::FireStation,
             _ => Self::Void,
         }
     }
@@ -75,7 +83,15 @@ pub const BUDGET_SALES_TAX: usize = 1;
 pub const BUDGET_ROADS: usize = 2;
 pub const BUDGET_SCHOOLS: usize = 3;
 pub const BUDGET_PARKS: usize = 4;
-pub const BUDGET_LINES: usize = 5;
+pub const BUDGET_FIRE: usize = 5;
+pub const BUDGET_LINES: usize = 6;
+
+/// Hasta dónde llegan a tiempo los bomberos (m).
+pub const FIRE_COVER_M: f32 = 1500.0;
+/// Probabilidad de que un edificio empiece a arder en un día.
+pub const FIRE_CHANCE_PER_DAY: f32 = 1.0 / 300.0;
+/// Coste fijo diario de un parque de bomberos además de los sueldos (céntimos).
+pub const FIRE_STATION_UPKEEP_DAY: i64 = 10_000;
 
 /// Distancia que la gente está dispuesta a andar hasta un parque (m).
 pub const PARK_WALK_M: f32 = 600.0;
@@ -251,6 +267,8 @@ pub struct City {
     pub next_household: u32,
     /// Edificios en demolición: no admiten a nadie nuevo y se derriban cuando se vacían.
     pub closing: Vec<u32>,
+    /// Incendios en curso: (edificio, hora a la que se apaga o se derrumba, apagado a tiempo).
+    pub fires: Vec<(u32, u32, bool)>,
     /// Puestos libres en las ciudades vecinas, según el último mercado de trabajo.
     pub jobs_nearby: u32,
     pub budget: Budget,
@@ -789,6 +807,7 @@ impl City {
             external_net: 0,
             next_household: household,
             closing: Vec::new(),
+            fires: Vec::new(),
             jobs_nearby: 0,
             budget: Budget::default(),
             services_owed: 0,
@@ -843,6 +862,23 @@ impl City {
             let d = self.bdist(b, p);
             if d < best.0 && self.b_visitors[p as usize] < self.b_leisure_cap[p as usize] {
                 best = (d, p);
+            }
+        }
+        best.1
+    }
+
+    /// Parque de bomberos con gente contratada más cercano a `b` dentro de su alcance.
+    pub fn fire_station_near(&self, b: u32) -> u32 {
+        let mut best = (FIRE_COVER_M, NONE);
+        for s in 0..self.num_buildings() {
+            if self.b_kind[s] == BuildingKind::FireStation as u8
+                && self.b_used[s] > 0
+                && self.b_capacity[s] > 0
+            {
+                let d = self.bdist(b, s as u32);
+                if d < best.0 {
+                    best = (d, s as u32);
+                }
             }
         }
         best.1
@@ -936,6 +972,7 @@ impl City {
             external_net: 0,
             next_household: 0,
             closing: Vec::new(),
+            fires: Vec::new(),
             jobs_nearby: 0,
             budget: Budget::default(),
             services_owed: 0,
@@ -969,6 +1006,10 @@ impl City {
                 self.b_leisure_cap[i] = rng.range(60, 150) as u16;
                 self.parks.push(n);
             }
+            BuildingKind::FireStation => {
+                self.b_capacity[i] = rng.range(12, 20);
+                self.b_wage[i] = rng.range(11000, 15000);
+            }
             _ => {}
         }
         if matches!(
@@ -992,7 +1033,7 @@ impl City {
         let mut best_d = f32::MAX;
         for b in 0..self.num_buildings() {
             let ok = match BuildingKind::from_u8(self.b_kind[b]) {
-                BuildingKind::Shop | BuildingKind::Office => !school,
+                k if k.is_workplace() => !school,
                 BuildingKind::School => school,
                 _ => false,
             };

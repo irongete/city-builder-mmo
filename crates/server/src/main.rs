@@ -101,7 +101,7 @@ fn to_core(o: &Order) -> Option<build::Order> {
         Order::DemolishRoad { edge } => build::Order::DemolishRoad { edge },
         Order::SetTaxes { income, sales } => build::Order::SetTaxes { income, sales },
         Order::Zone { lot, kind } => {
-            if kind > 3 && kind != 7 {
+            if kind > 3 && kind != 7 && kind != 8 {
                 return None;
             }
             build::Order::Zone {
@@ -307,6 +307,10 @@ fn simulate(mut world: World, sh: Arc<Shared>, speed: f32, orders: mpsc::Receive
                     demand_shops: r.demand_shops,
                     demand_jobs: r.demand_jobs,
                     demand_parks: r.demand_parks,
+                    demand_fire: r.demand_fire,
+                    fires: r.stats.fires as u32,
+                    fires_put_out: r.stats.fires_put_out as u32,
+                    buildings_burned: r.stats.buildings_burned as u32,
                 })
                 .collect();
             let bytes = encode(&ServerMsg::Stats { cities: stats });

@@ -191,6 +191,9 @@ pub struct SimStats {
     pub hired_elsewhere: u64,
     pub tourist_trips: u64,
     pub park_visits: u64,
+    pub fires: u64,
+    pub fires_put_out: u64,
+    pub buildings_burned: u64,
     pub sales: i64,
     pub taxes: i64,
     pub sim_wall: Duration,
@@ -364,10 +367,8 @@ impl Sim {
             .collect();
         let seats = (0..c.num_buildings())
             .filter(|&b| {
-                matches!(
-                    crate::city::BuildingKind::from_u8(c.b_kind[b]),
-                    crate::city::BuildingKind::Shop | crate::city::BuildingKind::Office
-                ) && c.b_used[b] < c.b_capacity[b]
+                crate::city::BuildingKind::from_u8(c.b_kind[b]).is_workplace()
+                    && c.b_used[b] < c.b_capacity[b]
             })
             .map(|b| (b as u32, c.b_capacity[b] - c.b_used[b]))
             .collect();
@@ -479,6 +480,10 @@ impl Sim {
             if self.city.growth {
                 if t % HOUR == 0 {
                     self.pay_upkeep();
+                    self.start_fires(t);
+                }
+                if t % MINUTE == 0 && !self.city.fires.is_empty() {
+                    self.finish_fires(t);
                 }
                 if t % MINUTE == 0 && !self.city.pending_builds.is_empty() {
                     self.finish_builds(t);
@@ -526,6 +531,88 @@ impl Sim {
         c.budget.today[BUDGET_ROADS] -= roads;
         c.budget.today[BUDGET_SCHOOLS] -= schools;
         c.budget.today[BUDGET_PARKS] -= parks;
+        // Bomberos: la ciudad pone en su caja los sueldos de la gente contratada (dinero
+        // que se queda en el mundo) y paga aparte el mantenimiento del parque (sale fuera).
+        for b in 0..c.num_buildings() {
+            if c.b_kind[b] == crate::city::BuildingKind::FireStation as u8
+                && c.b_capacity[b] > 0
+                && !c.is_under_construction(b as u32)
+            {
+                let payroll = c.b_used[b] as i64 * c.b_wage[b] as i64 / 24;
+                let fixed = crate::city::FIRE_STATION_UPKEEP_DAY / 24;
+                c.treasury -= payroll + fixed;
+                c.b_cash[b] += payroll;
+                c.external_net -= fixed;
+                c.budget.today[crate::city::BUDGET_FIRE] -= payroll + fixed;
+            }
+        }
+    }
+
+    /// Cada hora puede empezar a arder algún edificio. Si hay bomberos con gente a menos de
+    /// FIRE_COVER_M, llegan por la calle y lo apagan; si no, el edificio se pierde.
+    fn start_fires(&mut self, t: GameTime) {
+        use crate::city::{BuildingKind, FIRE_CHANCE_PER_DAY};
+        let mut rng = Rng::new(hash3(
+            self.city.seed,
+            self.city.hex as u64 | 0xF1_0000_0000,
+            t as u64,
+        ));
+        for b in 0..self.city.num_buildings() as u32 {
+            let k = BuildingKind::from_u8(self.city.b_kind[b as usize]);
+            let flammable = matches!(
+                k,
+                BuildingKind::Residential
+                    | BuildingKind::Shop
+                    | BuildingKind::Office
+                    | BuildingKind::School
+            );
+            if !flammable || !rng.chance(FIRE_CHANCE_PER_DAY / 24.0) {
+                continue;
+            }
+            let c = &self.city;
+            if c.is_under_construction(b)
+                || c.closing.contains(&b)
+                || c.fires.iter().any(|f| f.0 == b)
+            {
+                continue;
+            }
+            let s = c.fire_station_near(b);
+            let fire = if s != NONE {
+                // Salen del parque y van por la calle: lo apagan 15 min después de llegar.
+                let (from, to) = (c.access(s), c.access(b));
+                let drive = self.city.roads.route_access(from, to).min(30 * MINUTE);
+                (b, t + 5 * MINUTE + drive + 15 * MINUTE, true)
+            } else {
+                (b, t + 30 * MINUTE, false)
+            };
+            self.city.fires.push(fire);
+            self.stats.fires += 1;
+            self.layout_dirty = true;
+        }
+    }
+
+    /// Termina los incendios cuya hora ha llegado: apagados o con el edificio perdido.
+    fn finish_fires(&mut self, t: GameTime) {
+        let mut k = 0;
+        while k < self.city.fires.len() {
+            let (b, at, saved) = self.city.fires[k];
+            if at > t {
+                k += 1;
+                continue;
+            }
+            self.city.fires.swap_remove(k);
+            self.layout_dirty = true;
+            if saved {
+                self.stats.fires_put_out += 1;
+            } else {
+                // Se pierde: quien viva o trabaje allí se muda, se va o queda sin puesto.
+                let c = &self.city;
+                if !c.is_under_construction(b) && !c.closing.contains(&b) {
+                    self.stats.buildings_burned += 1;
+                    let _ = self.city.demolish_lot(b);
+                }
+            }
+        }
     }
 
     /// Cada empresa mira cada noche cómo le ha ido el día: si pierde dinero baja sueldos

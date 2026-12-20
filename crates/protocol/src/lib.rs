@@ -51,9 +51,10 @@ pub struct CityStats {
     pub hired_elsewhere: u32,
     pub income_tax_pct: u8,
     pub sales_tax_pct: u8,
-    /// Presupuesto en céntimos: renta, ventas, calles, colegios, parques (gastos en negativo).
-    pub budget_today: [i64; 5],
-    pub budget_yesterday: [i64; 5],
+    /// Presupuesto en céntimos: renta, ventas, calles, colegios, parques, bomberos
+    /// (gastos en negativo).
+    pub budget_today: [i64; 6],
+    pub budget_yesterday: [i64; 6],
     /// Demanda, en personas reales: puestos que esperan vecino porque no hay casa libre,
     /// ratos de ocio sin tienda (ayer) y parados sin ningún puesto libre.
     pub demand_homes: u32,
@@ -61,6 +62,11 @@ pub struct CityStats {
     pub demand_jobs: u32,
     /// Vecinos sin ningún parque a distancia de paseo de su casa.
     pub demand_parks: u32,
+    /// Vecinos cuya casa queda fuera del alcance de los bomberos.
+    pub demand_fire: u32,
+    pub fires: u32,
+    pub fires_put_out: u32,
+    pub buildings_burned: u32,
 }
 
 /// Tipos de edificio en `Lot::kind` (bit 0x80 = en obras).
@@ -75,6 +81,11 @@ pub mod kind {
     /// Solar anulado (no se dibuja).
     pub const VOID: u8 = 6;
     pub const PARK: u8 = 7;
+    pub const FIRE_STATION: u8 = 8;
+    /// Ardiendo ahora mismo.
+    pub const FIRE: u8 = 0x20;
+    /// Bits de estado (no forman parte del tipo).
+    pub const FLAGS: u8 = UNDER_CONSTRUCTION | CLOSING | FIRE;
     pub const UNDER_CONSTRUCTION: u8 = 0x80;
     /// En demolición: se derriba cuando se vacía.
     pub const CLOSING: u8 = 0x40;

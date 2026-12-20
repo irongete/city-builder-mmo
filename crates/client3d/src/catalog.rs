@@ -15,6 +15,9 @@ pub struct Catalog {
     pub construction: Visual,
     /// Solar libre (se ve solo con las herramientas de zona).
     pub empty_lot: Visual,
+    /// Llamas encima de un edificio que arde.
+    #[serde(default = "default_fire")]
+    pub fire: Visual,
     pub roads: HashMap<String, RoadStyle>,
     pub vehicles: Vec<Visual>,
     /// Decoración que se coloca sola a lo largo de las calles (farolas, papeleras...).
@@ -89,6 +92,10 @@ pub struct Terrain {
     pub color: String,
     #[serde(default = "default_outside")]
     pub outside_color: String,
+}
+
+fn default_fire() -> Visual {
+    serde_json::from_str(r##"{ "box": [17, 16, 17], "color": "#ff6a1a", "alpha": 0.55 }"##).unwrap()
 }
 
 fn default_box() -> [f32; 3] {

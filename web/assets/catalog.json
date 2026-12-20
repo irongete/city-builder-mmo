@@ -26,11 +26,18 @@
         { "box": [3, 0.5, 1], "color": "#8b6b4a", "offset": [0, 0.3, 6] }
       ]}
     ],
+    "fire_station": [
+      { "box": [18, 8, 16], "color": "#c8352b", "parts": [
+        { "box": [3, 12, 3], "color": "#a52a22", "offset": [6, 0, -4] },
+        { "box": [8, 5, 0.4], "color": "#e8e8e8", "offset": [-3, 0, 8] }
+      ]}
+    ],
     "gateway": [
       { "box": [6, 14, 6], "color": "#ff5ccf" }
     ]
   },
   "construction": { "box": [15, 3, 15], "color": "#d9a441", "alpha": 0.55 },
+  "fire": { "box": [17, 16, 17], "color": "#ff6a1a", "alpha": 0.55 },
   "empty_lot": { "box": [17, 0.05, 17], "color": "#ffffff", "alpha": 0.16 },
   "roads": {
     "local":  { "width": 8,  "color": "#3b3f45", "sidewalk": 2.0, "sidewalk_color": "#9a9da1", "line_color": "" },

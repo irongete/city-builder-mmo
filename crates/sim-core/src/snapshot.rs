@@ -9,7 +9,7 @@ use crate::roads::Roads;
 use bytemuck::Pod;
 use std::time::{Duration, Instant};
 
-const MAGIC: &[u8; 8] = b"CBMMO\0v9";
+const MAGIC: &[u8; 8] = b"CBMMOv10";
 
 fn put<T: Pod>(out: &mut Vec<u8>, col: &[T]) {
     out.extend_from_slice(&(col.len() as u64).to_le_bytes());
@@ -62,6 +62,12 @@ pub fn save(city: &City, now: u32) -> (Vec<u8>, SnapshotReport) {
         .collect();
     put(&mut raw, &pending);
     put(&mut raw, &city.closing);
+    let fires: Vec<u32> = city
+        .fires
+        .iter()
+        .flat_map(|&(b, t, ok)| [b, t, ok as u32])
+        .collect();
+    put(&mut raw, &fires);
     let r = &city.roads;
     put(&mut raw, &r.node_pos);
     put(&mut raw, &r.edge_a);
@@ -152,6 +158,8 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
     let pending: Vec<u32> = take(&raw, &mut p);
     let pending_builds = pending.chunks(2).map(|c| (c[0], c[1])).collect();
     let closing = take(&raw, &mut p);
+    let fires_v: Vec<u32> = take(&raw, &mut p);
+    let fires = fires_v.chunks(3).map(|c| (c[0], c[1], c[2] != 0)).collect();
     let jobs_nearby = hdr[9] as u32;
     let size = f32::from_bits(hdr[8] as u32);
     let node_pos = take(&raw, &mut p);
@@ -269,6 +277,7 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
         external_net: treasury[1],
         next_household,
         closing,
+        fires,
         jobs_nearby,
         budget: crate::city::Budget::from_vec(&budget_v),
         services_owed: budget_v[budget_v.len() - 1],
