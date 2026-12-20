@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>City Builder MMO · visor</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1117; color: #e6edf3;
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #map { position: fixed; inset: 0; width: 100vw; height: 100vh; cursor: grab; }
+  #map:active { cursor: grabbing; }
+  .panel { position: fixed; background: rgba(13, 17, 23, 0.86); border: 1px solid #30363d;
+    border-radius: 10px; padding: 12px 14px; backdrop-filter: blur(6px); }
+  #hud { top: 16px; left: 16px; min-width: 270px; }
+  #hud .time { font-size: 22px; font-weight: 650; }
+  #hud .speed { color: #8b949e; margin-bottom: 8px; }
+  #hud table { border-collapse: collapse; width: 100%; }
+  #hud td { padding: 2px 0; }
+  #hud td:last-child { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; padding-left: 16px; }
+  #hud .legend { margin-top: 10px; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; color: #8b949e; font-size: 12px; }
+  #hud .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  #cities { top: 16px; right: 16px; display: flex; flex-direction: column; gap: 6px; }
+  #cities .title { color: #8b949e; font-size: 12px; margin-bottom: 2px; }
+  .city { background: #161b22; color: #e6edf3; border: 1px solid #30363d; border-radius: 8px;
+    padding: 6px 12px; text-align: left; font: inherit; cursor: pointer; }
+  .city small { display: block; color: #8b949e; font-size: 12px; }
+  .city.on { border-color: #58a6ff; background: #0d2a4a; }
+  #help { bottom: 16px; left: 16px; color: #8b949e; font-size: 12px; padding: 8px 12px; }
+</style>
+</head>
+<body>
+<canvas id="map"></canvas>
+<div id="hud" class="panel"><div class="time">Conectando…</div></div>
+<div id="cities" class="panel"></div>
+<div id="help" class="panel">Arrastra para moverte · rueda para hacer zoom · cada punto es un ciudadano real de camino a algún sitio</div>
+<script type="module">
+  import init from "./pkg/client.js";
+  init();
+</script>
+</body>
+</html>

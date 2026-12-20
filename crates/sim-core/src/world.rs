@@ -12,7 +12,7 @@
 
 use crate::city::{City, CityParams, ADULT_AGE, NONE, RETIRE_AGE};
 use crate::rng::{hash3, Rng};
-use crate::sim::{Sim, SimStats, Transfer, INTERCITY_TRAVEL_S};
+use crate::sim::{Sim, SimStats, Transfer, TripOut, INTERCITY_TRAVEL_S};
 use crate::snapshot;
 use crate::time::GameTime;
 use std::collections::HashMap;
@@ -33,6 +33,30 @@ pub struct WorldParams {
     pub congestion_refresh_s: u32,
     /// Uno de cada N traspasos se envía dos veces, para probar que no se duplica nadie.
     pub duplicate_every: u32,
+    /// Cada cuántos segundos de juego el coordinador revisa la carga y reparte (0 = nunca).
+    pub rebalance_every_s: u32,
+    /// Variación de tamaño entre ciudades: 0,5 → entre el 50 % y el 150 % de `citizens_per_city`.
+    pub size_variation: f32,
+    /// Guardar los viajes con su ruta para enseñarlos en el cliente.
+    pub record_trips: bool,
+}
+
+/// Lo que el cliente necesita para dibujar una ciudad.
+#[derive(Clone, Debug)]
+pub struct CityLayout {
+    pub hex: u32,
+    pub w: u32,
+    pub h: u32,
+    pub gateway: u32,
+    pub kinds: Vec<u8>,
+}
+
+impl WorldParams {
+    pub fn city_size(&self, hex: u32) -> u32 {
+        let frac = (hash3(self.seed, hex as u64, 0x512E) % 1000) as f32 / 999.0;
+        let f = 1.0 - self.size_variation + 2.0 * self.size_variation * frac;
+        ((self.citizens_per_city as f32) * f).max(1000.0) as u32
+    }
 }
 
 /// Ciudades en anillo: cada una es vecina de la anterior y la siguiente.
@@ -54,12 +78,16 @@ enum Cmd {
         tourism: f32,
         refresh: u32,
         stats: SimStats,
+        record_trips: bool,
     },
     Step {
         until: GameTime,
         inbox: Vec<Transfer>,
     },
     Release {
+        hex: u32,
+    },
+    Layout {
         hex: u32,
     },
     Report,
@@ -70,6 +98,7 @@ pub struct CityReport {
     pub hex: u32,
     pub fingerprint: u64,
     pub money: i64,
+    pub treasury: i64,
     pub present: usize,
     pub residents: usize,
     pub visitors: usize,
@@ -85,7 +114,11 @@ enum Reply {
     Stepped {
         outbox: Vec<Transfer>,
         busy: Duration,
+        /// Tiempo de CPU de cada ciudad en este paso: la carga que usa el coordinador.
+        city_busy: Vec<(u32, Duration)>,
+        trips: Vec<(u32, TripOut)>,
     },
+    Layout(CityLayout),
     Released {
         data: Vec<u8>,
         stats: SimStats,
@@ -107,10 +140,12 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                 tourism,
                 refresh,
                 stats,
+                record_trips,
             } => {
                 let (city, now, load) = snapshot::load(&data);
                 let hex = city.hex;
                 let mut sim = Sim::resume(city, now, refresh);
+                sim.record_trips = record_trips;
                 sim.neighbors = neighbors;
                 sim.tourism_chance = tourism;
                 sim.stats = stats;
@@ -126,13 +161,18 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                 let mut outbox = Vec::new();
                 let mut hexes: Vec<u32> = sims.keys().copied().collect();
                 hexes.sort_unstable();
+                let mut city_busy = Vec::with_capacity(hexes.len());
+                let mut trips = Vec::new();
                 for hex in hexes {
+                    let tc = Instant::now();
                     let sim = sims.get_mut(&hex).unwrap();
                     if let Some(v) = by_hex.remove(&hex) {
                         sim.deliver(v);
                     }
                     sim.run_until(until);
                     outbox.append(&mut sim.outbox);
+                    trips.extend(sim.trips_out.drain(..).map(|t| (hex, t)));
+                    city_busy.push((hex, tc.elapsed()));
                 }
                 assert!(
                     by_hex.is_empty(),
@@ -141,6 +181,8 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                 tx.send(Reply::Stepped {
                     outbox,
                     busy: t0.elapsed(),
+                    city_busy,
+                    trips,
                 })
                 .unwrap();
             }
@@ -154,6 +196,17 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                 })
                 .unwrap();
             }
+            Cmd::Layout { hex } => {
+                let c = &sims[&hex].city;
+                tx.send(Reply::Layout(CityLayout {
+                    hex,
+                    w: c.roads.w,
+                    h: c.roads.h,
+                    gateway: c.gateway,
+                    kinds: c.b_kind.clone(),
+                }))
+                .unwrap();
+            }
             Cmd::Report => {
                 let mut v: Vec<CityReport> = sims
                     .values()
@@ -164,6 +217,7 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                             hex: c.hex,
                             fingerprint: snapshot::fingerprint(c),
                             money: c.total_money(),
+                            treasury: c.treasury,
                             present: c.present(),
                             residents: c
                                 .c_flags
@@ -223,6 +277,20 @@ pub struct World {
     pub migrations: Vec<MigrationReport>,
     pub gen_time: Duration,
     pub cross_jobs: usize,
+    /// CPU acumulada por ciudad desde el último reparto.
+    pub city_cost: HashMap<u32, f64>,
+    last_rebalance: GameTime,
+    pub rebalances: Vec<RebalanceReport>,
+    /// Viajes registrados desde la última recogida (si `record_trips`).
+    pub trips: Vec<(u32, TripOut)>,
+}
+
+pub struct RebalanceReport {
+    pub at: GameTime,
+    /// Carga del worker más cargado dividida por la media, antes y después.
+    pub imbalance_before: f64,
+    pub imbalance_after: f64,
+    pub moves: Vec<(u32, u32, u32)>,
 }
 
 impl World {
@@ -237,7 +305,7 @@ impl World {
             let hs: Vec<_> = (0..p.cities)
                 .map(|hex| {
                     let cp = CityParams {
-                        citizens: p.citizens_per_city,
+                        citizens: p.city_size(hex),
                         seed: p.seed,
                         hex,
                     };
@@ -308,6 +376,7 @@ impl World {
             let mut sim = Sim::new(city, 0, p.congestion_refresh_s);
             sim.neighbors = neighbors(hex, p.cities);
             sim.tourism_chance = p.tourism_chance;
+            sim.record_trips = p.record_trips;
             workers[w as usize]
                 .tx
                 .send(Cmd::Adopt { sim: Box::new(sim) })
@@ -330,6 +399,10 @@ impl World {
             migrations: Vec::new(),
             gen_time,
             cross_jobs,
+            city_cost: HashMap::new(),
+            last_rebalance: 0,
+            rebalances: Vec::new(),
+            trips: Vec::new(),
         }
     }
 
@@ -349,9 +422,18 @@ impl World {
         let mut out = Vec::new();
         for w in &self.workers {
             match w.rx.recv().unwrap() {
-                Reply::Stepped { mut outbox, busy } => {
+                Reply::Stepped {
+                    mut outbox,
+                    busy,
+                    city_busy,
+                    trips,
+                } => {
+                    self.trips.extend(trips);
                     busy_max = busy_max.max(busy);
                     out.append(&mut outbox);
+                    for (hex, d) in city_busy {
+                        *self.city_cost.entry(hex).or_default() += d.as_secs_f64();
+                    }
                 }
                 _ => unreachable!(),
             }
@@ -377,6 +459,78 @@ impl World {
         self.steps += 1;
         self.step_busy_max.push(busy_max);
         self.wall += t0.elapsed();
+        let every = self.params.rebalance_every_s;
+        if every > 0 && self.now - self.last_rebalance >= every {
+            self.rebalance();
+            self.last_rebalance = self.now;
+            self.city_cost.clear();
+        }
+    }
+
+    fn worker_loads(&self) -> Vec<f64> {
+        let mut loads = vec![0.0; self.workers.len()];
+        for (hex, &(w, _)) in &self.directory {
+            loads[w as usize] += self.city_cost.get(hex).copied().unwrap_or(0.0);
+        }
+        loads
+    }
+
+    /// Reparto por carga medida: mueve ciudades del worker más cargado al menos cargado
+    /// mientras eso baje la carga máxima de forma apreciable.
+    pub fn rebalance(&mut self) {
+        let before = self.worker_loads();
+        let total: f64 = before.iter().sum();
+        if total <= 0.0 || self.workers.len() < 2 {
+            return;
+        }
+        let avg = total / before.len() as f64;
+        let mut loads = before.clone();
+        let mut assign: HashMap<u32, u32> =
+            self.directory.iter().map(|(&h, &(w, _))| (h, w)).collect();
+        let mut moves = Vec::new();
+        for _ in 0..self.workers.len() {
+            let (hi, &hl) = loads
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .unwrap();
+            let (lo, &ll) = loads
+                .iter()
+                .enumerate()
+                .min_by(|a, b| a.1.total_cmp(b.1))
+                .unwrap();
+            // La ciudad del más cargado que deja el par más equilibrado.
+            let mut best: Option<(u32, f64)> = None;
+            let mut cands: Vec<u32> = assign
+                .iter()
+                .filter(|(_, &w)| w as usize == hi)
+                .map(|(&h, _)| h)
+                .collect();
+            cands.sort_unstable();
+            for h in cands {
+                let c = self.city_cost.get(&h).copied().unwrap_or(0.0);
+                let new_max = (hl - c).max(ll + c);
+                if new_max < hl * 0.9 && best.is_none_or(|(_, m)| new_max < m) {
+                    best = Some((h, new_max));
+                }
+            }
+            let Some((h, _)) = best else { break };
+            let c = self.city_cost.get(&h).copied().unwrap_or(0.0);
+            loads[hi] -= c;
+            loads[lo] += c;
+            assign.insert(h, lo as u32);
+            moves.push((h, hi as u32, lo as u32));
+        }
+        for &(h, _, to) in &moves {
+            self.migrate(h, to);
+        }
+        let max = |v: &Vec<f64>| v.iter().cloned().fold(0.0, f64::max);
+        self.rebalances.push(RebalanceReport {
+            at: self.now,
+            imbalance_before: max(&before) / avg,
+            imbalance_after: max(&loads) / avg,
+            moves,
+        });
     }
 
     pub fn run_until(&mut self, t: GameTime) {
@@ -406,6 +560,7 @@ impl World {
                 tourism: self.params.tourism_chance,
                 refresh: self.params.congestion_refresh_s,
                 stats,
+                record_trips: self.params.record_trips,
             })
             .unwrap();
         let load = match self.workers[to as usize].rx.recv().unwrap() {
@@ -426,6 +581,18 @@ impl World {
             total,
             in_flight_rerouted,
         });
+    }
+
+    pub fn layout(&self, hex: u32) -> CityLayout {
+        let (w, _) = self.directory[&hex];
+        self.workers[w as usize]
+            .tx
+            .send(Cmd::Layout { hex })
+            .unwrap();
+        match self.workers[w as usize].rx.recv().unwrap() {
+            Reply::Layout(l) => l,
+            _ => unreachable!(),
+        }
     }
 
     pub fn report(&self) -> Vec<CityReport> {
@@ -486,6 +653,9 @@ mod tests {
             step_s: 60,
             congestion_refresh_s: 900,
             duplicate_every: dup,
+            rebalance_every_s: 0,
+            size_variation: 0.0,
+            record_trips: false,
         }
     }
 
@@ -522,5 +692,21 @@ mod tests {
         let mut b = World::new(p(1, 0));
         b.run_until(2 * DAY);
         assert_eq!(fa, check(&b));
+
+        // Con reparto automático por carga y ciudades de distinto tamaño, el resultado
+        // tampoco depende de dónde se ejecuta cada ciudad.
+        let mut c = World::new(WorldParams {
+            rebalance_every_s: 3600,
+            size_variation: 0.6,
+            ..p(3, 0)
+        });
+        c.run_until(DAY);
+        let fc = check(&c);
+        let mut d = World::new(WorldParams {
+            size_variation: 0.6,
+            ..p(1, 0)
+        });
+        d.run_until(DAY);
+        assert_eq!(fc, check(&d));
     }
 }

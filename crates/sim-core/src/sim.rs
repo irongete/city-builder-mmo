@@ -54,6 +54,15 @@ pub enum Purpose {
 /// También es el margen ("lookahead") que permite a los workers avanzar sin esperarse.
 pub const INTERCITY_TRAVEL_S: u32 = 15 * MINUTE;
 
+/// Un viaje dentro de la ciudad, para enseñarlo en el cliente.
+#[derive(Clone, Debug)]
+pub struct TripOut {
+    pub gid: u64,
+    pub depart: GameTime,
+    pub arrive: GameTime,
+    pub path: Vec<u32>,
+}
+
 /// Un ciudadano que sale hacia otra ciudad.
 #[derive(Clone, Debug)]
 pub struct Transfer {
@@ -122,6 +131,9 @@ pub struct Sim {
     pub tourism_chance: f32,
     /// Ciudadanos que han salido de la ciudad desde la última recogida.
     pub outbox: Vec<Transfer>,
+    /// Si alguien está mirando la ciudad, se guardan los viajes con su ruta.
+    pub record_trips: bool,
+    pub trips_out: Vec<TripOut>,
     buf: Vec<u32>,
 }
 
@@ -160,6 +172,8 @@ impl Sim {
             neighbors: Vec::new(),
             tourism_chance: 0.0,
             outbox: Vec::new(),
+            record_trips: false,
+            trips_out: Vec::new(),
             buf: Vec::new(),
         }
     }
@@ -241,6 +255,14 @@ impl Sim {
 
     fn travel(&mut self, c: u32, t: GameTime, from: u32, to: u32, arrive: Action) {
         let secs = self.city.roads.route(from, to);
+        if self.record_trips && from != to {
+            self.trips_out.push(TripOut {
+                gid: self.city.c_gid[c as usize],
+                depart: t,
+                arrive: t + secs,
+                path: self.city.roads.last_path().to_vec(),
+            });
+        }
         self.stats.trips += 1;
         self.stats.trip_seconds_total += secs as u64;
         let i = c as usize;

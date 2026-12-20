@@ -195,6 +195,26 @@ impl Cch {
         }
     }
 
+    /// Solo la distancia, sin reconstruir la ruta.
+    pub fn distance(&mut self, s: u32, t: u32) -> u32 {
+        let (rs, rt) = (self.rank_of[s as usize], self.rank_of[t as usize]);
+        self.walk(rs, true);
+        self.walk(rt, false);
+        let mut best = INF;
+        for &x in &self.chain_s {
+            best = best.min(self.ds[x as usize].saturating_add(self.dt[x as usize]));
+        }
+        for &x in &self.chain_s {
+            self.ds[x as usize] = INF;
+            self.ps[x as usize] = NONE;
+        }
+        for &x in &self.chain_t {
+            self.dt[x as usize] = INF;
+            self.pt[x as usize] = NONE;
+        }
+        best
+    }
+
     /// Ruta más corta de `s` a `t` (ids de nodo originales). Devuelve el peso y llena `path`.
     pub fn query(&mut self, s: u32, t: u32, path: &mut Vec<u32>) -> Option<u32> {
         path.clear();
