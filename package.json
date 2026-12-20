@@ -1,0 +1,9 @@
+{
+  "name": "city-builder-mmo",
+  "private": true,
+  "description": "Atajos: npm run start compila el cliente 3D y arranca el servidor",
+  "scripts": {
+    "start": "node scripts/start.mjs",
+    "build": "node scripts/start.mjs --solo-compilar"
+  }
+}

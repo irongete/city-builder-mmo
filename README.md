@@ -11,11 +11,13 @@ Diseño técnico: ver el documento "City Builder MMO: diseño técnico" del proy
 # una vez
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130
-# compilar el cliente 3D
-./scripts/build-client3d.sh          # en Windows: .\scripts\build-client3d.ps1
-# arrancar
-cargo run --release -p server
+# compilar el cliente 3D y arrancar el servidor (necesita Node.js)
+npm run start                        # npm run start -- --big para la ciudad grande
 ```
+
+`npm run start` hace lo mismo que `./scripts/build-client3d.sh` (en Windows
+`.\scripts\build-client3d.ps1`) seguido de `cargo run --release -p server`. `npm run build`
+solo compila el cliente.
 
 Y abrir http://localhost:8080. Cada ciudad empieza como un pueblo y crece con lo que construyes:
 calles rectas y curvas, zonas y colegios. Todo el arte se cambia en `web/assets/catalog.json`.
