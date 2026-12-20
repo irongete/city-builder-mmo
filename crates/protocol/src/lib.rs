@@ -49,6 +49,16 @@ pub struct CityStats {
     pub emigrants: u32,
     /// Vecinos que trabajan en otra ciudad gracias al mercado de trabajo.
     pub hired_elsewhere: u32,
+    pub income_tax_pct: u8,
+    pub sales_tax_pct: u8,
+    /// Presupuesto en céntimos: renta, ventas, calles, colegios (gastos en negativo).
+    pub budget_today: [i64; 4],
+    pub budget_yesterday: [i64; 4],
+    /// Demanda, en personas reales: puestos que esperan vecino porque no hay casa libre,
+    /// ratos de ocio sin tienda (ayer) y parados sin ningún puesto libre.
+    pub demand_homes: u32,
+    pub demand_shops: u32,
+    pub demand_jobs: u32,
 }
 
 /// Tipos de edificio en `Lot::kind` (bit 0x80 = en obras).
@@ -107,6 +117,8 @@ pub enum Order {
     DemolishLot { lot: u32 },
     /// Demoler un tramo de calle (índice de `Layout::edges`).
     DemolishRoad { edge: u32 },
+    /// Fijar los impuestos de la ciudad, en porcentaje (0-30).
+    SetTaxes { income: u8, sales: u8 },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

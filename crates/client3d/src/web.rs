@@ -41,6 +41,12 @@ pub fn set_html(id: &str, html: &str) {
     }
 }
 
+pub fn set_style(id: &str, prop: &str, value: &str) {
+    if let Some(e) = el(id) {
+        let _ = e.style().set_property(prop, value);
+    }
+}
+
 pub fn set_visible(id: &str, on: bool) {
     if let Some(e) = el(id) {
         let _ = e
@@ -138,9 +144,13 @@ pub fn start() -> Result<(), JsValue> {
     let cb = Closure::<dyn FnMut(MouseEvent)>::new(move |e: MouseEvent| {
         let mut node: Option<web_sys::Element> = e.target().and_then(|t| t.dyn_into().ok());
         while let Some(x) = node {
-            for attr in ["data-tool", "data-hex"] {
+            for attr in ["data-tool", "data-hex", "data-act"] {
                 if let Some(v) = x.get_attribute(attr) {
-                    let kind = if attr == "data-tool" { "tool" } else { "city" };
+                    let kind = match attr {
+                        "data-tool" => "tool",
+                        "data-hex" => "city",
+                        _ => "act",
+                    };
                     UI_EVENTS.with(|q| q.borrow_mut().push_back((kind.into(), v)));
                     return;
                 }

@@ -9,7 +9,7 @@ use crate::roads::Roads;
 use bytemuck::Pod;
 use std::time::{Duration, Instant};
 
-const MAGIC: &[u8; 8] = b"CBMMO\0v6";
+const MAGIC: &[u8; 8] = b"CBMMO\0v7";
 
 fn put<T: Pod>(out: &mut Vec<u8>, col: &[T]) {
     out.extend_from_slice(&(col.len() as u64).to_le_bytes());
@@ -52,6 +52,7 @@ pub fn save(city: &City, now: u32) -> (Vec<u8>, SnapshotReport) {
         ],
     );
     put(&mut raw, &[city.treasury, city.external_net]);
+    put(&mut raw, &city.budget.to_vec());
     let pending: Vec<u32> = city
         .pending_builds
         .iter()
@@ -144,6 +145,7 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
     let (hex, gateway) = (hdr[4] as u32, hdr[5] as u32);
     let (growth, next_household) = (hdr[6] != 0, hdr[7] as u32);
     let treasury: Vec<i64> = take(&raw, &mut p);
+    let budget_v: Vec<i64> = take(&raw, &mut p);
     let pending: Vec<u32> = take(&raw, &mut p);
     let pending_builds = pending.chunks(2).map(|c| (c[0], c[1])).collect();
     let closing = take(&raw, &mut p);
@@ -263,6 +265,7 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
         next_household,
         closing,
         jobs_nearby,
+        budget: crate::city::Budget::from_vec(&budget_v),
         shops: Vec::new(),
     };
     city.derive_caches();
@@ -290,6 +293,7 @@ pub fn fingerprint(city: &City) -> u64 {
         h
     }
     let mut h = fold(city.seed, &[city.treasury, city.external_net]);
+    h = fold(h, &city.budget.to_vec());
     h = fold(h, &city.b_kind);
     h = fold(h, &city.roads.node_pos);
     h = fold(h, &city.b_pos);

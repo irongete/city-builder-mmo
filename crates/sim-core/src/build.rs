@@ -31,6 +31,17 @@ pub enum Order {
     DemolishLot { lot: u32 },
     /// Demoler un tramo de calle. Se devuelve una parte de lo que costó.
     DemolishRoad { edge: u32 },
+    /// Fijar los impuestos de la ciudad (porcentajes).
+    SetTaxes { income: u8, sales: u8 },
+}
+
+/// Cuánto le apetece a una familia de fuera mudarse aquí según los impuestos (1 con los
+/// tipos de partida). Es una decisión de cada familia que llega, no un número inventado:
+/// solo cambia la probabilidad de que una familia concreta se decida.
+pub fn tax_appeal(income_pct: u8, sales_pct: u8) -> f32 {
+    let d = 0.04 * (income_pct as f32 - crate::city::INCOME_TAX_PCT as f32)
+        + 0.02 * (sales_pct as f32 - crate::city::SALES_TAX_PCT as f32);
+    (1.0 - d).clamp(0.1, 1.3)
 }
 
 /// Parte del coste de una calle que se recupera al demolerla.
@@ -64,6 +75,15 @@ impl Sim {
         let now = self.now();
         let c = &mut self.city;
         match *order {
+            Order::SetTaxes { income, sales } => {
+                let max = crate::city::MAX_TAX_PCT;
+                if income > max || sales > max {
+                    return Err(format!("El máximo es un {max} %"));
+                }
+                c.budget.income_tax_pct = income;
+                c.budget.sales_tax_pct = sales;
+                Ok(format!("Impuestos: renta {income} %, ventas {sales} %"))
+            }
             Order::Road {
                 from,
                 ctrl,
@@ -202,7 +222,8 @@ impl Sim {
         let tries = 1 + residents / 300;
         let gw = self.city.gateway;
         for _ in 0..tries {
-            if !rng.chance(0.7) {
+            let b = &self.city.budget;
+            if !rng.chance(0.7 * tax_appeal(b.income_tax_pct, b.sales_tax_pct)) {
                 continue;
             }
             let home = self.city.find_free_home();

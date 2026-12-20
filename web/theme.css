@@ -42,3 +42,21 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color:
 #toast .err { border-left: 4px solid var(--err); }
 #help { bottom: 96px; left: 16px; color: var(--muted); font-size: 12px; padding: 8px 12px; max-width: 260px; }
 #status { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); font-size: 18px; }
+
+#budget { bottom: 96px; right: 16px; padding: 10px 14px; font-size: 12px; min-width: 330px; }
+#budget .title { font-weight: 600; font-size: 13px; margin: 2px 0 6px; }
+#budget table { border-collapse: collapse; width: 100%; margin-bottom: 8px; }
+#budget td { padding: 2px 4px; white-space: nowrap; }
+#budget td:nth-child(n+3) { text-align: right; min-width: 64px; }
+#budget tr.head td { color: var(--muted); font-size: 11px; }
+#budget tr.total td { border-top: 1px solid var(--panel-border); font-weight: 600; }
+#budget .neg { color: var(--err); }
+#budget .tax { text-align: center; }
+#budget .tax span { display: inline-block; min-width: 34px; text-align: center; }
+#budget .tax button { background: #1b222b; color: var(--text); border: 1px solid var(--panel-border);
+  border-radius: 4px; width: 20px; height: 20px; padding: 0; cursor: pointer; font: inherit; line-height: 1; }
+#budget .demand { display: flex; align-items: center; gap: 8px; margin: 3px 0; }
+#budget .demand span { width: 64px; }
+#budget .demand .bar { flex: 1; height: 8px; background: #1b222b; border-radius: 4px; overflow: hidden; }
+#budget .demand .bar i { display: block; height: 100%; width: 0; background: var(--accent); }
+#budget .demand small { width: 40px; text-align: right; color: var(--muted); }

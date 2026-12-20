@@ -75,6 +75,8 @@ struct LayoutData {
 #[derive(Resource, Default)]
 struct View {
     hex: Option<u32>,
+    /// Impuestos recién pedidos (renta, ventas, cuándo), hasta que el servidor los confirme.
+    tax_sent: Option<(u8, u8, f64)>,
     layout: Option<LayoutData>,
     dirty: bool,
     trips: Vec<Trip>,
@@ -359,6 +361,31 @@ fn ui_events(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut rig: ResMu
                 if let Ok(h) = v.parse() {
                     watch(&mut view, h);
                     rig.centered = false;
+                }
+            }
+            "act" => {
+                // Botones de impuestos: +1 / −1 punto sobre lo que dice el servidor.
+                if let (Some(hex), Some(st)) = (view.hex, view.my_stats()) {
+                    // Clics seguidos: se suma sobre lo último pedido, no sobre lo que aún
+                    // no ha llegado del servidor.
+                    let (mut income, mut sales) = match view.tax_sent {
+                        Some((i, s, at)) if web::now_ms() - at < 3000.0 => (i, s),
+                        _ => (st.income_tax_pct, st.sales_tax_pct),
+                    };
+                    match v.as_str() {
+                        "income+" => income = (income + 1).min(30),
+                        "income-" => income = income.saturating_sub(1),
+                        "sales+" => sales = (sales + 1).min(30),
+                        "sales-" => sales = sales.saturating_sub(1),
+                        _ => continue,
+                    }
+                    web::send(&ClientMsg::Order {
+                        hex,
+                        order: Order::SetTaxes { income, sales },
+                    });
+                    view.tax_sent = Some((income, sales, web::now_ms()));
+                    web::set_html("tax-income", &format!("{income} %"));
+                    web::set_html("tax-sales", &format!("{sales} %"));
                 }
             }
             _ => {}
@@ -1284,6 +1311,34 @@ fn pick_building(
     None
 }
 
+/// Rellena el panel de presupuesto y demanda (estructura fija en index.html).
+fn budget_panel(st: &CityStats) {
+    let money = |c: i64| {
+        let cls = if c < 0 { " class='neg'" } else { "" };
+        let sign = if c < 0 { "−" } else { "" };
+        format!("<span{cls}>{sign}{} €</span>", thousands(c.abs() / 100))
+    };
+    web::set_html("tax-income", &format!("{} %", st.income_tax_pct));
+    web::set_html("tax-sales", &format!("{} %", st.sales_tax_pct));
+    for i in 0..4 {
+        web::set_html(&format!("b{i}t"), &money(st.budget_today[i]));
+        web::set_html(&format!("b{i}y"), &money(st.budget_yesterday[i]));
+    }
+    web::set_html("btt", &money(st.budget_today.iter().sum()));
+    web::set_html("bty", &money(st.budget_yesterday.iter().sum()));
+    // Barras relativas al tamaño de la ciudad: llenas cuando falta para un 20 % más.
+    let scale = (st.residents as f32 * 0.2).max(10.0);
+    for (id, n) in [
+        ("d-homes", st.demand_homes),
+        ("d-shops", st.demand_shops),
+        ("d-jobs", st.demand_jobs),
+    ] {
+        let w = (n as f32 / scale).min(1.0) * 100.0;
+        web::set_style(id, "width", &format!("{w:.0}%"));
+        web::set_html(&format!("{id}-n"), &thousands(n as i64));
+    }
+}
+
 /// Calles de una rejilla: `a` esquina, `b` marca el largo (y la dirección) y `depth`
 /// el fondo hacia un lado. Los lados se redondean a manzanas de GRID_STEP.
 fn grid_roads(a: V2, b: V2, depth: Option<V2>) -> Vec<(V2, V2)> {
@@ -1437,6 +1492,13 @@ fn hud(mut view: ResMut<View>) {
             thousands(view.trips.iter().filter(|x| x.depart as f64 <= t).count() as i64),
         ));
         html.push_str("</table>");
+        budget_panel(st);
+        if let Some((i, s, at)) = view.tax_sent {
+            if now - at < 3000.0 {
+                web::set_html("tax-income", &format!("{i} %"));
+                web::set_html("tax-sales", &format!("{s} %"));
+            }
+        }
     }
     web::set_html("hud", &html);
     if web::connected() {

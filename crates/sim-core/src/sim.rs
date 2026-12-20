@@ -1,8 +1,9 @@
 //! Bucle de simulación por eventos y rutinas diarias de los ciudadanos.
 
 use crate::city::{
-    CitizenRecord, City, ADULT_AGE, FLAG_FREE, FLAG_VISITOR, INCOME_TAX_PCT, NONE, RETIRE_AGE,
-    SALES_TAX_PCT,
+    CitizenRecord, City, ADULT_AGE, BUDGET_INCOME_TAX, BUDGET_ROADS, BUDGET_SALES_TAX,
+    BUDGET_SCHOOLS, FLAG_FREE, FLAG_VISITOR, NONE, RETIRE_AGE, ROAD_UPKEEP_PER_M_DAY,
+    SCHOOL_UPKEEP_DAY, SCHOOL_UPKEEP_PER_STUDENT_DAY,
 };
 use crate::rng::{hash3, Rng};
 use crate::time::{GameTime, DAY, HOUR, MINUTE};
@@ -455,7 +456,13 @@ impl Sim {
             if t % MINUTE == 0 && !self.city.closing.is_empty() && self.city.finish_closings() {
                 self.layout_dirty = true;
             }
+            if t > 0 && t % DAY == 0 {
+                self.city.budget.roll_day();
+            }
             if self.city.growth {
+                if t % HOUR == 0 {
+                    self.pay_upkeep();
+                }
                 if t % MINUTE == 0 && !self.city.pending_builds.is_empty() {
                     self.finish_builds(t);
                 }
@@ -466,6 +473,40 @@ impl Sim {
         }
         self.buf = buf;
         self.stats.sim_wall += t0.elapsed();
+    }
+
+    /// Gastos fijos de la ciudad, cobrados cada hora: mantenimiento de calles y colegios.
+    /// El dinero sale del mundo (contratistas de fuera), así que se apunta como externo.
+    fn pay_upkeep(&mut self) {
+        let r = &self.city.roads;
+        let mut roads = 0i64;
+        for e in 0..r.num_edges() {
+            if r.is_dead(e) {
+                continue;
+            }
+            let len = r.edge_len[e] as i64;
+            let mult = if r.edge_kind[e] == crate::roads::KIND_AVENUE {
+                2
+            } else {
+                1
+            };
+            roads += len * ROAD_UPKEEP_PER_M_DAY * mult;
+        }
+        let mut schools = 0i64;
+        for b in 0..self.city.num_buildings() {
+            if self.city.b_kind[b] == crate::city::BuildingKind::School as u8
+                && !self.city.is_under_construction(b as u32)
+            {
+                schools +=
+                    SCHOOL_UPKEEP_DAY + SCHOOL_UPKEEP_PER_STUDENT_DAY * self.city.b_used[b] as i64;
+            }
+        }
+        let (roads, schools) = (roads / 24, schools / 24);
+        let c = &mut self.city;
+        c.treasury -= roads + schools;
+        c.external_net -= roads + schools;
+        c.budget.today[BUDGET_ROADS] -= roads;
+        c.budget.today[BUDGET_SCHOOLS] -= schools;
     }
 
     #[inline]
@@ -585,6 +626,7 @@ impl Sim {
                 return;
             }
             self.stats.leisure_no_venue += 1;
+            self.city.budget.unmet_leisure[0] += 1;
         }
         self.go_home(c, t, from);
     }
@@ -664,10 +706,11 @@ impl Sim {
                     if wage < self.city.b_wage[j] as i64 {
                         self.stats.wages_unpaid += 1;
                     }
-                    let tax = wage * INCOME_TAX_PCT / 100;
+                    let tax = wage * self.city.budget.income_tax_pct as i64 / 100;
                     self.city.b_cash[j] -= wage;
                     self.city.c_money[i] += wage - tax;
                     self.city.treasury += tax;
+                    self.city.budget.today[BUDGET_INCOME_TAX] += tax;
                     self.stats.wages_paid += wage;
                     self.stats.taxes += tax;
                 }
@@ -678,10 +721,11 @@ impl Sim {
                 let v = self.city.c_loc[i] as usize;
                 if self.city.b_visitors[v] < self.city.b_leisure_cap[v] {
                     let price = self.city.b_price[v] as i64;
-                    let tax = price * SALES_TAX_PCT / 100;
+                    let tax = price * self.city.budget.sales_tax_pct as i64 / 100;
                     self.city.c_money[i] -= price;
                     self.city.b_cash[v] += price - tax;
                     self.city.treasury += tax;
+                    self.city.budget.today[BUDGET_SALES_TAX] += tax;
                     self.stats.sales += price;
                     self.stats.taxes += tax;
                     self.stats.leisure_visits += 1;
@@ -693,6 +737,7 @@ impl Sim {
                 } else {
                     // Lleno: se vuelve a casa. El aforo es real.
                     self.stats.leisure_full += 1;
+                    self.city.budget.unmet_leisure[0] += 1;
                     self.go_home(c, t, v as u32);
                 }
             }

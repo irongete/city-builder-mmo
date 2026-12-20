@@ -69,6 +69,17 @@ desactiva el enganche.
   Test `demolish_and_work_in_the_neighbor_city`: 341 vecinos contratados en la ciudad de al
   lado, 76 emigrados al derribar sus casas, ningún edificio a medio derribar al final.
 
+- **Economía de la ciudad.** El jugador fija el impuesto sobre la renta (sale de cada sueldo
+  real) y el de ventas (de cada compra real), de 0 a 30 %. La ciudad paga cada hora el
+  mantenimiento de sus calles (1 % al día de lo que costaron) y de sus colegios (100 € al día
+  más 5 € por alumno); ese dinero sale del mundo y se apunta como externo, así que el libro
+  sigue cuadrando. Cada familia de fuera decide si viene según los impuestos: con 25 % de
+  renta y 20 % de ventas, el test `taxes_pay_for_roads_and_schools` acaba con 118 vecinos
+  frente a 567 con los tipos de partida, aunque cobra más por cada euro de sueldo.
+- **Demanda real**, en personas y no en un índice: viviendas = puestos libres que esperan
+  vecino porque no queda casa; comercio = ratos de ocio que no encontraron tienda (llena,
+  ninguna o sin dinero); trabajo = parados sin ningún puesto libre.
+
 ## Qué hay en el cliente (`crates/client3d`)
 
 - Bevy 0.20 compilado a wasm, con WebGL2 (funciona en cualquier navegador moderno).
@@ -112,11 +123,16 @@ están en `web/theme.css`.
 
 ![Rejilla de 2×2 manzanas cruzando la avenida](captura-3d-rejilla.png)
 
+![Presupuesto y demanda](captura-3d-presupuesto.png)
+
 ![Ciudad grande en 3D](captura-3d-ciudad-grande.png)
 
 ## Pendiente
 
 - Calles con desnivel y puentes; terreno con relieve.
 - Malla de calle a partir de un modelo del catálogo (ahora el perfil son colores).
+- Más servicios que pidan los vecinos (parques, bomberos, policía, sanidad) y que afecten a
+  sus decisiones; las oficinas aún no venden nada y viven de su capital inicial (llegará con
+  el comercio).
 - Ver en el mapa la carretera entre ciudades por la que van y vuelven quienes trabajan en otra.
 - Mandar solo los cambios del plano en vez del plano entero.

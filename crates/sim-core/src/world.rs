@@ -131,6 +131,11 @@ pub struct CityReport {
     pub unemployed: u32,
     pub stats: SimStats,
     pub cch_refresh_avg: Duration,
+    pub budget: crate::city::Budget,
+    /// Ver `protocol::CityStats`.
+    pub demand_homes: u32,
+    pub demand_shops: u32,
+    pub demand_jobs: u32,
 }
 
 enum Reply {
@@ -291,6 +296,16 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                     .map(|s| {
                         let c = &s.city;
                         let rs = &c.roads.stats;
+                        let free_homes = seats(c, BuildingKind::Residential);
+                        let free_jobs =
+                            seats(c, BuildingKind::Shop) + seats(c, BuildingKind::Office);
+                        let unemployed = (0..c.num_citizens())
+                            .filter(|&i| {
+                                c.c_flags[i] == 0
+                                    && c.c_job[i] == NONE
+                                    && (ADULT_AGE..RETIRE_AGE).contains(&c.c_age[i])
+                            })
+                            .count() as u32;
                         CityReport {
                             hex: c.hex,
                             fingerprint: snapshot::fingerprint(c),
@@ -307,19 +322,20 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                                 .count(),
                             visitors: c.visitors(),
                             away: c.away(),
-                            free_homes: seats(c, BuildingKind::Residential),
-                            free_jobs: seats(c, BuildingKind::Shop)
-                                + seats(c, BuildingKind::Office),
+                            free_homes,
+                            free_jobs,
                             free_school_seats: seats(c, BuildingKind::School),
-                            unemployed: (0..c.num_citizens())
-                                .filter(|&i| {
-                                    c.c_flags[i] == 0
-                                        && c.c_job[i] == NONE
-                                        && (ADULT_AGE..RETIRE_AGE).contains(&c.c_age[i])
-                                })
-                                .count() as u32,
+                            unemployed,
                             stats: s.stats.clone(),
                             cch_refresh_avg: rs.refresh_total / rs.refreshes.max(1),
+                            budget: c.budget.clone(),
+                            demand_homes: if free_homes == 0 {
+                                (free_jobs + c.jobs_nearby as u64) as u32
+                            } else {
+                                0
+                            },
+                            demand_shops: c.budget.unmet_leisure[0].max(c.budget.unmet_leisure[1]),
+                            demand_jobs: unemployed.saturating_sub(free_jobs as u32),
                         }
                     })
                     .collect();
@@ -1061,6 +1077,90 @@ mod tests {
         c.migrate(0, 1);
         c.run_until(DAY);
         assert_eq!(check(&c), check(&w));
+    }
+
+    #[test]
+    fn taxes_pay_for_roads_and_schools() {
+        // Dos pueblos iguales; uno con impuestos altos. Mismo plano en los dos.
+        let params = WorldParams {
+            cities: 2,
+            citizens_per_city: 20_000,
+            small_start: true,
+            ..p(2, 0)
+        };
+        let mut w = World::new(params);
+        let y0 = w.layout(0).size / 2.0;
+        assert!(w
+            .order(
+                0,
+                Order::SetTaxes {
+                    income: 31,
+                    sales: 8
+                }
+            )
+            .is_err());
+        w.order(
+            1,
+            Order::SetTaxes {
+                income: 25,
+                sales: 20,
+            },
+        )
+        .unwrap();
+        for hex in 0..2 {
+            w.order(
+                hex,
+                Order::Road {
+                    from: P::new(450.0, y0 - 300.0),
+                    ctrl: None,
+                    to: P::new(450.0, y0 + 300.0),
+                    avenue: false,
+                },
+            )
+            .unwrap();
+            let l = w.layout(hex);
+            let lots: Vec<u32> = (0..l.lots.len() as u32)
+                .filter(|&b| {
+                    l.lots[b as usize].2 == BuildingKind::Empty as u8
+                        && (l.lots[b as usize].0.x - 450.0).abs() < 30.0
+                })
+                .collect();
+            for (k, &b) in lots[..lots.len() - 1].iter().enumerate() {
+                let kind = match k % 4 {
+                    0 | 1 => BuildingKind::Residential,
+                    2 => BuildingKind::Office,
+                    _ => BuildingKind::Shop,
+                };
+                w.order(hex, Order::Zone { lot: b, kind }).unwrap();
+            }
+            w.order(
+                hex,
+                Order::Zone {
+                    lot: *lots.last().unwrap(),
+                    kind: BuildingKind::School,
+                },
+            )
+            .unwrap();
+        }
+        w.run_until(3 * DAY + HOUR);
+        check(&w);
+        let rep = w.report();
+        for r in &rep {
+            let b = &r.budget;
+            eprintln!(
+                "ciudad {}: renta {} %, ventas {} %; ayer: renta {} €, ventas {} €, calles {} €, colegios {} €; habitantes {}; demanda viv {} tiendas {} trabajo {}",
+                r.hex, b.income_tax_pct, b.sales_tax_pct,
+                b.yesterday[0] / 100, b.yesterday[1] / 100, b.yesterday[2] / 100, b.yesterday[3] / 100,
+                r.residents, r.demand_homes, r.demand_shops, r.demand_jobs
+            );
+            assert!(b.yesterday[crate::city::BUDGET_INCOME_TAX] > 0);
+            assert!(b.yesterday[crate::city::BUDGET_ROADS] < 0);
+            assert!(b.yesterday[crate::city::BUDGET_SCHOOLS] < 0);
+        }
+        // Con impuestos altos se cobra más por cada euro de sueldo.
+        let per_wage =
+            |r: &CityReport| r.budget.yesterday[0] as f64 / r.stats.wages_paid.max(1) as f64;
+        assert!(per_wage(&rep[1]) > per_wage(&rep[0]));
     }
 
     #[test]

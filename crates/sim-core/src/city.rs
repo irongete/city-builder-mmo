@@ -61,8 +61,76 @@ impl BuildingKind {
 
 pub const ADULT_AGE: u8 = 18;
 pub const RETIRE_AGE: u8 = 67;
-pub const INCOME_TAX_PCT: i64 = 10;
-pub const SALES_TAX_PCT: i64 = 8;
+pub const INCOME_TAX_PCT: u8 = 10;
+pub const SALES_TAX_PCT: u8 = 8;
+/// Tipo máximo que puede fijar el alcalde.
+pub const MAX_TAX_PCT: u8 = 30;
+
+/// Partidas del presupuesto municipal (céntimos; gastos en negativo).
+pub const BUDGET_INCOME_TAX: usize = 0;
+pub const BUDGET_SALES_TAX: usize = 1;
+pub const BUDGET_ROADS: usize = 2;
+pub const BUDGET_SCHOOLS: usize = 3;
+pub const BUDGET_LINES: usize = 4;
+
+/// Mantenimiento diario de calles: 1 % de lo que costaron (céntimos por metro y día).
+pub const ROAD_UPKEEP_PER_M_DAY: i64 = 10;
+/// Coste diario de un colegio: fijo más una parte por alumno (céntimos).
+pub const SCHOOL_UPKEEP_DAY: i64 = 10_000;
+pub const SCHOOL_UPKEEP_PER_STUDENT_DAY: i64 = 500;
+
+/// Cuentas de la ciudad: impuestos que fija el jugador y lo cobrado y gastado hoy y ayer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Budget {
+    pub income_tax_pct: u8,
+    pub sales_tax_pct: u8,
+    pub today: [i64; BUDGET_LINES],
+    pub yesterday: [i64; BUDGET_LINES],
+    /// Ratos de ocio que no se pudieron hacer (tienda llena, ninguna tienda o sin dinero).
+    pub unmet_leisure: [u32; 2],
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Budget {
+            income_tax_pct: INCOME_TAX_PCT,
+            sales_tax_pct: SALES_TAX_PCT,
+            today: [0; BUDGET_LINES],
+            yesterday: [0; BUDGET_LINES],
+            unmet_leisure: [0; 2],
+        }
+    }
+}
+
+impl Budget {
+    pub fn roll_day(&mut self) {
+        self.yesterday = self.today;
+        self.today = [0; BUDGET_LINES];
+        self.unmet_leisure = [0, self.unmet_leisure[0]];
+    }
+    pub fn to_vec(&self) -> Vec<i64> {
+        let mut v = vec![self.income_tax_pct as i64, self.sales_tax_pct as i64];
+        v.extend_from_slice(&self.today);
+        v.extend_from_slice(&self.yesterday);
+        v.extend(self.unmet_leisure.iter().map(|&x| x as i64));
+        v
+    }
+    pub fn from_vec(v: &[i64]) -> Self {
+        let mut b = Budget {
+            income_tax_pct: v[0] as u8,
+            sales_tax_pct: v[1] as u8,
+            ..Budget::default()
+        };
+        b.today.copy_from_slice(&v[2..2 + BUDGET_LINES]);
+        b.yesterday
+            .copy_from_slice(&v[2 + BUDGET_LINES..2 + 2 * BUDGET_LINES]);
+        b.unmet_leisure = [
+            v[2 + 2 * BUDGET_LINES] as u32,
+            v[3 + 2 * BUDGET_LINES] as u32,
+        ];
+        b
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct CityParams {
@@ -166,6 +234,7 @@ pub struct City {
     pub closing: Vec<u32>,
     /// Puestos libres en las ciudades vecinas, según el último mercado de trabajo.
     pub jobs_nearby: u32,
+    pub budget: Budget,
     /// Comercios (derivado de `b_kind`, no se guarda).
     pub shops: Vec<u32>,
 }
@@ -692,6 +761,7 @@ impl City {
             next_household: household,
             closing: Vec::new(),
             jobs_nearby: 0,
+            budget: Budget::default(),
         };
         city.derive_caches();
         (city, report)
@@ -812,6 +882,7 @@ impl City {
             next_household: 0,
             closing: Vec::new(),
             jobs_nearby: 0,
+            budget: Budget::default(),
             shops: Vec::new(),
         };
         c.gateway = c.push_building(BuildingKind::Gateway, 0, gw, 0.0, NONE, gw, 0.0);
