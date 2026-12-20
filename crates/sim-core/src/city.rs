@@ -5,8 +5,27 @@
 
 use crate::rng::{hash3, Rng};
 use crate::roads::Roads;
+use std::collections::HashSet;
 
 pub const NONE: u32 = u32::MAX;
+
+/// Bits de `c_flags`.
+pub const FLAG_AWAY: u8 = 1; // residente fuera: aquí solo queda la ficha de ausente
+pub const FLAG_VISITOR: u8 = 2; // ciudadano de otra ciudad que está aquí
+pub const FLAG_FREE: u8 = 4; // hueco libre para visitantes
+
+#[inline]
+pub fn gid(hex: u32, slot: u32) -> u64 {
+    ((hex as u64) << 32) | slot as u64
+}
+#[inline]
+pub fn gid_hex(g: u64) -> u32 {
+    (g >> 32) as u32
+}
+#[inline]
+pub fn gid_slot(g: u64) -> u32 {
+    g as u32
+}
 
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -39,10 +58,15 @@ pub const SALES_TAX_PCT: i64 = 8;
 pub struct CityParams {
     pub citizens: u32,
     pub seed: u64,
+    /// Id del hexágono que ocupa la ciudad.
+    pub hex: u32,
 }
 
 pub struct City {
     pub seed: u64,
+    pub hex: u32,
+    /// Cruce por el que se entra y se sale de la ciudad (conexión con otros hexágonos).
+    pub gateway: u32,
     pub roads: Roads,
 
     // --- Edificios (uno por nodo) ---
@@ -83,6 +107,43 @@ pub struct City {
     pub c_wake_min: Vec<u16>,
     /// Rasgos de personalidad empaquetados; el nombre se deriva del id y la semilla.
     pub c_traits: Vec<u32>,
+    /// Id global estable: hexágono de residencia + hueco en su ciudad.
+    pub c_gid: Vec<u64>,
+    pub c_home_hex: Vec<u32>,
+    pub c_job_hex: Vec<u32>,
+    pub c_flags: Vec<u8>,
+    /// Para qué viaja cuando cruza a otra ciudad (ver `Purpose`).
+    pub c_purpose: Vec<u8>,
+    pub c_dest_hex: Vec<u32>,
+    /// Número de traspaso: se incrementa en cada salida y sirve para descartar duplicados.
+    pub c_seq: Vec<u32>,
+
+    /// Huecos libres para alojar visitantes.
+    pub free_slots: Vec<u32>,
+    /// Traspasos ya recibidos (gid, seq), para que recibir dos veces no duplique a nadie.
+    pub seen: HashSet<(u64, u32)>,
+}
+
+/// Registro completo de un ciudadano mientras viaja entre ciudades.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CitizenRecord {
+    pub gid: u64,
+    pub seq: u32,
+    pub home_hex: u32,
+    pub home: u32,
+    pub household: u32,
+    pub job_hex: u32,
+    pub job: u32,
+    pub age: u8,
+    pub money: i64,
+    pub hunger: u8,
+    pub energy: u8,
+    pub fun: u8,
+    pub wake_min: u16,
+    pub traits: u32,
+    pub purpose: u8,
+    pub dest_hex: u32,
+    pub last_update: u32,
 }
 
 pub struct GenReport {
@@ -107,7 +168,135 @@ impl City {
     }
 
     /// Bytes por ciudadano en las columnas de estado.
-    pub const CITIZEN_BYTES: usize = 4 + 4 + 4 + 1 + 8 + 1 + 1 + 1 + 1 + 4 + 1 + 4 + 4 + 2 + 4;
+    pub const CITIZEN_BYTES: usize =
+        4 + 4 + 4 + 1 + 8 + 1 + 1 + 1 + 1 + 4 + 1 + 4 + 4 + 2 + 4 + 8 + 4 + 4 + 1 + 1 + 4 + 4;
+
+    /// Ciudadanos físicamente presentes (residentes en casa o por aquí, y visitantes).
+    pub fn present(&self) -> usize {
+        self.c_flags
+            .iter()
+            .filter(|&&f| f & (FLAG_AWAY | FLAG_FREE) == 0)
+            .count()
+    }
+
+    pub fn visitors(&self) -> usize {
+        self.c_flags
+            .iter()
+            .filter(|&&f| f & FLAG_VISITOR != 0)
+            .count()
+    }
+
+    pub fn away(&self) -> usize {
+        self.c_flags.iter().filter(|&&f| f & FLAG_AWAY != 0).count()
+    }
+
+    #[inline]
+    pub fn is_active(&self, i: usize) -> bool {
+        self.c_flags[i] & (FLAG_AWAY | FLAG_FREE) == 0
+    }
+
+    /// Saca a un ciudadano de esta ciudad: devuelve su registro y deja ficha de ausente
+    /// (residentes) o hueco libre (visitantes). Su dinero viaja con él.
+    pub fn export(&mut self, i: usize) -> CitizenRecord {
+        self.c_seq[i] += 1;
+        let r = CitizenRecord {
+            gid: self.c_gid[i],
+            seq: self.c_seq[i],
+            home_hex: self.c_home_hex[i],
+            home: self.c_home[i],
+            household: self.c_household[i],
+            job_hex: self.c_job_hex[i],
+            job: self.c_job[i],
+            age: self.c_age[i],
+            money: self.c_money[i],
+            hunger: self.c_hunger[i],
+            energy: self.c_energy[i],
+            fun: self.c_fun[i],
+            wake_min: self.c_wake_min[i],
+            traits: self.c_traits[i],
+            purpose: self.c_purpose[i],
+            dest_hex: self.c_dest_hex[i],
+            last_update: self.c_last_update[i],
+        };
+        self.c_money[i] = 0;
+        if self.c_flags[i] & FLAG_VISITOR != 0 {
+            self.c_flags[i] = FLAG_FREE;
+            self.free_slots.push(i as u32);
+        } else {
+            self.c_flags[i] = FLAG_AWAY;
+        }
+        r
+    }
+
+    /// Recibe un ciudadano. Devuelve el hueco que ocupa, o `None` si es un duplicado.
+    pub fn import(&mut self, r: &CitizenRecord) -> Option<usize> {
+        if !self.seen.insert((r.gid, r.seq)) {
+            return None;
+        }
+        let i = if gid_hex(r.gid) == self.hex {
+            let i = gid_slot(r.gid) as usize;
+            assert!(
+                self.c_flags[i] & FLAG_AWAY != 0,
+                "vuelve un residente que no estaba fuera"
+            );
+            self.c_flags[i] = 0;
+            i
+        } else {
+            let i = match self.free_slots.pop() {
+                Some(i) => i as usize,
+                None => {
+                    self.push_empty_slot();
+                    self.c_gid.len() - 1
+                }
+            };
+            self.c_flags[i] = FLAG_VISITOR;
+            i
+        };
+        self.c_gid[i] = r.gid;
+        self.c_seq[i] = r.seq;
+        self.c_home_hex[i] = r.home_hex;
+        self.c_home[i] = r.home;
+        self.c_household[i] = r.household;
+        self.c_job_hex[i] = r.job_hex;
+        self.c_job[i] = r.job;
+        self.c_age[i] = r.age;
+        self.c_money[i] = r.money;
+        self.c_hunger[i] = r.hunger;
+        self.c_energy[i] = r.energy;
+        self.c_fun[i] = r.fun;
+        self.c_wake_min[i] = r.wake_min;
+        self.c_traits[i] = r.traits;
+        self.c_purpose[i] = r.purpose;
+        self.c_dest_hex[i] = r.dest_hex;
+        self.c_last_update[i] = r.last_update;
+        self.c_loc[i] = self.gateway;
+        Some(i)
+    }
+
+    fn push_empty_slot(&mut self) {
+        self.c_home.push(NONE);
+        self.c_household.push(NONE);
+        self.c_job.push(NONE);
+        self.c_age.push(0);
+        self.c_money.push(0);
+        self.c_hunger.push(0);
+        self.c_energy.push(0);
+        self.c_fun.push(0);
+        self.c_state.push(0);
+        self.c_loc.push(NONE);
+        self.c_next_action.push(0);
+        self.c_next_time.push(0);
+        self.c_last_update.push(0);
+        self.c_wake_min.push(0);
+        self.c_traits.push(0);
+        self.c_gid.push(0);
+        self.c_home_hex.push(NONE);
+        self.c_job_hex.push(NONE);
+        self.c_flags.push(FLAG_FREE);
+        self.c_purpose.push(0);
+        self.c_dest_hex.push(NONE);
+        self.c_seq.push(0);
+    }
     pub const BUILDING_BYTES: usize = 1 + 4 + 4 + 2 + 2 + 4 + 4 + 8;
 
     /// Dinero total: ciudadanos + empresas + tesorería. Debe ser constante (libro cerrado).
@@ -146,7 +335,7 @@ impl City {
     }
 
     pub fn generate(p: &CityParams) -> (City, GenReport) {
-        let mut rng = Rng::new(p.seed);
+        let mut rng = Rng::new(hash3(p.seed, p.hex as u64, 0));
         // Cada cruce da para unas 40 personas de media; con 30 por cruce queda un 25 %
         // de viviendas libres para que la ciudad pueda crecer.
         let side = ((p.citizens as f64 / 30.0).sqrt().ceil() as u32).max(20);
@@ -383,8 +572,11 @@ impl City {
             c_traits.push(rng.next_u64() as u32);
         }
 
+        let gateway = roads.node(0, side / 2);
         let city = City {
             seed: p.seed,
+            hex: p.hex,
+            gateway,
             roads,
             b_kind,
             b_capacity,
@@ -410,6 +602,15 @@ impl City {
             c_last_update: vec![0; n_cit],
             c_wake_min,
             c_traits,
+            c_gid: (0..n_cit as u32).map(|i| gid(p.hex, i)).collect(),
+            c_home_hex: vec![p.hex; n_cit],
+            c_job_hex: vec![p.hex; n_cit],
+            c_flags: vec![0; n_cit],
+            c_purpose: vec![0; n_cit],
+            c_dest_hex: vec![NONE; n_cit],
+            c_seq: vec![0; n_cit],
+            free_slots: Vec::new(),
+            seen: HashSet::new(),
         };
         (city, report)
     }

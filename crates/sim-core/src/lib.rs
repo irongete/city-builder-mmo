@@ -14,6 +14,7 @@ pub mod sim;
 pub mod snapshot;
 pub mod time;
 pub mod wheel;
+pub mod world;
 
 pub use city::{City, CityParams};
 pub use sim::{Sim, SimStats};
