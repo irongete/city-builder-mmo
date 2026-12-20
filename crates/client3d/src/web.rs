@@ -73,6 +73,37 @@ pub fn place(id: &str, x: f32, y: f32) {
     }
 }
 
+/// Pone o quita una clase en `<body>` (la hoja de estilos decide qué cambia).
+pub fn body_class(name: &str, on: bool) {
+    if let Some(b) = window().document().and_then(|d| d.body()) {
+        let _ = b.class_list().toggle_with_force(name, on);
+    }
+}
+
+/// Texto escrito en un `<input>`.
+pub fn input_value(id: &str) -> String {
+    window()
+        .document()
+        .and_then(|d| d.get_element_by_id(id))
+        .and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok())
+        .map(|i| i.value())
+        .unwrap_or_default()
+}
+
+/// Almacenamiento del navegador (sobrevive a recargar la página).
+pub fn stored(key: &str) -> Option<String> {
+    window().local_storage().ok()??.get_item(key).ok()?
+}
+
+pub fn store(key: &str, value: Option<&str>) {
+    if let Ok(Some(s)) = window().local_storage() {
+        let _ = match value {
+            Some(v) => s.set_item(key, v),
+            None => s.remove_item(key),
+        };
+    }
+}
+
 pub fn send(m: &ClientMsg) {
     WS.with(|w| {
         if let Some(ws) = &*w.borrow() {

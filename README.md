@@ -22,6 +22,9 @@ solo compila el cliente.
 El mundo se guarda en `mundo.bin` (cada hora de juego y al cerrar con Ctrl+C) y se carga al
 arrancar. `npm run start -- --nuevo` empieza un mundo nuevo; `--mundo <ruta>` usa otro fichero.
 
+Para construir hay que entrar con un nombre (arriba a la derecha) y quedarse una ciudad sin
+dueño o fundar una en el planeta. Las ciudades de otros jugadores solo se miran.
+
 Y abrir http://localhost:8080. Cada ciudad empieza como un pueblo y crece con lo que construyes:
 calles rectas y curvas, zonas y colegios. Todo el arte se cambia en `web/assets/catalog.json`.
 Más en [docs/resultados-jugar-3d.md](docs/resultados-jugar-3d.md).

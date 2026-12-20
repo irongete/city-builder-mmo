@@ -21,7 +21,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color:
 #hud table { border-collapse: collapse; width: 100%; }
 #hud td { padding: 2px 0; }
 #hud td:last-child { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; padding-left: 16px; }
-#cities { top: 16px; right: 16px; display: flex; flex-direction: column; gap: 6px; }
+#cities { top: 72px; right: 16px; display: flex; flex-direction: column; gap: 6px; }
 .city { background: #1b222b; color: var(--text); border: 1px solid var(--panel-border); border-radius: 8px;
   padding: 6px 12px; text-align: left; font: inherit; cursor: pointer; }
 .city small { display: block; color: var(--muted); font-size: 12px; }
@@ -77,3 +77,18 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color:
   border-radius: 6px; padding: 6px 14px; font: inherit; cursor: pointer; }
 #found button[data-act="found"] { border-color: var(--accent); background: #0d2a4a; }
 #planet-help { bottom: 24px; left: 16px; color: var(--muted); font-size: 12px; padding: 8px 12px; max-width: 300px; }
+
+/* Cuenta y dueño de la ciudad */
+#account { top: 16px; right: 16px; padding: 8px 10px; }
+#account form { display: flex; gap: 6px; margin: 0; }
+#account input { background: #1b222b; color: var(--text); border: 1px solid var(--panel-border);
+  border-radius: 6px; padding: 6px 8px; width: 140px; font: inherit; }
+#account button, #owner button { background: #0d2a4a; color: var(--text); border: 1px solid var(--accent);
+  border-radius: 6px; padding: 6px 12px; cursor: pointer; font: inherit; }
+#account .me::before { content: "● "; color: var(--ok); }
+#owner { bottom: 100px; left: 50%; transform: translateX(-50%); padding: 8px 14px; font-size: 13px; white-space: nowrap; }
+#owner button { margin-left: 8px; }
+.city.mine small::after { content: " ★"; color: var(--accent); }
+/* Sin permiso para construir: solo mirar */
+body.readonly #toolbar button:not([data-tool="look"]):not([data-act="planet"]),
+body.readonly #toolbar .sep, body.readonly #budget .tax button { display: none; }

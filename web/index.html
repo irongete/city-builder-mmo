@@ -10,7 +10,9 @@
 <canvas id="game" tabindex="0"></canvas>
 <div id="status">Cargando…</div>
 <div id="hud" class="panel"><div class="time">Conectando…</div></div>
+<div id="account" class="panel"></div>
 <div id="cities" class="panel"></div>
+<div id="owner" class="panel" style="display:none"></div>
 <div id="budget" class="panel">
   <div class="title">Presupuesto</div>
   <table>
@@ -56,6 +58,10 @@
 <div id="found" class="panel" style="display:none"></div>
 <div id="planet-help" class="panel" style="display:none">Arrastrar o WASD: moverse · rueda: zoom (acércate a una ciudad para entrar) · botón derecho: girar · clic en un hexágono claro: fundar una ciudad · M: volver a tu ciudad</div>
 <div id="help" class="panel">Botón derecho: girar · rueda: zoom · WASD o arrastrar: moverse · Esc: cancelar · Ctrl: sin enganche · M o alejarse del todo: planeta · <a href="2d.html" style="color:inherit">vista 2D</a></div>
+<script>
+  // El formulario de entrar no recarga la página (el clic lo atiende el juego).
+  document.addEventListener("submit", e => e.preventDefault());
+</script>
 <script type="module">
   import init from "./pkg3d/client3d.js";
   init().catch(e => {

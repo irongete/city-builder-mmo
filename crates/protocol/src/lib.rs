@@ -20,6 +20,8 @@ pub struct CityInfo {
     /// Lado del terreno, en metros.
     pub size: f32,
     pub population: u32,
+    /// Nombre del jugador que la gobierna (vacío: sin dueño, solo se puede mirar).
+    pub owner: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -204,6 +206,22 @@ pub enum ServerMsg {
     Stats {
         cities: Vec<CityStats>,
     },
+    /// Has entrado (o te has registrado): tu nombre, la clave que el navegador guarda
+    /// para volver a entrar y las ciudades que gobiernas.
+    Account {
+        name: String,
+        token: String,
+        cities: Vec<u32>,
+    },
+    /// La clave guardada no vale (por ejemplo, el mundo se ha empezado de nuevo).
+    LoginFailed {
+        message: String,
+    },
+    /// Una ciudad ha cambiado de dueño (vacío: ya no tiene).
+    CityOwner {
+        hex: u32,
+        owner: String,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -219,6 +237,18 @@ pub enum ClientMsg {
     /// Fundar una ciudad en un hexágono libre (de los que ofrece `planet::Planet::offered`).
     FoundCity {
         cell: u64,
+    },
+    /// Crear una cuenta con este nombre.
+    Register {
+        name: String,
+    },
+    /// Volver a entrar con la clave que dio `ServerMsg::Account`.
+    Login {
+        token: String,
+    },
+    /// Quedarse una ciudad sin dueño.
+    ClaimCity {
+        hex: u32,
     },
 }
 

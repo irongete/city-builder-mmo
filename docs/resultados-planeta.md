@@ -56,9 +56,23 @@ medias. Al cargar, las ciudades se reparten entre los workers que haya, aunque s
 que al guardar; el test `save_and_load_continue_the_same_world` comprueba que el mundo cargado
 sigue exactamente igual que el original.
 
+## Cuentas de jugador
+
+Se entra escribiendo un nombre (arriba a la derecha). El servidor crea la cuenta y da una
+clave aleatoria de 128 bits que el navegador guarda en `localStorage`, así que al recargar se
+vuelve a entrar solo. Todavía no hay contraseña: la cuenta vive en ese navegador.
+
+- Cada ciudad tiene como mucho un dueño, y solo él construye, derriba o cambia impuestos;
+  el servidor rechaza las órdenes de los demás. Los demás la miran (la barra solo deja
+  "Mirar" y "Planeta").
+- Un jugador gobierna una ciudad (`accounts::MAX_CITIES`): la funda en el planeta o se
+  queda una sin dueño con el botón "Quedármela".
+- Las cuentas se guardan en `mundo.bin` junto al mundo; un `mundo.bin` anterior se carga
+  con todas las ciudades sin dueño.
+- Se guarda la última vez que entró cada jugador, para el abandono de ciudades.
+
 ## Pendiente
 
-- Cuentas de jugador: ahora cualquiera puede fundar y construir en cualquier ciudad.
 - Ciudades abandonadas que se vacían y dejan el hexágono libre.
 - Relieve del hexágono de la ciudad a partir del planeta (costa si es costero, etc.); ahora
   el terreno de la ciudad sale de su propia semilla.

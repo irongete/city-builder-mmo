@@ -204,7 +204,11 @@ impl App {
                 self.clock_at_ms = now_ms();
             }
             ServerMsg::Stats { cities } => self.stats = cities,
-            ServerMsg::OrderResult { .. } => {}
+            // La vista 2D solo mira: no usa cuentas.
+            ServerMsg::OrderResult { .. }
+            | ServerMsg::Account { .. }
+            | ServerMsg::LoginFailed { .. }
+            | ServerMsg::CityOwner { .. } => {}
             ServerMsg::CityFounded { city } => {
                 self.cities.push(city);
                 self.render_city_buttons();

@@ -16,7 +16,7 @@ use catalog::{rgb, Catalog, Visual};
 use geom::{bezier, V2};
 use planet_view::Globe;
 use protocol::terrain::{Profile, Terrain, BRIDGE_COST_MULT, MAX_BRIDGE_M, WATER_LEVEL};
-use protocol::{kind, CityStats, ClientMsg, Edge, Lot, Order, ServerMsg, Trip};
+use protocol::{kind, CityInfo, CityStats, ClientMsg, Edge, Lot, Order, ServerMsg, Trip};
 use std::collections::{HashMap, HashSet};
 use wasm_bindgen::prelude::*;
 
@@ -47,6 +47,7 @@ pub fn start() -> Result<(), JsValue> {
                 load_catalog,
                 network,
                 ui_events,
+                account_ui,
                 mode_switch,
                 planet_view::planet_system,
                 rebuild_city,
@@ -225,12 +226,23 @@ struct View {
     cities: Vec<(u32, u32, String)>,
     toast_until: f64,
     last_hud: f64,
+    /// Tu cuenta: nombre y ciudades que gobiernas (None: solo miras).
+    me: Option<String>,
+    my_cities: Vec<u32>,
+    /// Dueño de cada ciudad (vacío: sin dueño).
+    owners: std::collections::HashMap<u32, String>,
+    /// Lo último puesto en el panel del dueño, para no reescribirlo sin cambios.
+    owner_panel: String,
 }
 
 impl View {
     fn game_time(&self) -> f64 {
         let ahead = (web::now_ms() - self.clock_at_ms) / 1000.0 * self.speed;
         self.server_time + ahead.clamp(0.0, 90.0)
+    }
+    /// ¿Puedes construir en la ciudad que miras?
+    fn can_build(&self) -> bool {
+        self.hex.is_some_and(|h| self.my_cities.contains(&h))
     }
     fn my_stats(&self) -> Option<&CityStats> {
         self.stats.iter().find(|s| Some(s.hex) == self.hex)
@@ -392,6 +404,11 @@ fn network(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut globe: ResMu
                     .iter()
                     .map(|c| (c.hex, c.population, c.name.clone()))
                     .collect();
+                view.owners = cities.iter().map(|c| (c.hex, c.owner.clone())).collect();
+                // Volver a entrar con la cuenta de la última vez.
+                if let Some(token) = web::stored(TOKEN_KEY) {
+                    web::send(&ClientMsg::Login { token });
+                }
                 globe.planet = Some(protocol::planet::Planet::new(planet_seed));
                 globe.set_cities(cities);
                 view.speed = speed as f64;
@@ -481,6 +498,10 @@ fn network(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut globe: ResMu
             ServerMsg::CityFounded { city } => {
                 view.cities
                     .push((city.hex, city.population, city.name.clone()));
+                view.owners.insert(city.hex, city.owner.clone());
+                if view.me.as_deref() == Some(city.owner.as_str()) {
+                    view.my_cities.push(city.hex);
+                }
                 // Si la hemos fundado nosotros, entramos en ella.
                 if globe.pending_found == Some(city.cell) {
                     globe.pending_found = None;
@@ -489,16 +510,100 @@ fn network(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut globe: ResMu
                 globe.add_city(city);
                 render_city_buttons(&view);
             }
-            ServerMsg::OrderResult { ok, message } => {
-                let cls = if ok { "ok" } else { "err" };
-                web::set_html(
-                    "toast",
-                    &format!("<div class='{cls}'>{}</div>", esc(&message)),
-                );
-                web::set_visible("toast", true);
-                view.toast_until = web::now_ms() + 3500.0;
+            ServerMsg::OrderResult { ok, message } => toast(&mut view, ok, &message),
+            ServerMsg::Account {
+                name,
+                token,
+                cities,
+            } => {
+                let first = view.me.is_none();
+                web::store(TOKEN_KEY, Some(&token));
+                // Al entrar, ir a tu ciudad.
+                if first && !globe.on {
+                    if let Some(&h) = cities.first() {
+                        if view.hex != Some(h) {
+                            watch(&mut view, h);
+                        }
+                    }
+                }
+                view.me = Some(name);
+                view.my_cities = cities;
+                render_city_buttons(&view);
+            }
+            ServerMsg::LoginFailed { message } => {
+                web::store(TOKEN_KEY, None);
+                toast(&mut view, false, &message);
+            }
+            ServerMsg::CityOwner { hex, owner } => {
+                if view.me.as_deref() == Some(owner.as_str()) && !view.my_cities.contains(&hex) {
+                    view.my_cities.push(hex);
+                }
+                if let Some(c) = globe.cities.iter().find(|c| c.hex == hex).cloned() {
+                    globe.add_city(CityInfo {
+                        owner: owner.clone(),
+                        ..c
+                    });
+                }
+                view.owners.insert(hex, owner);
+                render_city_buttons(&view);
             }
         }
+    }
+}
+
+/// Clave de la cuenta en el almacenamiento del navegador.
+const TOKEN_KEY: &str = "cbmmo-token";
+
+fn toast(view: &mut View, ok: bool, message: &str) {
+    let cls = if ok { "ok" } else { "err" };
+    web::set_html(
+        "toast",
+        &format!("<div class='{cls}'>{}</div>", esc(message)),
+    );
+    web::set_visible("toast", true);
+    view.toast_until = web::now_ms() + 3500.0;
+}
+
+/// Panel de la cuenta y del dueño de la ciudad que miras; sin permiso para construir,
+/// la barra solo deja mirar (lo decide `theme.css` con la clase `readonly`).
+fn account_ui(mut view: ResMut<View>, mut tool: ResMut<ToolState>, globe: Res<Globe>) {
+    let can = view.can_build();
+    web::body_class("readonly", !can);
+    if !can && tool.tool != Tool::Look {
+        set_tool(&mut tool, Tool::Look);
+    }
+    let me = view.me.clone();
+    let owner = view
+        .hex
+        .and_then(|h| view.owners.get(&h).cloned())
+        .unwrap_or_default();
+    let html = match (&me, view.hex) {
+        (_, None) => String::new(),
+        _ if globe.on => String::new(),
+        _ if can => String::new(),
+        (Some(_), Some(_)) if owner.is_empty() && view.my_cities.is_empty() => {
+            "Esta ciudad no tiene dueño. <button data-act='claim'>Quedármela</button>".into()
+        }
+        (None, Some(_)) if owner.is_empty() => {
+            "Esta ciudad no tiene dueño: entra con tu nombre (arriba a la derecha) para quedártela"
+                .into()
+        }
+        _ if owner.is_empty() => "Ciudad sin dueño · solo puedes mirar".into(),
+        _ => format!("Ciudad de <b>{}</b> · solo puedes mirar", esc(&owner)),
+    };
+    let account = match &me {
+        Some(n) => format!("<span class='me'>{}</span>", esc(n)),
+        None => "<form id='login'><input id='account-name' maxlength='20' \
+                 placeholder='Tu nombre' autocomplete='off'>\
+                 <button data-act='register'>Entrar</button></form>"
+            .to_string(),
+    };
+    let key = format!("{html}|{account}");
+    if key != view.owner_panel {
+        web::set_html("owner", &html);
+        web::set_visible("owner", !html.is_empty());
+        web::set_html("account", &account);
+        view.owner_panel = key;
     }
 }
 
@@ -521,13 +626,20 @@ fn render_city_buttons(view: &View) {
     let mut html = String::new();
     for (hex, pop, name) in &view.cities {
         let (hex, pop) = (*hex, *pop);
-        let cls = if Some(hex) == view.hex {
-            "city on"
+        let mut cls = if Some(hex) == view.hex {
+            "city on".to_string()
         } else {
-            "city"
+            "city".to_string()
+        };
+        if view.my_cities.contains(&hex) {
+            cls.push_str(" mine");
+        }
+        let owner = match view.owners.get(&hex).map(String::as_str) {
+            None | Some("") => String::new(),
+            Some(o) => format!(" · {}", esc(o)),
         };
         html.push_str(&format!(
-            "<button class='{cls}' data-hex='{hex}'>{}<small>{} hab.</small></button>",
+            "<button class='{cls}' data-hex='{hex}'>{}<small>{} hab.{owner}</small></button>",
             esc(name),
             thousands(pop as i64)
         ));
@@ -557,6 +669,19 @@ fn ui_events(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut globe: Res
                     globe.pending_found = Some(cell);
                 }
                 web::set_visible("found", false);
+            }
+            "act" if v == "register" => {
+                let name = web::input_value("account-name");
+                if name.trim().is_empty() {
+                    toast(&mut view, false, "Escribe tu nombre");
+                } else {
+                    web::send(&ClientMsg::Register { name });
+                }
+            }
+            "act" if v == "claim" => {
+                if let Some(hex) = view.hex {
+                    web::send(&ClientMsg::ClaimCity { hex });
+                }
             }
             "act" if v == "found-cancel" => {
                 globe.selected = None;
@@ -1415,7 +1540,7 @@ fn tools(
         (KeyCode::KeyB, Tool::Zone(kind::FIRE_STATION)),
     ];
     for (k, t) in shortcuts {
-        if keys.just_pressed(k) {
+        if keys.just_pressed(k) && (view.can_build() || t == Tool::Look) {
             set_tool(&mut tool, t);
         }
     }

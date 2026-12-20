@@ -13,6 +13,13 @@
 //! cerrar con Ctrl+C, y se carga de ahí al arrancar. `--nuevo` empieza un mundo nuevo
 //! (el fichero se sobrescribe al guardar). Con `--big` no se guarda salvo que se pida
 //! un fichero con `--mundo`.
+//!
+//! Cuentas (`accounts`): cada ciudad tiene como mucho un dueño, que es el único que puede
+//! construir en ella. Se guardan en el mismo fichero que el mundo.
+
+mod accounts;
+
+use accounts::Accounts;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
@@ -48,15 +55,55 @@ struct Shared {
 }
 
 enum Request {
-    Order { hex: u32, order: Order },
-    Found { cell: u64 },
+    Order {
+        hex: u32,
+        order: Order,
+        player: Option<usize>,
+    },
+    Found {
+        cell: u64,
+        player: Option<usize>,
+    },
+    Claim {
+        hex: u32,
+        player: Option<usize>,
+    },
+    Register {
+        name: String,
+    },
+    Login {
+        token: String,
+    },
     SaveAndExit,
+}
+
+/// Respuesta del hilo de simulación a un cliente: el mensaje que se le manda y, si ha
+/// entrado en una cuenta, cuál.
+struct Answer {
+    msg: ServerMsg,
+    player: Option<usize>,
+}
+
+impl Answer {
+    fn result(r: Result<String, String>) -> Answer {
+        Answer {
+            msg: ServerMsg::OrderResult {
+                ok: r.is_ok(),
+                message: r.unwrap_or_else(|e| e),
+            },
+            player: None,
+        }
+    }
 }
 
 struct PendingOrder {
     req: Request,
-    reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+    reply: tokio::sync::oneshot::Sender<Answer>,
 }
+
+/// Fichero guardado: este encabezado, el mundo y las cuentas. Un fichero que empieza
+/// directamente por el mundo (versión anterior) se carga sin cuentas.
+const SAVE_MAGIC: &[u8; 8] = b"CBMSv001";
 
 /// Plano en el formato del protocolo, para mandarlo entero o compararlo con el anterior.
 #[derive(Clone)]
@@ -232,10 +279,25 @@ fn args() -> Args {
     a
 }
 
-/// Guarda el mundo en `path` sin dejar nunca un fichero a medias.
-fn save_world(world: &World, path: &str) {
+/// Guarda el mundo y las cuentas en `path` sin dejar nunca un fichero a medias.
+/// Separa el fichero guardado en mundo y cuentas.
+fn split_save(d: &[u8]) -> Result<(&[u8], Accounts), String> {
+    if d.len() < 16 || &d[..8] != SAVE_MAGIC {
+        return Ok((d, Accounts::default()));
+    }
+    let n = u64::from_le_bytes(d[8..16].try_into().unwrap()) as usize;
+    let w = d.get(16..16 + n).ok_or("fichero cortado")?;
+    Ok((w, Accounts::from_bytes(&d[16 + n..])?))
+}
+
+fn save_world(world: &World, acc: &Accounts, path: &str) {
     let t0 = Instant::now();
-    let data = world.save();
+    let w = world.save();
+    let mut data = Vec::with_capacity(w.len() + 1024);
+    data.extend_from_slice(SAVE_MAGIC);
+    data.extend_from_slice(&(w.len() as u64).to_le_bytes());
+    data.extend_from_slice(&w);
+    data.extend_from_slice(&acc.to_bytes());
     let tmp = format!("{path}.tmp");
     let r = std::fs::write(&tmp, &data).and_then(|_| std::fs::rename(&tmp, path));
     match r {
@@ -269,8 +331,16 @@ fn main() {
         Some(path) if !a.fresh => std::fs::read(path).ok(),
         _ => None,
     };
-    let mut world = match saved.map(|d| World::load(params.clone(), &d)) {
+    let mut acc = Accounts::default();
+    let loaded = saved.as_deref().map(|d| {
+        let (w, a) = split_save(d)?;
+        let w = World::load(params.clone(), w)?;
+        acc = a;
+        Ok::<World, String>(w)
+    });
+    let mut world = match loaded {
         Some(Ok(w)) => {
+            println!("{} jugadores", acc.players.len());
             println!(
                 "Mundo cargado de {}: {} ciudades, {}",
                 a.save.as_deref().unwrap_or(""),
@@ -305,6 +375,7 @@ fn main() {
             name: world.planet.city_name(cell),
             size: l.size,
             population: rep[hex as usize].residents as u32,
+            owner: acc.owner_name(hex),
         });
         let s = SentLayout::new(l, 1);
         layouts.insert(hex, s.full(hex));
@@ -330,7 +401,7 @@ fn main() {
     let sh = shared.clone();
     let speed = a.speed;
     let save_path = a.save.clone();
-    std::thread::spawn(move || simulate(world, sh, speed, orx, sent, save_path));
+    std::thread::spawn(move || simulate(world, acc, sh, speed, orx, sent, save_path));
 
     let rt = tokio::runtime::Runtime::new().unwrap();
     // Ctrl+C: guardar el mundo antes de salir.
@@ -358,6 +429,7 @@ fn main() {
 
 fn simulate(
     mut world: World,
+    mut acc: Accounts,
     sh: Arc<Shared>,
     speed: f32,
     orders: mpsc::Receiver<PendingOrder>,
@@ -463,7 +535,7 @@ fn simulate(
         // Guardar cada hora de juego.
         if now % HOUR == 0 {
             if let Some(p) = &save_path {
-                save_world(&world, p);
+                save_world(&world, &acc, p);
             }
         }
         if n % 60 == 0 {
@@ -488,14 +560,38 @@ fn simulate(
             match orders.recv_timeout(next - now_i) {
                 Ok(o) => {
                     let r = match o.req {
-                        Request::Order { hex, order } => match to_core(&order) {
-                            Some(core) => world.order(hex, core),
-                            None => Err("Orden no válida".into()),
+                        Request::Order { hex, order, player } => Answer::result(
+                            acc.check_owner(player, hex)
+                                .and_then(|_| match to_core(&order) {
+                                    Some(core) => world.order(hex, core),
+                                    None => Err("Orden no válida".into()),
+                                }),
+                        ),
+                        Request::Found { cell, player } => Answer::result(found(
+                            &mut world, &mut acc, &sh, &mut sent, cell, player,
+                        )),
+                        Request::Claim { hex, player } => {
+                            Answer::result(claim(&world, &mut acc, &sh, hex, player))
+                        }
+                        Request::Register { name } => match acc.register(&name, world.now) {
+                            Ok(id) => {
+                                println!("Jugador nuevo: {}", acc.player(id).name);
+                                account(&acc, id)
+                            }
+                            Err(e) => Answer::result(Err(e)),
                         },
-                        Request::Found { cell } => found(&mut world, &sh, &mut sent, cell),
+                        Request::Login { token } => match acc.login(&token, world.now) {
+                            Some(id) => account(&acc, id),
+                            None => Answer {
+                                msg: ServerMsg::LoginFailed {
+                                    message: "Tu cuenta no existe en este mundo".into(),
+                                },
+                                player: None,
+                            },
+                        },
                         Request::SaveAndExit => {
                             if let Some(p) = &save_path {
-                                save_world(&world, p);
+                                save_world(&world, &acc, p);
                             }
                             std::process::exit(0);
                         }
@@ -509,14 +605,67 @@ fn simulate(
     }
 }
 
+/// Datos de la cuenta, para quien acaba de entrar.
+fn account(acc: &Accounts, id: usize) -> Answer {
+    let p = acc.player(id);
+    Answer {
+        msg: ServerMsg::Account {
+            name: p.name.clone(),
+            token: p.token.clone(),
+            cities: p.cities.clone(),
+        },
+        player: Some(id),
+    }
+}
+
+/// Un jugador se queda una ciudad sin dueño.
+fn claim(
+    world: &World,
+    acc: &mut Accounts,
+    sh: &Shared,
+    hex: u32,
+    player: Option<usize>,
+) -> Result<String, String> {
+    let id = player.ok_or("Entra con tu nombre para quedarte una ciudad")?;
+    if hex as usize >= world.cells.len() {
+        return Err("Esa ciudad no existe".into());
+    }
+    if let Some(o) = acc.owner(hex) {
+        return Err(format!("Esta ciudad ya es de {}", acc.player(o).name));
+    }
+    acc.can_take(id)?;
+    acc.give(id, hex);
+    let owner = acc.player(id).name.clone();
+    if let ServerMsg::Hello { cities, .. } = &mut *sh.hello.lock().unwrap() {
+        if let Some(c) = cities.iter_mut().find(|c| c.hex == hex) {
+            c.owner = owner.clone();
+        }
+    }
+    let _ = sh.tx.send(Arc::new((
+        None,
+        encode(&ServerMsg::CityOwner {
+            hex,
+            owner: owner.clone(),
+        }),
+    )));
+    let name = world.planet.city_name(world.cells[hex as usize]);
+    println!("{owner} gobierna ahora {name}");
+    Ok(format!("{name} es tuya"))
+}
+
 /// Funda una ciudad y la anuncia a todos.
 fn found(
     world: &mut World,
+    acc: &mut Accounts,
     sh: &Shared,
     sent: &mut HashMap<u32, SentLayout>,
     cell: u64,
+    player: Option<usize>,
 ) -> Result<String, String> {
+    let id = player.ok_or("Entra con tu nombre para fundar una ciudad")?;
+    acc.can_take(id)?;
     let hex = world.found_city(cell)?;
+    acc.give(id, hex);
     let l = SentLayout::new(world.layout(hex), 1);
     let name = world.planet.city_name(cell);
     let info = CityInfo {
@@ -525,6 +674,7 @@ fn found(
         name: name.clone(),
         size: l.size,
         population: 0,
+        owner: acc.player(id).name.clone(),
     };
     sh.layouts.lock().unwrap().insert(hex, l.full(hex));
     sent.insert(hex, l);
@@ -554,6 +704,8 @@ async fn client(mut socket: WebSocket, sh: Arc<Shared>) {
         let _ = socket.send(Message::Binary(b.into())).await;
     }
     let mut watching: Option<u32> = None;
+    // Cuenta con la que ha entrado este cliente (None: solo mira).
+    let mut player: Option<usize> = None;
     loop {
         tokio::select! {
             msg = socket.recv() => {
@@ -561,19 +713,21 @@ async fn client(mut socket: WebSocket, sh: Arc<Shared>) {
                 if let Message::Binary(b) = msg {
                     let m = decode::<ClientMsg>(&b);
                     let req = match &m {
-                        Some(ClientMsg::Order { hex, order }) => Some(Request::Order { hex: *hex, order: order.clone() }),
-                        Some(ClientMsg::FoundCity { cell }) => Some(Request::Found { cell: *cell }),
+                        Some(ClientMsg::Order { hex, order }) => Some(Request::Order { hex: *hex, order: order.clone(), player }),
+                        Some(ClientMsg::FoundCity { cell }) => Some(Request::Found { cell: *cell, player }),
+                        Some(ClientMsg::ClaimCity { hex }) => Some(Request::Claim { hex: *hex, player }),
+                        Some(ClientMsg::Register { name }) => Some(Request::Register { name: name.clone() }),
+                        Some(ClientMsg::Login { token }) => Some(Request::Login { token: token.clone() }),
                         _ => None,
                     };
                     if let Some(req) = req {
                         let (reply, rrx) = tokio::sync::oneshot::channel();
                         let _ = sh.orders.lock().unwrap().send(PendingOrder { req, reply });
-                        let r = rrx.await.unwrap_or_else(|_| Err("El servidor no responde".into()));
-                        let m = encode(&ServerMsg::OrderResult {
-                            ok: r.is_ok(),
-                            message: r.unwrap_or_else(|e| e),
-                        });
-                        if socket.send(Message::Binary(m.into())).await.is_err() { break; }
+                        let a = rrx.await.unwrap_or_else(|_| Answer::result(Err("El servidor no responde".into())));
+                        if a.player.is_some() {
+                            player = a.player;
+                        }
+                        if socket.send(Message::Binary(encode(&a.msg).into())).await.is_err() { break; }
                     } else if let Some(ClientMsg::Watch { hex }) = m {
                         let Some(layout) = sh.layouts.lock().unwrap().get(&hex).cloned() else { continue };
                         watching = Some(hex);
