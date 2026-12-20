@@ -5,14 +5,16 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod terrain;
+
 /// Tiempo de juego en segundos desde el inicio del mundo.
 pub type GameTime = u32;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct CityInfo {
     pub hex: u32,
-    pub w: u32,
-    pub h: u32,
+    /// Lado del terreno, en metros.
+    pub size: f32,
     pub population: u32,
 }
 
@@ -21,8 +23,17 @@ pub struct Trip {
     pub gid: u64,
     pub depart: GameTime,
     pub arrive: GameTime,
-    /// Cruces por los que pasa (id de nodo = y * w + x).
+    /// Cruces por los que pasa (índices de `Layout::nodes`). Vacía si va directo por
+    /// el mismo tramo.
     pub path: Vec<u32>,
+    /// Edificios de salida y llegada (índices de `Layout::lots`): el viaje empieza y
+    /// acaba en su puerta.
+    pub from_lot: u32,
+    pub to_lot: u32,
+    /// Tramo por la carretera entre ciudades: 1 = saliendo, -1 = llegando, 0 = dentro.
+    pub highway: i8,
+    /// Ciudad de destino (saliendo) o de origen (llegando).
+    pub other_hex: u32,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -34,6 +45,100 @@ pub struct CityStats {
     pub treasury_cents: i64,
     pub sales_cents: i64,
     pub worker: u32,
+    /// Población: residentes (estén en casa o fuera).
+    pub residents: u32,
+    pub free_homes: u32,
+    pub free_jobs: u32,
+    pub free_school_seats: u32,
+    pub unemployed: u32,
+    pub immigrants: u32,
+    pub emigrants: u32,
+    /// Vecinos que trabajan en otra ciudad gracias al mercado de trabajo.
+    pub hired_elsewhere: u32,
+    pub income_tax_pct: u8,
+    pub sales_tax_pct: u8,
+    /// Presupuesto en céntimos: renta, ventas, calles, colegios, parques, bomberos
+    /// (gastos en negativo).
+    pub budget_today: [i64; 6],
+    pub budget_yesterday: [i64; 6],
+    /// Demanda, en personas reales: puestos que esperan vecino porque no hay casa libre,
+    /// ratos de ocio sin tienda (ayer) y parados sin ningún puesto libre.
+    pub demand_homes: u32,
+    pub demand_shops: u32,
+    pub demand_jobs: u32,
+    /// Vecinos sin ningún parque a distancia de paseo de su casa.
+    pub demand_parks: u32,
+    /// Vecinos cuya casa queda fuera del alcance de los bomberos.
+    pub demand_fire: u32,
+    pub fires: u32,
+    pub fires_put_out: u32,
+    pub buildings_burned: u32,
+}
+
+/// Tipos de edificio en `Lot::kind` (bit 0x80 = en obras).
+pub mod kind {
+    pub const RESIDENTIAL: u8 = 0;
+    pub const SHOP: u8 = 1;
+    pub const OFFICE: u8 = 2;
+    pub const SCHOOL: u8 = 3;
+    /// Solar libre junto a una calle.
+    pub const EMPTY: u8 = 4;
+    pub const GATEWAY: u8 = 5;
+    /// Solar anulado (no se dibuja).
+    pub const VOID: u8 = 6;
+    pub const PARK: u8 = 7;
+    pub const FIRE_STATION: u8 = 8;
+    /// Ardiendo ahora mismo.
+    pub const FIRE: u8 = 0x20;
+    /// Bits de estado (no forman parte del tipo).
+    pub const FLAGS: u8 = UNDER_CONSTRUCTION | CLOSING | FIRE;
+    pub const UNDER_CONSTRUCTION: u8 = 0x80;
+    /// En demolición: se derriba cuando se vacía.
+    pub const CLOSING: u8 = 0x40;
+    /// `Edge::kind` de un tramo demolido (no se dibuja).
+    pub const DEAD_ROAD: u8 = 255;
+}
+
+/// Tramo de calle: curva Bézier cuadrática de `a` a `b` con punto de control `ctrl`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Edge {
+    pub a: u32,
+    pub b: u32,
+    pub ctrl: [f32; 2],
+    /// 0 = calle, 1 = avenida.
+    pub kind: u8,
+}
+
+/// Edificio o solar.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Lot {
+    pub pos: [f32; 2],
+    /// Orientación de la fachada, en radianes.
+    pub rot: f32,
+    pub kind: u8,
+    /// Tramo al que da la puerta (`u32::MAX` si ninguno) y posición en su curva (0..1).
+    pub edge: u32,
+    pub t: f32,
+}
+
+/// Lo que un jugador pide construir. El servidor decide si se puede.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum Order {
+    /// Calle de `from` a `to` (metros). Con `ctrl`, curva con ese punto de control.
+    Road {
+        from: [f32; 2],
+        ctrl: Option<[f32; 2]>,
+        to: [f32; 2],
+        avenue: bool,
+    },
+    /// Zonificar un solar (índice de `Layout::lots`) con un tipo de `kind`.
+    Zone { lot: u32, kind: u8 },
+    /// Demoler un edificio (o cancelar su obra).
+    DemolishLot { lot: u32 },
+    /// Demoler un tramo de calle (índice de `Layout::edges`).
+    DemolishRoad { edge: u32 },
+    /// Fijar los impuestos de la ciudad, en porcentaje (0-30).
+    SetTaxes { income: u8, sales: u8 },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -45,13 +150,38 @@ pub enum ServerMsg {
         speed: f32,
         time: GameTime,
     },
-    /// Plano de una ciudad: tipo de edificio en cada cruce.
+    /// Plano de una ciudad: cruces, tramos de calle y solares.
     Layout {
         hex: u32,
-        w: u32,
-        h: u32,
+        size: f32,
+        /// Índice del solar que es el punto de entrada.
         gateway: u32,
-        kinds: Vec<u8>,
+        nodes: Vec<[f32; 2]>,
+        edges: Vec<Edge>,
+        lots: Vec<Lot>,
+        /// Ciudades vecinas, unidas por la carretera que sale de la entrada.
+        neighbors: Vec<u32>,
+        /// Versión del plano: los cambios (`LayoutDelta`) parten de una versión concreta.
+        version: u32,
+        /// Semilla del terreno (ver `terrain::Terrain`) y si tiene relieve.
+        terrain_seed: u64,
+        relief: bool,
+    },
+    /// Cambios del plano desde la versión `base`: cruces, tramos y solares nuevos o
+    /// cambiados, por índice (nunca se borran; los demolidos cambian de tipo). Si el
+    /// cliente no tiene la versión `base`, debe pedir el plano entero con `Watch`.
+    LayoutDelta {
+        hex: u32,
+        base: u32,
+        version: u32,
+        nodes: Vec<(u32, [f32; 2])>,
+        edges: Vec<(u32, Edge)>,
+        lots: Vec<(u32, Lot)>,
+    },
+    /// Respuesta a una orden de este cliente.
+    OrderResult {
+        ok: bool,
+        message: String,
     },
     /// Viajes que empiezan (o están en curso, al empezar a mirar una ciudad).
     Trips {
@@ -69,7 +199,13 @@ pub enum ServerMsg {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum ClientMsg {
     /// Empezar a mirar una ciudad (deja de mirar la anterior).
-    Watch { hex: u32 },
+    Watch {
+        hex: u32,
+    },
+    Order {
+        hex: u32,
+        order: Order,
+    },
 }
 
 pub fn encode<T: Serialize>(m: &T) -> Vec<u8> {
@@ -93,6 +229,10 @@ mod tests {
                 depart: 100,
                 arrive: 400,
                 path: vec![1, 2, 3],
+                from_lot: 4,
+                to_lot: 5,
+                highway: 1,
+                other_hex: 2,
             }],
         };
         assert_eq!(decode::<ServerMsg>(&encode(&m)), Some(m));

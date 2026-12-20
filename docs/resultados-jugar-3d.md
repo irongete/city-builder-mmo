@@ -1,0 +1,197 @@
+# Jugar: construir en 3D (calles libres y cliente Bevy)
+
+Primer hito jugable. Cada ciudad empieza como un pueblo de unos 10 vecinos y crece con lo que
+construye el jugador desde el navegador, en 3D. El servidor sigue siendo el único que decide.
+
+![Calles rectas y curvas](captura-3d-calles-curvas.png)
+
+## Cómo probarlo
+
+```sh
+# una vez
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130
+
+./scripts/build-client3d.sh        # Linux/macOS
+.\scripts\build-client3d.ps1       # Windows (PowerShell)
+
+cargo run --release -p server      # y abrir http://localhost:8080
+```
+
+`--big` arranca con las ciudades grandes en rejilla del paso 4, en vez de pueblos.
+La vista 2D anterior sigue en http://localhost:8080/2d.html (útil para depurar).
+
+**Controles:** botón derecho o Q/E para girar, rueda para acercar, WASD o arrastrar (en modo
+Mirar) para moverse. Herramientas con la barra de abajo o las teclas 0-9: Mirar (1), Calle (2,
+10 €/m), Avenida (3, 20 €/m), Curva (4: clic inicio, clic punto de curva, clic final), Rejilla
+(5: clic esquina, clic largo, clic fondo; manzanas de 96 m), Viviendas, Comercio, Oficinas
+(6-8, arrastrar para pintar solares), Colegio (9, 50.000 €, un clic) y Derribar (0: apunta a un
+edificio o, si no hay ninguno, a una calle). Las calles se
+encadenan como en Skylines: la siguiente empieza donde acabó la anterior. Esc cancela, Ctrl
+desactiva el enganche.
+
+## Qué hay en el servidor
+
+- **Red de calles libre.** Un grafo de cruces con posición en metros y tramos curvos (Bézier
+  cuadrática). Una calle nueva se engancha a cruces o tramos cercanos (8 m) y, donde corta otra
+  calle, crea un cruce y parte los tramos. La rejilla de las ciudades grandes es solo un caso
+  particular del mismo grafo.
+- **Rutas.** La misma CCH de antes, ahora sobre cualquier red: el orden sale de una disección
+  anidada geométrica (partir por la mediana del eje largo). Se rehace la estructura al cambiar
+  la forma de la red; el tráfico se sigue aplicando solo con personalización.
+- **Puertas, no cruces.** Cada edificio da a un tramo de calle en una posición concreta. Un
+  viaje prueba a salir por cada extremo del tramo de origen y a entrar por cada extremo del de
+  destino, y se queda la combinación más rápida. Si los dos están en el mismo tramo, va directo.
+- **Solares como en Skylines.** Al construir una calle aparecen solares de 20 m a ambos lados,
+  mirando a la calle. Si una calle nueva pasa por encima de un solar vacío, se anula; si pasa
+  por encima de un edificio, la orden se rechaza.
+- **Crecimiento real.** Zonificar es gratis (lo construyen inversores de fuera); el colegio lo
+  paga la ciudad. Las obras van aceleradas (viviendas 30 min de juego, comercio y oficinas
+  45 min, colegio 1 h). Cada 15 min de juego llegan inmigrantes solo si hay vivienda libre y al
+  menos un puesto libre para un adulto, y los residentes sin trabajo o sin colegio buscan uno.
+- **Libro contable.** El dinero que entra o sale del mundo (subvención inicial, ahorros de los
+  inmigrantes, capital de empresas nuevas, pagos de obras) se apunta aparte, así que el libro
+  sigue cuadrando: `dinero total − dinero externo` no cambia nunca.
+- **Determinismo.** Las órdenes se aplican entre pasos. El test
+  `small_cities_grow_with_what_is_built` construye calles, curvas y zonas, simula un día y
+  comprueba que da el mismo mundo con 1 o 2 workers y tras mover la ciudad de worker.
+
+- **Derribar.** Un edificio derribado cierra (capacidad 0): sus vecinos se mudan a otra
+  vivienda libre al levantarse o, si no la hay, la familia entera se va de la ciudad por la
+  entrada (emigra de verdad, con su dinero); sus trabajadores quedan despedidos al llegar al
+  trabajo. Cuando se vacía, se tira y el solar queda libre. Una calle solo se puede quitar si
+  ningún edificio da a ella y si todo sigue conectado con la entrada; devuelve el 25 %.
+- **Trabajo entre ciudades vecinas.** Cada hora de juego el coordinador junta los parados y
+  los puestos libres de todas las ciudades y empareja por distancia: la ciudad del puesto
+  reserva la plaza y responde; si el vecino ya la había dado, se libera. Es determinista con
+  cualquier reparto de workers (los mensajes se entregan entre pasos, ordenados). Además, una
+  ciudad con viviendas libres pero sin puestos acepta inmigrantes si una vecina tiene trabajo.
+  Test `demolish_and_work_in_the_neighbor_city`: 341 vecinos contratados en la ciudad de al
+  lado, 76 emigrados al derribar sus casas, ningún edificio a medio derribar al final.
+
+- **Economía de la ciudad.** El jugador fija el impuesto sobre la renta (sale de cada sueldo
+  real) y el de ventas (de cada compra real), de 0 a 30 %. La ciudad paga cada hora el
+  mantenimiento de sus calles (1 % al día de lo que costaron) y de sus colegios (100 € al día
+  más 5 € por alumno); ese dinero sale del mundo y se apunta como externo, así que el libro
+  sigue cuadrando. Cada familia de fuera decide si viene según los impuestos: con 25 % de
+  renta y 20 % de ventas, el test `taxes_pay_for_roads_and_schools` acaba con 118 vecinos
+  frente a 567 con los tipos de partida, aunque cobra más por cada euro de sueldo.
+- **Las oficinas cobran de clientes reales.** Cada venta de una tienda (ya sin impuesto)
+  paga un 40 % en servicios a las oficinas (gestoría, publicidad, informática…). Cada hora ese
+  dinero se reparte entre las oficinas de la ciudad según su plantilla; si la ciudad no tiene
+  ninguna, el mercado lo manda a la vecina con más puestos de oficina, como mensaje
+  determinista (el dinero en camino cuenta en el libro).
+- **El gasto sigue a los ingresos.** En cada visita a una tienda se compran más o menos cosas
+  según los ahorros (1 a 20 unidades). Del día 10 al 20 del test los vecinos gastan en tiendas
+  prácticamente todo lo que cobran (antes, un 6 %).
+- **Sueldos que se ajustan solos.** Cada noche cada empresa compara su caja con la del día
+  anterior: si pierde baja sueldos un 3 %, si gana y tiene 30 días de nómina de colchón los
+  sube un 3 % (entre 30 y 400 € al día). En una ciudad con muchas oficinas y pocas tiendas los
+  sueldos de oficina bajan, que es la señal para zonificar comercio.
+- **Demanda real**, en personas y no en un índice: viviendas = puestos libres que esperan
+  vecino porque no queda casa; comercio = ratos de ocio que no encontraron tienda (llena,
+  ninguna o sin dinero); trabajo = parados sin ningún puesto libre.
+
+- **Parques.** Cuestan 10.000 € y 50 € al día. Un vecino sin hambre a veces prefiere pasear
+  por un parque a menos de 600 m (gratis) en vez de ir de tiendas, y las familias que llegan
+  prefieren casas con parque cerca. Demanda: vecinos sin parque a distancia de paseo.
+- **Bomberos e incendios reales.** El parque de bomberos cuesta 40.000 € y da 12-20 puestos
+  cuyos sueldos pone la ciudad (más 100 € al día). Cada edificio puede arder (de media una vez
+  cada 300 días). Si hay bomberos con plantilla a menos de 1,5 km, van por la calle y lo
+  apagan; si no, el edificio se pierde y sus vecinos se mudan o se van. En el test, la ciudad
+  con bomberos apagó 6 de 7 incendios y la que no tenía perdió los 6.
+- **Carretera entre ciudades.** Desde la entrada sale una carretera hacia las vecinas, con un
+  cartel que dice a cuáles lleva y cuánta gente sale y llega. Los viajes a otra ciudad se ven
+  saliendo por esa carretera y llegando por la de la otra.
+- **Solo cambios del plano.** Quien ya mira una ciudad recibe solo lo que ha cambiado (cruces,
+  tramos y solares por índice, con número de versión); si le falta una versión, pide el plano
+  entero. Quien llega nuevo recibe el plano entero.
+- **Relieve, río y puentes.** Cada ciudad nueva tiene colinas, algún lago y un río que la
+  cruza de norte a sur. El terreno sale de una semilla (`crates/protocol/src/terrain.rs`):
+  servidor y cliente lo calculan igual, así que no ocupa nada en el servidor ni en la red.
+  Las calles siguen el terreno con una pendiente máxima del 14 %: donde haría falta más, se
+  levantan sobre terraplén o viaducto. Para cruzar agua se hace un puente (tablero a 5 m sobre
+  el agua, hasta 500 m de largo) y cada metro en puente cuesta 5 veces más. No se puede
+  empezar ni acabar una calle en el agua, ni cruzar dos calles encima del agua, y no salen
+  solares sobre un puente, en el agua ni en una cuesta de más de 3 m. El pueblo inicial queda
+  en llano. Las ciudades grandes de prueba (`--big`) siguen siendo llanas.
+
+## Qué hay en el cliente (`crates/client3d`)
+
+- Bevy 0.20 compilado a wasm, con WebGL2 (funciona en cualquier navegador moderno).
+- Calles como mallas generadas a lo largo de cada curva (acera, calzada, línea central en
+  avenidas) y discos en los cruces. Coches que siguen las curvas desde la puerta de salida
+  hasta la de llegada, circulando por la derecha.
+- La interfaz (panel, barra de herramientas, avisos) es HTML con `web/theme.css`.
+
+### Cambiar el arte sin tocar código
+
+Todo lo visible sale de [`web/assets/catalog.json`](../web/assets/catalog.json):
+
+| Entrada | Qué es |
+| --- | --- |
+| `buildings.residential` / `shop` / `office` / `school` / `gateway` | Variantes de cada tipo de edificio. Cada solar elige una fija. |
+| `construction` | Edificio en obras |
+| `empty_lot` | Solar libre (solo se ve con las herramientas de zona) |
+| `roads.local` / `roads.avenue` | Ancho y colores de calzada, aceras y línea central |
+| `vehicles` | Variantes de coche |
+| `street_props` | Decoración a lo largo de las aceras (farolas, papeleras...), una cada `every_m` metros |
+| `terrain` | Colores del suelo: `color` (hierba), `sand_color` (orillas), `high_color` (cumbres), `outside_color` (fuera de la ciudad) y `water_color` |
+| `bridge_pillar` | Pilar de los puentes y viaductos (opcional; si no está, un pilar gris), uno cada ~24 m |
+
+Cada entrada es una caja de relleno (`box`, `color`) o un modelo: pon
+`"model": "models/mi_casa.glb#Scene0"` y deja el fichero en `web/assets/models/`. Los modelos
+deben mirar hacia +Z (la fachada hacia la calle); si no, `yaw_deg` lo corrige, y `scale`
+ajusta el tamaño. El catálogo se lee al cargar la página: no hace falta recompilar.
+
+Los iconos de la barra son `<img>` en `web/index.html` (ahora vacíos) y los colores del panel
+están en `web/theme.css`.
+
+
+**Calles.** Cada estilo de `roads` en el catálogo admite, además de colores:
+- `texture` y `sidewalk_texture`: imágenes que se repiten a lo largo de la calle cada
+  `texture_length_m` metros (el ancho de la imagen va de acera a acera). Vienen de ejemplo
+  `textures/calzada.png`, `textures/avenida.png` y `textures/acera.png`.
+- `segment`: una pieza glTF (`mesh`, `material`, `length_m`) modelada con x de lado a lado,
+  y hacia arriba y z a lo largo (de 0 a `length_m`). Se repite y se dobla siguiendo cada
+  curva. Hay un ejemplo en `models/ejemplo_bulevar.gltf`: en el catálogo, renombra
+  `_segment` a `segment` en la avenida para verlo.
+- `junction`: una forma (caja o modelo) que se pone en cada cruce.
+
+Las formas de relleno admiten `parts`: cajas extra con `offset` (árboles del parque,
+torre de los bomberos), para que el relleno sea legible hasta que llegue el arte de verdad.
+
+![Calles con textura](captura-3d-texturas.png)
+
+**Relieve.** Al construir, la vista previa dice cuántos metros irán en puente y el precio
+con el puente incluido, y avisa antes del clic si la calle no se puede hacer (fuera de la
+ciudad, empieza en el agua, puente demasiado largo, faltan fondos). Los coches suben y bajan
+con la calle. Para capturas o para enlazar una vista, `#cam=x,z,distancia,giro,inclinación`
+en la dirección fija la cámara (por ejemplo `http://localhost:8080/#cam=1700,1300,300,2.2,0.2`).
+
+![Río y calle con puente vistos desde arriba](captura-3d-rio.png)
+
+![Puente sobre el río, con el pueblo al fondo](captura-3d-puente.png)
+
+## Números
+
+- El cliente pesa 32 MB de wasm (7,7 MB comprimido con gzip, que es lo que manda el servidor).
+- Ciudad grande de prueba (`--big`, 16.000 habitantes): ~200 coches a la vez en hora punta,
+  fluido en un navegador normal. En la máquina de pruebas sin GPU (render por software) también
+  funciona, más lento.
+- Bench de una ciudad de 200.000 habitantes tras el cambio de red: 0,017 % de un núcleo, sin
+  cambios apreciables.
+
+![Pintar zonas](captura-3d-zonas.png)
+
+![Rejilla de 2×2 manzanas cruzando la avenida](captura-3d-rejilla.png)
+
+![Presupuesto y demanda](captura-3d-presupuesto.png)
+
+![Ciudad grande en 3D](captura-3d-ciudad-grande.png)
+
+## Pendiente
+
+- Policía, sanidad y otros servicios que pidan los vecinos.
+- Productos concretos y cadenas de suministro entre empresas (módulo de comercio).
+- Relieve: allanar o excavar terreno a mano, túneles y puentes con arco o colgantes.

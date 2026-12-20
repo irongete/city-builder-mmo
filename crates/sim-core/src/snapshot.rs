@@ -9,7 +9,7 @@ use crate::roads::Roads;
 use bytemuck::Pod;
 use std::time::{Duration, Instant};
 
-const MAGIC: &[u8; 8] = b"CBMMO\0v2";
+const MAGIC: &[u8; 8] = b"CBMMOv10";
 
 fn put<T: Pod>(out: &mut Vec<u8>, col: &[T]) {
     out.extend_from_slice(&(col.len() as u64).to_le_bytes());
@@ -45,13 +45,45 @@ pub fn save(city: &City, now: u32) -> (Vec<u8>, SnapshotReport) {
             now as u64,
             city.hex as u64,
             city.gateway as u64,
+            city.growth as u64,
+            city.next_household as u64,
+            city.size.to_bits() as u64,
+            city.jobs_nearby as u64,
         ],
     );
-    put(&mut raw, &[city.treasury]);
-    put(&mut raw, city.roads.weights());
-    put(&mut raw, city.roads.loads());
-    put(&mut raw, city.roads.order());
+    put(&mut raw, &[city.treasury, city.external_net]);
+    let mut bv = city.budget.to_vec();
+    bv.push(city.services_owed);
+    put(&mut raw, &bv);
+    let pending: Vec<u32> = city
+        .pending_builds
+        .iter()
+        .flat_map(|&(t, b)| [t, b])
+        .collect();
+    put(&mut raw, &pending);
+    put(&mut raw, &city.closing);
+    let fires: Vec<u32> = city
+        .fires
+        .iter()
+        .flat_map(|&(b, t, ok)| [b, t, ok as u32])
+        .collect();
+    put(&mut raw, &fires);
+    let r = &city.roads;
+    put(&mut raw, &r.node_pos);
+    put(&mut raw, &r.edge_a);
+    put(&mut raw, &r.edge_b);
+    put(&mut raw, &r.edge_ctrl);
+    put(&mut raw, &r.edge_kind);
+    put(&mut raw, r.weights());
+    put(&mut raw, r.loads());
+    put(&mut raw, r.order());
     put(&mut raw, &city.b_kind);
+    put(&mut raw, &city.b_node);
+    put(&mut raw, &city.b_pos);
+    put(&mut raw, &city.b_rot);
+    put(&mut raw, &city.b_edge);
+    put(&mut raw, &city.b_front);
+    put(&mut raw, &city.b_t);
     put(&mut raw, &city.b_capacity);
     put(&mut raw, &city.b_used);
     put(&mut raw, &city.b_leisure_cap);
@@ -59,6 +91,7 @@ pub fn save(city: &City, now: u32) -> (Vec<u8>, SnapshotReport) {
     put(&mut raw, &city.b_price);
     put(&mut raw, &city.b_wage);
     put(&mut raw, &city.b_cash);
+    put(&mut raw, &city.b_cash_prev);
     put(&mut raw, &city.c_home);
     put(&mut raw, &city.c_household);
     put(&mut raw, &city.c_job);
@@ -119,11 +152,31 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
     let hdr: Vec<u64> = take(&raw, &mut p);
     let (seed, w, h, now) = (hdr[0], hdr[1] as u32, hdr[2] as u32, hdr[3] as u32);
     let (hex, gateway) = (hdr[4] as u32, hdr[5] as u32);
+    let (growth, next_household) = (hdr[6] != 0, hdr[7] as u32);
     let treasury: Vec<i64> = take(&raw, &mut p);
+    let budget_v: Vec<i64> = take(&raw, &mut p);
+    let pending: Vec<u32> = take(&raw, &mut p);
+    let pending_builds = pending.chunks(2).map(|c| (c[0], c[1])).collect();
+    let closing = take(&raw, &mut p);
+    let fires_v: Vec<u32> = take(&raw, &mut p);
+    let fires = fires_v.chunks(3).map(|c| (c[0], c[1], c[2] != 0)).collect();
+    let jobs_nearby = hdr[9] as u32;
+    let size = f32::from_bits(hdr[8] as u32);
+    let node_pos = take(&raw, &mut p);
+    let edge_a = take(&raw, &mut p);
+    let edge_b = take(&raw, &mut p);
+    let edge_ctrl = take(&raw, &mut p);
+    let edge_kind = take(&raw, &mut p);
     let weights: Vec<u32> = take(&raw, &mut p);
     let loads: Vec<u32> = take(&raw, &mut p);
     let order: Vec<u32> = take(&raw, &mut p);
     let b_kind = take(&raw, &mut p);
+    let b_node = take(&raw, &mut p);
+    let b_pos = take(&raw, &mut p);
+    let b_rot = take(&raw, &mut p);
+    let b_edge = take(&raw, &mut p);
+    let b_front = take(&raw, &mut p);
+    let b_t = take(&raw, &mut p);
     let b_capacity = take(&raw, &mut p);
     let b_used = take(&raw, &mut p);
     let b_leisure_cap = take(&raw, &mut p);
@@ -131,6 +184,7 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
     let b_price = take(&raw, &mut p);
     let b_wage = take(&raw, &mut p);
     let b_cash = take(&raw, &mut p);
+    let b_cash_prev = take(&raw, &mut p);
     let c_home = take(&raw, &mut p);
     let c_household = take(&raw, &mut p);
     let c_job = take(&raw, &mut p);
@@ -159,14 +213,32 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
     assert_eq!(p, raw.len(), "bytes sobrantes en el snapshot");
     let deserialize = t1.elapsed();
     let t2 = Instant::now();
-    let roads = Roads::from_parts(w, h, weights, loads, order);
+    let roads = Roads::from_parts(
+        w,
+        h,
+        node_pos,
+        edge_a,
+        edge_b,
+        edge_ctrl,
+        edge_kind,
+        Some(weights),
+        Some(loads),
+        Some(order),
+    );
     let roads_prepare = t2.elapsed();
-    let city = City {
+    let mut city = City {
         seed,
         hex,
         gateway,
+        size,
         roads,
         b_kind,
+        b_node,
+        b_pos,
+        b_rot,
+        b_edge,
+        b_front,
+        b_t,
         b_capacity,
         b_used,
         b_leisure_cap,
@@ -174,6 +246,7 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
         b_price,
         b_wage,
         b_cash,
+        b_cash_prev,
         treasury: treasury[0],
         c_home,
         c_household,
@@ -199,7 +272,20 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
         c_seq,
         free_slots,
         seen,
+        growth,
+        pending_builds,
+        external_net: treasury[1],
+        next_household,
+        closing,
+        fires,
+        jobs_nearby,
+        budget: crate::city::Budget::from_vec(&budget_v),
+        services_owed: budget_v[budget_v.len() - 1],
+        shops: Vec::new(),
+        parks: Vec::new(),
+        fire_stations: Vec::new(),
     };
+    city.derive_caches();
     (
         city,
         now,
@@ -223,9 +309,16 @@ pub fn fingerprint(city: &City) -> u64 {
         }
         h
     }
-    let mut h = fold(city.seed, &[city.treasury]);
+    let mut h = fold(city.seed, &[city.treasury, city.external_net]);
+    h = fold(h, &city.budget.to_vec());
+    h = fold(h, &[city.services_owed]);
+    h = fold(h, &city.b_kind);
+    h = fold(h, &city.roads.node_pos);
+    h = fold(h, &city.b_pos);
+    h = fold(h, &city.b_capacity);
     h = fold(h, city.roads.weights());
     h = fold(h, &city.b_cash);
+    h = fold(h, &city.b_wage);
     h = fold(h, &city.b_visitors);
     h = fold(h, &city.b_used);
     h = fold(h, &city.c_job);

@@ -4,7 +4,7 @@
 //!
 //! Dibujo con Canvas 2D por ahora; el diseño prevé wgpu más adelante.
 
-use protocol::{decode, encode, CityInfo, CityStats, ClientMsg, ServerMsg, Trip};
+use protocol::{decode, encode, kind, CityInfo, CityStats, ClientMsg, Edge, Lot, ServerMsg, Trip};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -22,10 +22,20 @@ const DOT_COLORS: [&str; 6] = [
 ];
 
 struct Layout {
-    w: u32,
-    h: u32,
+    size: f32,
     gateway: u32,
-    kinds: Vec<u8>,
+    nodes: Vec<[f32; 2]>,
+    edges: Vec<Edge>,
+    lots: Vec<Lot>,
+    version: u32,
+}
+
+fn set_at<T: Clone>(v: &mut Vec<T>, i: u32, x: T) {
+    let i = i as usize;
+    if i >= v.len() {
+        v.resize(i + 1, x.clone());
+    }
+    v[i] = x;
 }
 
 struct App {
@@ -141,21 +151,48 @@ impl App {
             }
             ServerMsg::Layout {
                 hex,
-                w,
-                h,
+                size,
                 gateway,
-                kinds,
+                nodes,
+                edges,
+                lots,
+                version,
+                ..
             } => {
                 self.layouts.insert(
                     hex,
                     Layout {
-                        w,
-                        h,
+                        size,
                         gateway,
-                        kinds,
+                        nodes,
+                        edges,
+                        lots,
+                        version,
                     },
                 );
             }
+            ServerMsg::LayoutDelta {
+                hex,
+                base,
+                version,
+                nodes,
+                edges,
+                lots,
+            } => match self.layouts.get_mut(&hex) {
+                Some(l) if l.version == base => {
+                    for (i, p) in nodes {
+                        set_at(&mut l.nodes, i, p);
+                    }
+                    for (i, e) in edges {
+                        set_at(&mut l.edges, i, e);
+                    }
+                    for (i, x) in lots {
+                        set_at(&mut l.lots, i, x);
+                    }
+                    l.version = version;
+                }
+                _ => self.send(&ClientMsg::Watch { hex }),
+            },
             ServerMsg::Trips { hex, mut trips } => {
                 if Some(hex) == self.watching {
                     self.trips.append(&mut trips);
@@ -166,14 +203,29 @@ impl App {
                 self.clock_at_ms = now_ms();
             }
             ServerMsg::Stats { cities } => self.stats = cities,
+            ServerMsg::OrderResult { .. } => {}
         }
     }
 
     fn fit(&mut self, l: &Layout) {
         let (cw, ch) = (self.canvas.width() as f64, self.canvas.height() as f64);
-        self.scale = ((cw / l.w as f64).min(ch / l.h as f64) * 0.92).max(1.0);
-        self.cam_x = (cw - l.w as f64 * self.scale) / 2.0;
-        self.cam_y = (ch - l.h as f64 * self.scale) / 2.0;
+        // Encuadre: lo construido (cruces) con margen, o todo el terreno si no hay nada.
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for p in &l.nodes {
+            x0 = x0.min(p[0] as f64);
+            y0 = y0.min(p[1] as f64);
+            x1 = x1.max(p[0] as f64);
+            y1 = y1.max(p[1] as f64);
+        }
+        if l.nodes.len() < 2 {
+            (x0, y0, x1, y1) = (0.0, 0.0, l.size as f64, l.size as f64);
+        }
+        let m = 150.0;
+        let (x0, y0, x1, y1) = (x0 - m, y0 - m, x1 + m, y1 + m);
+        // `scale` = píxeles por metro.
+        self.scale = (cw / (x1 - x0)).min(ch / (y1 - y0)) * 0.92;
+        self.cam_x = (cw - (x1 + x0) * self.scale) / 2.0;
+        self.cam_y = (ch - (y1 + y0) * self.scale) / 2.0;
         self.fitted = true;
     }
 
@@ -203,77 +255,76 @@ impl App {
         }
         let s = self.scale;
         let (ox, oy) = (self.cam_x, self.cam_y);
-        let px = |n: u32| -> (f64, f64) {
-            (
-                ox + ((n % l.w) as f64 + 0.5) * s,
-                oy + ((n / l.w) as f64 + 0.5) * s,
-            )
-        };
+        let pm = |p: [f32; 2]| -> (f64, f64) { (ox + p[0] as f64 * s, oy + p[1] as f64 * s) };
+        let px = |n: u32| -> (f64, f64) { pm(l.nodes[n as usize]) };
 
-        // Calles: avenidas cada 10 cruces.
-        for pass in 0..2 {
-            let arterial = pass == 1;
-            ctx.set_stroke_style_str(if arterial { "#4a5260" } else { "#262c35" });
-            ctx.set_line_width(if arterial {
-                (s * 0.22).max(1.5)
-            } else {
-                (s * 0.1).max(0.6)
-            });
+        // Terreno de la ciudad.
+        ctx.set_fill_style_str("#111821");
+        ctx.fill_rect(ox, oy, l.size as f64 * s, l.size as f64 * s);
+        ctx.set_stroke_style_str("#2a3440");
+        ctx.set_line_width(1.0);
+        ctx.stroke_rect(ox, oy, l.size as f64 * s, l.size as f64 * s);
+
+        // Calles: curvas Bézier cuadráticas.
+        for pass in 0..2u8 {
+            ctx.set_stroke_style_str(if pass == 1 { "#5b6472" } else { "#38404b" });
+            ctx.set_line_width(if pass == 1 { 16.0 * s } else { 10.0 * s }.max(1.0));
             ctx.begin_path();
-            for y in 0..l.h {
-                if (y % 10 == 0) == arterial {
-                    let (x0, yy) = px(y * l.w);
-                    let (x1, _) = px(y * l.w + l.w - 1);
-                    ctx.move_to(x0, yy);
-                    ctx.line_to(x1, yy);
-                }
-            }
-            for x in 0..l.w {
-                if (x % 10 == 0) == arterial {
-                    let (xx, y0) = px(x);
-                    let (_, y1) = px((l.h - 1) * l.w + x);
-                    ctx.move_to(xx, y0);
-                    ctx.line_to(xx, y1);
-                }
+            for e in l.edges.iter().filter(|e| e.kind == pass) {
+                let (ax, ay) = px(e.a);
+                let (bx, by) = px(e.b);
+                let (cx, cy) = pm(e.ctrl);
+                ctx.move_to(ax, ay);
+                ctx.quadratic_curve_to(cx, cy, bx, by);
             }
             ctx.stroke();
         }
-        // Borde exterior de la ciudad, para cerrar las manzanas de la última fila y columna.
-        ctx.set_stroke_style_str("#262c35");
-        ctx.set_line_width((s * 0.1).max(0.6));
-        let (x0, y0) = px(0);
-        ctx.stroke_rect(x0, y0, l.w as f64 * s, l.h as f64 * s);
 
-        // Edificios, en la esquina de cada cruce.
-        let b = (s * 0.5).max(1.0);
-        for k in 0..4u8 {
-            ctx.set_fill_style_str(KIND_COLORS[k as usize]);
-            for (n, &kind) in l.kinds.iter().enumerate() {
-                if kind == k {
-                    let (x, y) = px(n as u32);
-                    ctx.fill_rect(x + s * 0.18, y + s * 0.18, b, b);
-                }
+        // Solares y edificios, girados hacia su calle.
+        let half = 8.0 * s;
+        for lot in &l.lots {
+            let k = lot.kind & !kind::FLAGS;
+            if k == kind::VOID || k == kind::GATEWAY {
+                continue;
             }
+            let (x, y) = pm(lot.pos);
+            ctx.save();
+            let _ = ctx.translate(x, y);
+            let _ = ctx.rotate(lot.rot as f64);
+            if k == kind::EMPTY {
+                ctx.set_stroke_style_str("#26303b");
+                ctx.set_line_width(1.0);
+                ctx.stroke_rect(-half, -half, 2.0 * half, 2.0 * half);
+            } else if lot.kind & (kind::UNDER_CONSTRUCTION | kind::CLOSING) != 0 {
+                ctx.set_stroke_style_str(KIND_COLORS.get(k as usize).copied().unwrap_or("#4f9a3f"));
+                ctx.set_line_width((2.0 * s).max(1.0));
+                ctx.stroke_rect(-half, -half, 2.0 * half, 2.0 * half);
+            } else {
+                ctx.set_fill_style_str(KIND_COLORS.get(k as usize).copied().unwrap_or("#4f9a3f"));
+                ctx.fill_rect(-half, -half, 2.0 * half, 2.0 * half);
+            }
+            ctx.restore();
         }
 
         // Punto de paso hacia otras ciudades.
-        let (gx, gy) = px(l.gateway);
+        let (gx, gy) = pm(l.lots[l.gateway as usize].pos);
         ctx.set_stroke_style_str("#ff5ccf");
         ctx.set_line_width(2.0 * dpr);
         ctx.begin_path();
-        let _ = ctx.arc(gx, gy, (s * 0.9).max(8.0 * dpr), 0.0, std::f64::consts::TAU);
+        let r = (30.0 * s).max(8.0 * dpr);
+        let _ = ctx.arc(gx, gy, r, 0.0, std::f64::consts::TAU);
         ctx.stroke();
         ctx.set_fill_style_str("#ff5ccf");
         ctx.set_font(&format!("{}px system-ui, sans-serif", (12.0 * dpr) as u32));
         let _ = ctx.fill_text(
             "salida a otras ciudades",
-            gx + (s * 0.9).max(8.0 * dpr) + 4.0 * dpr,
+            gx + r + 4.0 * dpr,
             gy + 4.0 * dpr,
         );
 
         // Ciudadanos en movimiento: posición interpolada sobre su ruta.
         self.trips.retain(|tr| (tr.arrive as f64) > t);
-        let dot = (s * 0.28).clamp(1.5 * dpr, 5.0 * dpr);
+        let dot = (6.0 * s).clamp(1.5 * dpr, 5.0 * dpr);
         let mut moving = 0;
         let mut buckets: [Vec<(f64, f64)>; 6] = Default::default();
         for tr in &self.trips {
@@ -314,6 +365,11 @@ impl App {
         if let Some(st) = self.stats.iter().find(|c| Some(c.hex) == self.watching) {
             html.push_str(&format!(
                 "<table>\
+                 <tr><td>Habitantes</td><td>{}</td></tr>\
+                 <tr><td>Viviendas libres</td><td>{}</td></tr>\
+                 <tr><td>Puestos de trabajo libres</td><td>{}</td></tr>\
+                 <tr><td>Plazas de colegio libres</td><td>{}</td></tr>\
+                 <tr><td>Inmigrantes llegados</td><td>{}</td></tr>\
                  <tr><td>En la ciudad ahora</td><td>{}</td></tr>\
                  <tr><td>Visitantes de otras ciudades</td><td>{}</td></tr>\
                  <tr><td>Vecinos fuera (trabajo, turismo)</td><td>{}</td></tr>\
@@ -322,6 +378,11 @@ impl App {
                  <tr><td>Ventas en comercios</td><td>{} €</td></tr>\
                  <tr><td>Simulada en el worker</td><td>{}</td></tr>\
                  </table>",
+                thousands(st.residents as i64),
+                thousands(st.free_homes as i64),
+                thousands(st.free_jobs as i64),
+                thousands(st.free_school_seats as i64),
+                thousands(st.immigrants as i64),
                 thousands(st.present as i64),
                 thousands(st.visitors as i64),
                 thousands(st.away as i64),
@@ -375,7 +436,7 @@ pub fn start() -> Result<(), JsValue> {
         stats: Vec::new(),
         cam_x: 0.0,
         cam_y: 0.0,
-        scale: 4.0,
+        scale: 0.5,
         drag: None,
         last_hud_ms: 0.0,
         fitted: false,
@@ -460,7 +521,7 @@ pub fn start() -> Result<(), JsValue> {
             let dpr = window().device_pixel_ratio();
             let (mx, my) = (e.client_x() as f64 * dpr, e.client_y() as f64 * dpr);
             let k = if e.delta_y() < 0.0 { 1.15 } else { 1.0 / 1.15 };
-            let ns = (a.scale * k).clamp(1.0, 80.0);
+            let ns = (a.scale * k).clamp(0.01, 5.0);
             let k = ns / a.scale;
             a.cam_x = mx - (mx - a.cam_x) * k;
             a.cam_y = my - (my - a.cam_y) * k;

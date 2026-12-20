@@ -3,17 +3,26 @@
 //!
 //! Uso: cargo run --release -p server -- [--cities 3] [--citizens 30000] [--workers 2]
 //!                                       [--speed 60] [--start 6.5] [--port 8080] [--web web]
+//!                                       [--big]
+//!
+//! Por defecto cada ciudad empieza como un pueblo de unos 10 vecinos y crece con lo que
+//! se construye desde el navegador. `--citizens` es entonces el tamaño máximo del terreno.
+//! Con `--big` las ciudades ya empiezan hechas, como en el paso 4.
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
-use protocol::{decode, encode, CityInfo, CityStats, ClientMsg, ServerMsg, Trip};
+use protocol::{decode, encode, CityInfo, CityStats, ClientMsg, Edge, Lot, Order, ServerMsg, Trip};
+use sim_core::build;
+use sim_core::city::BuildingKind;
+use sim_core::roads::P;
 use sim_core::time::{fmt, HOUR, MINUTE};
-use sim_core::world::{World, WorldParams};
+use sim_core::world::{CityLayout, World, WorldParams};
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
@@ -24,11 +33,134 @@ type Outgoing = Arc<(Option<u32>, Vec<u8>)>;
 
 struct Shared {
     hello: Mutex<ServerMsg>,
-    layouts: HashMap<u32, Vec<u8>>,
+    layouts: Mutex<HashMap<u32, Vec<u8>>>,
+    /// Órdenes de los jugadores hacia el hilo de simulación, con su canal de respuesta.
+    orders: Mutex<mpsc::Sender<PendingOrder>>,
     /// Viajes en curso por ciudad, para quien empieza a mirarla.
     active: Mutex<HashMap<u32, Vec<Trip>>>,
     last_stats: Mutex<Option<Vec<u8>>>,
     tx: broadcast::Sender<Outgoing>,
+}
+
+struct PendingOrder {
+    hex: u32,
+    order: Order,
+    reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+}
+
+/// Plano en el formato del protocolo, para mandarlo entero o compararlo con el anterior.
+#[derive(Clone)]
+struct SentLayout {
+    version: u32,
+    size: f32,
+    gateway: u32,
+    nodes: Vec<[f32; 2]>,
+    edges: Vec<Edge>,
+    lots: Vec<Lot>,
+    neighbors: Vec<u32>,
+    terrain: protocol::terrain::Terrain,
+}
+
+impl SentLayout {
+    fn new(l: CityLayout, version: u32) -> Self {
+        SentLayout {
+            version,
+            size: l.size,
+            gateway: l.gateway,
+            nodes: l.nodes.iter().map(|p| [p.x, p.y]).collect(),
+            edges: l
+                .edges
+                .iter()
+                .map(|&(a, b, c, kind)| Edge {
+                    a,
+                    b,
+                    ctrl: [c.x, c.y],
+                    kind,
+                })
+                .collect(),
+            lots: l
+                .lots
+                .iter()
+                .map(|&(p, rot, kind, edge, t)| Lot {
+                    pos: [p.x, p.y],
+                    rot,
+                    kind,
+                    edge,
+                    t,
+                })
+                .collect(),
+            neighbors: l.neighbors,
+            terrain: l.terrain,
+        }
+    }
+
+    fn full(&self, hex: u32) -> Vec<u8> {
+        encode(&ServerMsg::Layout {
+            hex,
+            size: self.size,
+            gateway: self.gateway,
+            nodes: self.nodes.clone(),
+            edges: self.edges.clone(),
+            lots: self.lots.clone(),
+            neighbors: self.neighbors.clone(),
+            version: self.version,
+            terrain_seed: self.terrain.seed,
+            relief: self.terrain.relief,
+        })
+    }
+
+    /// Lo que ha cambiado de `self` a `new` (solo crece: nada se borra).
+    fn delta(&self, new: &SentLayout, hex: u32) -> Vec<u8> {
+        fn changed<T: Clone + PartialEq>(old: &[T], new: &[T]) -> Vec<(u32, T)> {
+            new.iter()
+                .enumerate()
+                .filter(|(i, x)| old.get(*i) != Some(*x))
+                .map(|(i, x)| (i as u32, x.clone()))
+                .collect()
+        }
+        encode(&ServerMsg::LayoutDelta {
+            hex,
+            base: self.version,
+            version: new.version,
+            nodes: changed(&self.nodes, &new.nodes),
+            edges: changed(&self.edges, &new.edges),
+            lots: changed(&self.lots, &new.lots),
+        })
+    }
+}
+
+fn to_core(o: &Order) -> Option<build::Order> {
+    Some(match *o {
+        Order::Road {
+            from,
+            ctrl,
+            to,
+            avenue,
+        } => {
+            let ok = |p: [f32; 2]| p[0].is_finite() && p[1].is_finite();
+            if !ok(from) || !ok(to) || ctrl.is_some_and(|c| !ok(c)) {
+                return None;
+            }
+            build::Order::Road {
+                from: P::new(from[0], from[1]),
+                ctrl: ctrl.map(|c| P::new(c[0], c[1])),
+                to: P::new(to[0], to[1]),
+                avenue,
+            }
+        }
+        Order::DemolishLot { lot } => build::Order::DemolishLot { lot },
+        Order::DemolishRoad { edge } => build::Order::DemolishRoad { edge },
+        Order::SetTaxes { income, sales } => build::Order::SetTaxes { income, sales },
+        Order::Zone { lot, kind } => {
+            if kind > 3 && kind != 7 && kind != 8 {
+                return None;
+            }
+            build::Order::Zone {
+                lot,
+                kind: BuildingKind::from_u8(kind),
+            }
+        }
+    })
 }
 
 struct Args {
@@ -39,6 +171,8 @@ struct Args {
     start_h: f32,
     port: u16,
     web: String,
+    /// Ciudades grandes ya hechas (como en el paso 4) en vez de pueblos que crecen.
+    big: bool,
 }
 
 fn args() -> Args {
@@ -50,11 +184,17 @@ fn args() -> Args {
         start_h: 6.5,
         port: 8080,
         web: "web".into(),
+        big: false,
     };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
-    while i + 1 < v.len() {
-        let val = &v[i + 1];
+    while i < v.len() {
+        if v[i] == "--big" {
+            a.big = true;
+            i += 1;
+            continue;
+        }
+        let val = v.get(i + 1).expect("falta el valor de una opción");
         match v[i].as_str() {
             "--cities" => a.cities = val.parse().expect("--cities"),
             "--citizens" => a.citizens = val.parse().expect("--citizens"),
@@ -85,33 +225,30 @@ fn main() {
         rebalance_every_s: HOUR,
         size_variation: 0.4,
         record_trips: true,
+        small_start: !a.big,
     };
     println!("Generando {} ciudades...", a.cities);
     let mut world = World::new(params);
     let start = (a.start_h * HOUR as f32) as u32;
     world.run_until(start);
     world.trips.clear();
+    world.dirty_layouts.clear();
     let mut layouts = HashMap::new();
+    let mut sent = HashMap::new();
     let mut cities = Vec::new();
+    let rep = world.report();
     for hex in 0..a.cities {
         let l = world.layout(hex);
         cities.push(CityInfo {
             hex,
-            w: l.w,
-            h: l.h,
-            population: world.params.city_size(hex),
+            size: l.size,
+            population: rep[hex as usize].residents as u32,
         });
-        layouts.insert(
-            hex,
-            encode(&ServerMsg::Layout {
-                hex,
-                w: l.w,
-                h: l.h,
-                gateway: l.gateway,
-                kinds: l.kinds,
-            }),
-        );
+        let s = SentLayout::new(l, 1);
+        layouts.insert(hex, s.full(hex));
+        sent.insert(hex, s);
     }
+    let (otx, orx) = mpsc::channel::<PendingOrder>();
     let (tx, _) = broadcast::channel::<Outgoing>(1024);
     let shared = Arc::new(Shared {
         hello: Mutex::new(ServerMsg::Hello {
@@ -119,7 +256,8 @@ fn main() {
             speed: a.speed,
             time: world.now,
         }),
-        layouts,
+        layouts: Mutex::new(layouts),
+        orders: Mutex::new(otx),
         active: Mutex::new(HashMap::new()),
         last_stats: Mutex::new(None),
         tx,
@@ -128,13 +266,13 @@ fn main() {
     // Hilo de simulación: un paso de 60 s de juego cada 60/speed segundos reales.
     let sh = shared.clone();
     let speed = a.speed;
-    std::thread::spawn(move || simulate(world, sh, speed));
+    std::thread::spawn(move || simulate(world, sh, speed, orx, sent));
 
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async move {
         let app = Router::new()
             .route("/ws", get(ws_handler))
-            .fallback_service(ServeDir::new(&a.web))
+            .fallback_service(ServeDir::new(&a.web).precompressed_gzip())
             .with_state(shared);
         let addr = SocketAddr::from(([0, 0, 0, 0], a.port));
         println!("Listo: abre http://localhost:{} en el navegador", a.port);
@@ -143,13 +281,33 @@ fn main() {
     });
 }
 
-fn simulate(mut world: World, sh: Arc<Shared>, speed: f32) {
+fn simulate(
+    mut world: World,
+    sh: Arc<Shared>,
+    speed: f32,
+    orders: mpsc::Receiver<PendingOrder>,
+    mut sent: HashMap<u32, SentLayout>,
+) {
     let step_real = Duration::from_secs_f32(world.params.step_s as f32 / speed);
     let mut next = Instant::now();
     let mut n = 0u64;
     loop {
         world.step();
         let now = world.now;
+        // Planos que han cambiado (obras terminadas, calles, solares nuevos).
+        let mut dirty = std::mem::take(&mut world.dirty_layouts);
+        dirty.sort_unstable();
+        dirty.dedup();
+        for hex in dirty {
+            // A quien ya mira la ciudad solo se le mandan los cambios; el plano entero
+            // queda guardado para quien llegue después.
+            let old = &sent[&hex];
+            let new = SentLayout::new(world.layout(hex), old.version + 1);
+            let delta = old.delta(&new, hex);
+            sh.layouts.lock().unwrap().insert(hex, new.full(hex));
+            let _ = sh.tx.send(Arc::new((Some(hex), delta)));
+            sent.insert(hex, new);
+        }
         // Viajes nuevos, por ciudad.
         let mut by_hex: HashMap<u32, Vec<Trip>> = HashMap::new();
         for (hex, t) in world.trips.drain(..) {
@@ -158,6 +316,10 @@ fn simulate(mut world: World, sh: Arc<Shared>, speed: f32) {
                 depart: t.depart,
                 arrive: t.arrive,
                 path: t.path,
+                from_lot: t.from,
+                to_lot: t.to,
+                highway: t.highway,
+                other_hex: t.other_hex,
             });
         }
         {
@@ -196,6 +358,26 @@ fn simulate(mut world: World, sh: Arc<Shared>, speed: f32) {
                     treasury_cents: r.treasury,
                     sales_cents: r.stats.sales,
                     worker: world.directory[&r.hex].0,
+                    residents: r.residents as u32,
+                    free_homes: r.free_homes as u32,
+                    free_jobs: r.free_jobs as u32,
+                    free_school_seats: r.free_school_seats as u32,
+                    unemployed: r.unemployed,
+                    immigrants: r.stats.immigrants as u32,
+                    emigrants: r.stats.emigrants as u32,
+                    hired_elsewhere: r.stats.hired_elsewhere as u32,
+                    income_tax_pct: r.budget.income_tax_pct,
+                    sales_tax_pct: r.budget.sales_tax_pct,
+                    budget_today: r.budget.today,
+                    budget_yesterday: r.budget.yesterday,
+                    demand_homes: r.demand_homes,
+                    demand_shops: r.demand_shops,
+                    demand_jobs: r.demand_jobs,
+                    demand_parks: r.demand_parks,
+                    demand_fire: r.demand_fire,
+                    fires: r.stats.fires as u32,
+                    fires_put_out: r.stats.fires_put_out as u32,
+                    buildings_burned: r.stats.buildings_burned as u32,
                 })
                 .collect();
             let bytes = encode(&ServerMsg::Stats { cities: stats });
@@ -211,11 +393,27 @@ fn simulate(mut world: World, sh: Arc<Shared>, speed: f32) {
         }
         n += 1;
         next += step_real;
-        let now_i = Instant::now();
-        if next > now_i {
-            std::thread::sleep(next - now_i);
-        } else {
-            next = now_i; // vamos tarde: no acumular retraso
+        // Mientras llega el siguiente paso, atender órdenes de los jugadores. Se aplican
+        // entre pasos, así que la simulación sigue siendo determinista.
+        loop {
+            let now_i = Instant::now();
+            if next <= now_i {
+                if now_i - next > step_real {
+                    next = now_i; // vamos tarde: no acumular retraso
+                }
+                break;
+            }
+            match orders.recv_timeout(next - now_i) {
+                Ok(o) => {
+                    let r = match to_core(&o.order) {
+                        Some(core) => world.order(o.hex, core),
+                        None => Err("Orden no válida".into()),
+                    };
+                    let _ = o.reply.send(r);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(next - now_i),
+            }
         }
     }
 }
@@ -240,10 +438,20 @@ async fn client(mut socket: WebSocket, sh: Arc<Shared>) {
             msg = socket.recv() => {
                 let Some(Ok(msg)) = msg else { break };
                 if let Message::Binary(b) = msg {
-                    if let Some(ClientMsg::Watch { hex }) = decode::<ClientMsg>(&b) {
-                        let Some(layout) = sh.layouts.get(&hex) else { continue };
+                    let m = decode::<ClientMsg>(&b);
+                    if let Some(ClientMsg::Order { hex, order }) = m {
+                        let (reply, rrx) = tokio::sync::oneshot::channel();
+                        let _ = sh.orders.lock().unwrap().send(PendingOrder { hex, order, reply });
+                        let r = rrx.await.unwrap_or_else(|_| Err("El servidor no responde".into()));
+                        let m = encode(&ServerMsg::OrderResult {
+                            ok: r.is_ok(),
+                            message: r.unwrap_or_else(|e| e),
+                        });
+                        if socket.send(Message::Binary(m.into())).await.is_err() { break; }
+                    } else if let Some(ClientMsg::Watch { hex }) = m {
+                        let Some(layout) = sh.layouts.lock().unwrap().get(&hex).cloned() else { continue };
                         watching = Some(hex);
-                        if socket.send(Message::Binary(layout.clone().into())).await.is_err() { break; }
+                        if socket.send(Message::Binary(layout.into())).await.is_err() { break; }
                         let trips = sh.active.lock().unwrap().get(&hex).cloned().unwrap_or_default();
                         let m = encode(&ServerMsg::Trips { hex, trips });
                         if socket.send(Message::Binary(m.into())).await.is_err() { break; }

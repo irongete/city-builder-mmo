@@ -1,0 +1,61 @@
+{
+  "_comentario": "Catálogo de arte. Cambia 'box' por 'model': 'models/tu_modelo.glb#Scene0' para usar tus modelos (deben mirar hacia +Z; usa yaw_deg si no). Varias entradas = variantes.",
+  "buildings": {
+    "residential": [
+      { "box": [14, 8, 14], "color": "#6fbf73" },
+      { "box": [12, 11, 14], "color": "#7fcf83" },
+      { "box": [16, 6, 12], "color": "#5aa65e" }
+    ],
+    "shop": [
+      { "box": [16, 6, 14], "color": "#4a90d9" },
+      { "box": [14, 8, 14], "color": "#5aa0e9" }
+    ],
+    "office": [
+      { "box": [14, 22, 14], "color": "#9aa3ad" },
+      { "box": [12, 30, 12], "color": "#8a939d" }
+    ],
+    "school": [
+      { "box": [18, 9, 16], "color": "#e0b33c" }
+    ],
+    "park": [
+      { "box": [18, 0.3, 18], "color": "#4f9a3f", "parts": [
+        { "box": [0.6, 2.5, 0.6], "color": "#7a5a3a", "offset": [-5, 0, -4] },
+        { "box": [4, 4, 4], "color": "#2f7a34", "offset": [-5, 2.5, -4] },
+        { "box": [0.6, 2.5, 0.6], "color": "#7a5a3a", "offset": [4, 0, 3] },
+        { "box": [5, 5, 5], "color": "#3a8a3c", "offset": [4, 2.5, 3] },
+        { "box": [3, 0.5, 1], "color": "#8b6b4a", "offset": [0, 0.3, 6] }
+      ]}
+    ],
+    "fire_station": [
+      { "box": [18, 8, 16], "color": "#c8352b", "parts": [
+        { "box": [3, 12, 3], "color": "#a52a22", "offset": [6, 0, -4] },
+        { "box": [8, 5, 0.4], "color": "#e8e8e8", "offset": [-3, 0, 8] }
+      ]}
+    ],
+    "gateway": [
+      { "box": [6, 14, 6], "color": "#ff5ccf" }
+    ]
+  },
+  "construction": { "box": [15, 3, 15], "color": "#d9a441", "alpha": 0.55 },
+  "fire": { "box": [17, 16, 17], "color": "#ff6a1a", "alpha": 0.55 },
+  "empty_lot": { "box": [17, 0.05, 17], "color": "#ffffff", "alpha": 0.16 },
+  "roads": {
+    "local":  { "width": 8,  "color": "#3b3f45", "sidewalk": 2.0, "sidewalk_color": "#9a9da1", "line_color": "",
+                "texture": "textures/calzada.png", "sidewalk_texture": "textures/acera.png", "texture_length_m": 8 },
+    "avenue": { "width": 14, "color": "#34383d", "sidewalk": 2.5, "sidewalk_color": "#9a9da1", "line_color": "#e8e2c8",
+                "texture": "textures/avenida.png", "sidewalk_texture": "textures/acera.png", "texture_length_m": 8,
+                "_ejemplo_pieza_modelada": "Renombra esta clave a 'segment' para usar una malla glTF doblada por la curva en vez de la textura",
+                "_segment": { "mesh": "models/ejemplo_bulevar.gltf#Mesh0/Primitive0", "material": "models/ejemplo_bulevar.gltf#Material0", "length_m": 12 } }
+  },
+  "vehicles": [
+    { "box": [1.9, 1.5, 4.3], "color": "#e8e8e8" },
+    { "box": [1.9, 1.5, 4.3], "color": "#d64545" },
+    { "box": [1.9, 1.5, 4.3], "color": "#3d6fd6" },
+    { "box": [1.9, 1.5, 4.3], "color": "#f2c94c" },
+    { "box": [2.2, 2.6, 6.5], "color": "#f0f0f0" }
+  ],
+  "street_props": [
+    { "name": "farola", "visual": { "box": [0.3, 6, 0.3], "color": "#d0d4d8" }, "every_m": 30, "on": "all" }
+  ],
+  "terrain": { "color": "#5b7d45", "outside_color": "#4a6b38", "sand_color": "#c9b98a", "high_color": "#7d8a5a", "water_color": "#3d7fb8" }
+}
