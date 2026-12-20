@@ -9,7 +9,7 @@ use crate::roads::Roads;
 use bytemuck::Pod;
 use std::time::{Duration, Instant};
 
-const MAGIC: &[u8; 8] = b"CBMMO\0v1";
+const MAGIC: &[u8; 8] = b"CBMMO\0v2";
 
 fn put<T: Pod>(out: &mut Vec<u8>, col: &[T]) {
     out.extend_from_slice(&(col.len() as u64).to_le_bytes());
@@ -43,6 +43,8 @@ pub fn save(city: &City, now: u32) -> (Vec<u8>, SnapshotReport) {
             city.roads.w as u64,
             city.roads.h as u64,
             now as u64,
+            city.hex as u64,
+            city.gateway as u64,
         ],
     );
     put(&mut raw, &[city.treasury]);
@@ -72,6 +74,22 @@ pub fn save(city: &City, now: u32) -> (Vec<u8>, SnapshotReport) {
     put(&mut raw, &city.c_last_update);
     put(&mut raw, &city.c_wake_min);
     put(&mut raw, &city.c_traits);
+    put(&mut raw, &city.c_gid);
+    put(&mut raw, &city.c_home_hex);
+    put(&mut raw, &city.c_job_hex);
+    put(&mut raw, &city.c_flags);
+    put(&mut raw, &city.c_purpose);
+    put(&mut raw, &city.c_dest_hex);
+    put(&mut raw, &city.c_seq);
+    put(&mut raw, &city.free_slots);
+    let mut seen: Vec<u64> = Vec::with_capacity(city.seen.len() * 2);
+    let mut sorted: Vec<_> = city.seen.iter().copied().collect();
+    sorted.sort_unstable();
+    for (g, q) in sorted {
+        seen.push(g);
+        seen.push(q as u64);
+    }
+    put(&mut raw, &seen);
     let serialize = t0.elapsed();
     let t1 = Instant::now();
     let compressed = zstd::encode_all(&raw[..], 3).expect("zstd");
@@ -100,6 +118,7 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
     let mut p = 8;
     let hdr: Vec<u64> = take(&raw, &mut p);
     let (seed, w, h, now) = (hdr[0], hdr[1] as u32, hdr[2] as u32, hdr[3] as u32);
+    let (hex, gateway) = (hdr[4] as u32, hdr[5] as u32);
     let treasury: Vec<i64> = take(&raw, &mut p);
     let weights: Vec<u32> = take(&raw, &mut p);
     let loads: Vec<u32> = take(&raw, &mut p);
@@ -127,6 +146,16 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
     let c_last_update = take(&raw, &mut p);
     let c_wake_min = take(&raw, &mut p);
     let c_traits = take(&raw, &mut p);
+    let c_gid = take(&raw, &mut p);
+    let c_home_hex = take(&raw, &mut p);
+    let c_job_hex = take(&raw, &mut p);
+    let c_flags = take(&raw, &mut p);
+    let c_purpose = take(&raw, &mut p);
+    let c_dest_hex = take(&raw, &mut p);
+    let c_seq = take(&raw, &mut p);
+    let free_slots = take(&raw, &mut p);
+    let seen_flat: Vec<u64> = take(&raw, &mut p);
+    let seen = seen_flat.chunks(2).map(|c| (c[0], c[1] as u32)).collect();
     assert_eq!(p, raw.len(), "bytes sobrantes en el snapshot");
     let deserialize = t1.elapsed();
     let t2 = Instant::now();
@@ -134,6 +163,8 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
     let roads_prepare = t2.elapsed();
     let city = City {
         seed,
+        hex,
+        gateway,
         roads,
         b_kind,
         b_capacity,
@@ -159,6 +190,15 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
         c_last_update,
         c_wake_min,
         c_traits,
+        c_gid,
+        c_home_hex,
+        c_job_hex,
+        c_flags,
+        c_purpose,
+        c_dest_hex,
+        c_seq,
+        free_slots,
+        seen,
     };
     (
         city,
@@ -198,5 +238,8 @@ pub fn fingerprint(city: &City) -> u64 {
     h = fold(h, &city.c_next_action);
     h = fold(h, &city.c_next_time);
     h = fold(h, &city.c_last_update);
+    h = fold(h, &city.c_gid);
+    h = fold(h, &city.c_flags);
+    h = fold(h, &city.c_seq);
     h
 }

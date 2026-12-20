@@ -57,7 +57,11 @@ fn main() {
 
     // --- Generación ---
     let t0 = Instant::now();
-    let (city, rep) = City::generate(&CityParams { citizens, seed });
+    let (city, rep) = City::generate(&CityParams {
+        citizens,
+        seed,
+        hex: 0,
+    });
     let gen = t0.elapsed();
     let nc = city.num_citizens();
     let nb = city.num_buildings();

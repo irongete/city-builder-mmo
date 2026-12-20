@@ -1,6 +1,8 @@
 //! Bucle de simulación por eventos y rutinas diarias de los ciudadanos.
 
-use crate::city::{BuildingKind, City, ADULT_AGE, INCOME_TAX_PCT, NONE, RETIRE_AGE, SALES_TAX_PCT};
+use crate::city::{
+    BuildingKind, CitizenRecord, City, ADULT_AGE, INCOME_TAX_PCT, NONE, RETIRE_AGE, SALES_TAX_PCT,
+};
 use crate::rng::{hash3, Rng};
 use crate::time::{GameTime, DAY, HOUR, MINUTE};
 use crate::wheel::EventWheel;
@@ -19,8 +21,12 @@ pub enum Action {
     ArriveHome = 6,
     Sleep = 7,
     FreeTime = 8,
+    /// Llega al punto de salida de la ciudad: su registro pasa a otra ciudad.
+    ExitCity = 9,
+    /// Entra en esta ciudad desde otra por el punto de paso.
+    EnterCity = 10,
 }
-pub const NUM_ACTIONS: usize = 9;
+pub const NUM_ACTIONS: usize = 11;
 pub const ACTION_NAMES: [&str; NUM_ACTIONS] = [
     "Despertarse",
     "Salir al trabajo/colegio",
@@ -31,7 +37,30 @@ pub const ACTION_NAMES: [&str; NUM_ACTIONS] = [
     "Llegar a casa",
     "Dormir",
     "Tiempo libre",
+    "Salir de la ciudad",
+    "Entrar en la ciudad",
 ];
+
+/// Motivo de un viaje a otra ciudad.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Purpose {
+    Work = 0,
+    Leisure = 1,
+    Home = 2,
+}
+
+/// Tiempo por carretera entre dos ciudades vecinas, de punto de paso a punto de paso.
+/// También es el margen ("lookahead") que permite a los workers avanzar sin esperarse.
+pub const INTERCITY_TRAVEL_S: u32 = 15 * MINUTE;
+
+/// Un ciudadano que sale hacia otra ciudad.
+#[derive(Clone, Debug)]
+pub struct Transfer {
+    pub to_hex: u32,
+    pub arrive_at: GameTime,
+    pub record: CitizenRecord,
+}
 
 impl Action {
     fn from_u8(v: u8) -> Self {
@@ -44,7 +73,9 @@ impl Action {
             5 => Self::EndLeisure,
             6 => Self::ArriveHome,
             7 => Self::Sleep,
-            _ => Self::FreeTime,
+            8 => Self::FreeTime,
+            9 => Self::ExitCity,
+            _ => Self::EnterCity,
         }
     }
 }
@@ -70,6 +101,10 @@ pub struct SimStats {
     pub leisure_no_venue: u64,
     pub wages_paid: i64,
     pub wages_unpaid: u64,
+    pub exits: u64,
+    pub entries: u64,
+    pub duplicates_ignored: u64,
+    pub tourist_trips: u64,
     pub sales: i64,
     pub taxes: i64,
     pub sim_wall: Duration,
@@ -81,6 +116,12 @@ pub struct Sim {
     pub stats: SimStats,
     /// Cada cuántos segundos de juego se refresca la congestión.
     pub congestion_refresh: u32,
+    /// Hexágonos vecinos a los que se puede viajar.
+    pub neighbors: Vec<u32>,
+    /// Probabilidad de que un adulto con tiempo libre haga turismo en una ciudad vecina.
+    pub tourism_chance: f32,
+    /// Ciudadanos que han salido de la ciudad desde la última recogida.
+    pub outbox: Vec<Transfer>,
     buf: Vec<u32>,
 }
 
@@ -94,6 +135,9 @@ impl Sim {
     pub fn new(mut city: City, start: GameTime, congestion_refresh: u32) -> Self {
         let mut wheel = EventWheel::new(start);
         for c in 0..city.num_citizens() {
+            if !city.is_active(c) {
+                continue;
+            }
             let mut wake = day_start(start) + city.c_wake_min[c] as u32 * MINUTE;
             if wake <= start {
                 wake += DAY;
@@ -104,11 +148,18 @@ impl Sim {
             city.c_last_update[c] = start;
             wheel.schedule(wake, c as u32);
         }
+        Sim::with(city, wheel, congestion_refresh)
+    }
+
+    fn with(city: City, wheel: EventWheel, congestion_refresh: u32) -> Self {
         Sim {
             city,
             wheel,
             stats: SimStats::default(),
             congestion_refresh,
+            neighbors: Vec::new(),
+            tourism_chance: 0.0,
+            outbox: Vec::new(),
             buf: Vec::new(),
         }
     }
@@ -117,14 +168,29 @@ impl Sim {
     pub fn resume(city: City, now: GameTime, congestion_refresh: u32) -> Self {
         let mut wheel = EventWheel::new(now);
         for c in 0..city.num_citizens() {
-            wheel.schedule(city.c_next_time[c], c as u32);
+            if city.is_active(c) {
+                wheel.schedule(city.c_next_time[c], c as u32);
+            }
         }
-        Sim {
-            city,
-            wheel,
-            stats: SimStats::default(),
-            congestion_refresh,
-            buf: Vec::new(),
+        Sim::with(city, wheel, congestion_refresh)
+    }
+
+    /// Recibe ciudadanos que llegan de otras ciudades. Se aplican en orden determinista.
+    pub fn deliver(&mut self, mut incoming: Vec<Transfer>) {
+        incoming.sort_by_key(|tr| (tr.arrive_at, tr.record.gid, tr.record.seq));
+        for tr in incoming {
+            debug_assert_eq!(tr.to_hex, self.city.hex);
+            match self.city.import(&tr.record) {
+                Some(i) => {
+                    assert!(
+                        tr.arrive_at >= self.wheel.now(),
+                        "un traspaso llegó tarde: falta margen"
+                    );
+                    self.city.c_state[i] = State::Traveling as u8;
+                    self.schedule(i as u32, tr.arrive_at, Action::EnterCity);
+                }
+                None => self.stats.duplicates_ignored += 1,
+            }
         }
     }
 
@@ -138,6 +204,9 @@ impl Sim {
         let mut buf = std::mem::take(&mut self.buf);
         while self.wheel.now() < end {
             let t = self.wheel.pop_second(&mut buf);
+            // Orden fijo dentro de cada segundo: el resultado no depende de cómo se
+            // reconstruyó la cola (por ejemplo, tras mover la ciudad de worker).
+            buf.sort_unstable();
             for &c in &buf {
                 self.handle(c, t);
             }
@@ -180,6 +249,31 @@ impl Sim {
         self.schedule(c, t + secs, arrive);
     }
 
+    /// Viaja hasta el punto de paso y, al llegar, sale hacia `dest_hex`.
+    fn leave_city(&mut self, c: u32, t: GameTime, from: u32, dest_hex: u32, purpose: Purpose) {
+        let i = c as usize;
+        self.city.c_purpose[i] = purpose as u8;
+        self.city.c_dest_hex[i] = dest_hex;
+        let gw = self.city.gateway;
+        self.travel(c, t, from, gw, Action::ExitCity);
+    }
+
+    /// Vuelve a casa, esté en su ciudad o en otra.
+    fn go_home(&mut self, c: u32, t: GameTime, from: u32) {
+        let i = c as usize;
+        if self.city.c_home_hex[i] == self.city.hex {
+            let home = self.city.c_home[i];
+            if from == home {
+                self.arrive_home(c, t);
+            } else {
+                self.travel(c, t, from, home, Action::ArriveHome);
+            }
+        } else {
+            let hh = self.city.c_home_hex[i];
+            self.leave_city(c, t, from, hh, Purpose::Home);
+        }
+    }
+
     /// Busca un comercio real con aforo libre cerca de `near`.
     fn find_venue(&self, rng: &mut Rng, near: u32) -> u32 {
         let roads = &self.city.roads;
@@ -205,6 +299,16 @@ impl Sim {
             && (self.city.c_fun[i] < 150 || self.city.c_hunger[i] > 150)
             && rng.chance(p);
         if wants {
+            // Turismo: solo desde su propia ciudad, hacia una vecina.
+            if self.city.c_home_hex[i] == self.city.hex
+                && !self.neighbors.is_empty()
+                && rng.chance(self.tourism_chance)
+            {
+                let dest = self.neighbors[rng.below(self.neighbors.len() as u32) as usize];
+                self.stats.tourist_trips += 1;
+                self.leave_city(c, t, from, dest, Purpose::Leisure);
+                return;
+            }
             let v = self.find_venue(rng, from);
             if v != NONE && self.city.c_money[i] >= self.city.b_price[v as usize] as i64 {
                 self.travel(c, t, from, v, Action::ArriveLeisure);
@@ -212,12 +316,7 @@ impl Sim {
             }
             self.stats.leisure_no_venue += 1;
         }
-        let home = self.city.c_home[i];
-        if from == home {
-            self.arrive_home(c, t);
-        } else {
-            self.travel(c, t, from, home, Action::ArriveHome);
-        }
+        self.go_home(c, t, from);
     }
 
     fn arrive_home(&mut self, c: u32, t: GameTime) {
@@ -238,7 +337,7 @@ impl Sim {
         self.stats.events += 1;
         self.stats.events_by_action[action as usize] += 1;
         self.update_needs(i, t);
-        let mut rng = Rng::new(hash3(self.city.seed, c as u64, t as u64));
+        let mut rng = Rng::new(hash3(self.city.seed, self.city.c_gid[i], t as u64));
         let age = self.city.c_age[i];
         match action {
             Action::WakeUp => {
@@ -256,7 +355,12 @@ impl Sim {
             }
             Action::LeaveForWork => {
                 let (home, job) = (self.city.c_home[i], self.city.c_job[i]);
-                self.travel(c, t, home, job, Action::ArriveWork);
+                if self.city.c_job_hex[i] == self.city.hex {
+                    self.travel(c, t, home, job, Action::ArriveWork);
+                } else {
+                    let jh = self.city.c_job_hex[i];
+                    self.leave_city(c, t, home, jh, Purpose::Work);
+                }
             }
             Action::ArriveWork => {
                 self.city.c_state[i] = State::AtWork as u8;
@@ -305,15 +409,46 @@ impl Sim {
                 } else {
                     // Lleno: se vuelve a casa. El aforo es real.
                     self.stats.leisure_full += 1;
-                    let home = self.city.c_home[i];
-                    self.travel(c, t, v as u32, home, Action::ArriveHome);
+                    self.go_home(c, t, v as u32);
                 }
             }
             Action::EndLeisure => {
                 let v = self.city.c_loc[i];
                 self.city.b_visitors[v as usize] -= 1;
-                let home = self.city.c_home[i];
-                self.travel(c, t, v, home, Action::ArriveHome);
+                self.go_home(c, t, v);
+            }
+            Action::ExitCity => {
+                let record = self.city.export(i);
+                self.stats.exits += 1;
+                self.outbox.push(Transfer {
+                    to_hex: record.dest_hex,
+                    arrive_at: t + INTERCITY_TRAVEL_S,
+                    record,
+                });
+            }
+            Action::EnterCity => {
+                self.stats.entries += 1;
+                let gw = self.city.gateway;
+                match self.city.c_purpose[i] {
+                    p if p == Purpose::Work as u8 => {
+                        let job = self.city.c_job[i];
+                        self.travel(c, t, gw, job, Action::ArriveWork);
+                    }
+                    p if p == Purpose::Leisure as u8 => {
+                        // Busca un comercio por el centro de la ciudad que visita.
+                        let (w, h) = (self.city.roads.w, self.city.roads.h);
+                        let centre = self.city.roads.node(w / 2, h / 2);
+                        let v = self.find_venue(&mut rng, centre);
+                        if v != NONE && self.city.c_money[i] >= self.city.b_price[v as usize] as i64
+                        {
+                            self.travel(c, t, gw, v, Action::ArriveLeisure);
+                        } else {
+                            self.stats.leisure_no_venue += 1;
+                            self.go_home(c, t, gw);
+                        }
+                    }
+                    _ => self.go_home(c, t, gw),
+                }
             }
             Action::ArriveHome => self.arrive_home(c, t),
             Action::Sleep => {

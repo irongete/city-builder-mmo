@@ -1,0 +1,526 @@
+//! Varias ciudades repartidas en workers, con un coordinador.
+//!
+//! - Cada worker es un hilo dueño de varias ciudades. En producción sería una máquina;
+//!   aquí se comunican por canales, con los mismos mensajes que irían por la red.
+//! - Avance sincronizado por pasos (`step_s`). Un viaje entre ciudades dura
+//!   `INTERCITY_TRAVEL_S`, mucho más que un paso, así que un ciudadano que sale durante un
+//!   paso siempre llega a destino en un paso posterior: los workers nunca se esperan
+//!   dentro de un paso y el resultado es determinista.
+//! - El coordinador guarda el directorio hexágono → worker y encamina los traspasos.
+//! - Mover una ciudad: el worker origen la suelta como snapshot, el destino la adopta y
+//!   el directorio cambia de época. Los traspasos pendientes van al nuevo dueño.
+
+use crate::city::{City, CityParams, ADULT_AGE, NONE, RETIRE_AGE};
+use crate::rng::{hash3, Rng};
+use crate::sim::{Sim, SimStats, Transfer, INTERCITY_TRAVEL_S};
+use crate::snapshot;
+use crate::time::GameTime;
+use std::collections::HashMap;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug)]
+pub struct WorldParams {
+    pub cities: u32,
+    pub citizens_per_city: u32,
+    pub workers: u32,
+    pub seed: u64,
+    /// Parte de los empleados que trabaja en una ciudad vecina.
+    pub commute_share: f32,
+    pub tourism_chance: f32,
+    pub step_s: u32,
+    pub congestion_refresh_s: u32,
+    /// Uno de cada N traspasos se envía dos veces, para probar que no se duplica nadie.
+    pub duplicate_every: u32,
+}
+
+/// Ciudades en anillo: cada una es vecina de la anterior y la siguiente.
+pub fn neighbors(hex: u32, cities: u32) -> Vec<u32> {
+    match cities {
+        1 => vec![],
+        2 => vec![1 - hex],
+        n => vec![(hex + n - 1) % n, (hex + 1) % n],
+    }
+}
+
+enum Cmd {
+    Adopt {
+        sim: Box<Sim>,
+    },
+    AdoptSnapshot {
+        data: Vec<u8>,
+        neighbors: Vec<u32>,
+        tourism: f32,
+        refresh: u32,
+        stats: SimStats,
+    },
+    Step {
+        until: GameTime,
+        inbox: Vec<Transfer>,
+    },
+    Release {
+        hex: u32,
+    },
+    Report,
+    Stop,
+}
+
+pub struct CityReport {
+    pub hex: u32,
+    pub fingerprint: u64,
+    pub money: i64,
+    pub present: usize,
+    pub residents: usize,
+    pub visitors: usize,
+    pub away: usize,
+    pub stats: SimStats,
+    pub cch_refresh_avg: Duration,
+}
+
+enum Reply {
+    Adopted {
+        load: snapshot::LoadReport,
+    },
+    Stepped {
+        outbox: Vec<Transfer>,
+        busy: Duration,
+    },
+    Released {
+        data: Vec<u8>,
+        stats: SimStats,
+        save: snapshot::SnapshotReport,
+    },
+    Report(Vec<CityReport>),
+}
+
+fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
+    let mut sims: HashMap<u32, Sim> = HashMap::new();
+    for cmd in rx {
+        match cmd {
+            Cmd::Adopt { sim } => {
+                sims.insert(sim.city.hex, *sim);
+            }
+            Cmd::AdoptSnapshot {
+                data,
+                neighbors,
+                tourism,
+                refresh,
+                stats,
+            } => {
+                let (city, now, load) = snapshot::load(&data);
+                let hex = city.hex;
+                let mut sim = Sim::resume(city, now, refresh);
+                sim.neighbors = neighbors;
+                sim.tourism_chance = tourism;
+                sim.stats = stats;
+                sims.insert(hex, sim);
+                tx.send(Reply::Adopted { load }).unwrap();
+            }
+            Cmd::Step { until, inbox } => {
+                let t0 = Instant::now();
+                let mut by_hex: HashMap<u32, Vec<Transfer>> = HashMap::new();
+                for tr in inbox {
+                    by_hex.entry(tr.to_hex).or_default().push(tr);
+                }
+                let mut outbox = Vec::new();
+                let mut hexes: Vec<u32> = sims.keys().copied().collect();
+                hexes.sort_unstable();
+                for hex in hexes {
+                    let sim = sims.get_mut(&hex).unwrap();
+                    if let Some(v) = by_hex.remove(&hex) {
+                        sim.deliver(v);
+                    }
+                    sim.run_until(until);
+                    outbox.append(&mut sim.outbox);
+                }
+                assert!(
+                    by_hex.is_empty(),
+                    "traspaso enviado a un worker que no tiene esa ciudad"
+                );
+                tx.send(Reply::Stepped {
+                    outbox,
+                    busy: t0.elapsed(),
+                })
+                .unwrap();
+            }
+            Cmd::Release { hex } => {
+                let sim = sims.remove(&hex).expect("ciudad no está en este worker");
+                let (data, save) = snapshot::save(&sim.city, sim.now());
+                tx.send(Reply::Released {
+                    data,
+                    stats: sim.stats.clone(),
+                    save,
+                })
+                .unwrap();
+            }
+            Cmd::Report => {
+                let mut v: Vec<CityReport> = sims
+                    .values()
+                    .map(|s| {
+                        let c = &s.city;
+                        let rs = &c.roads.stats;
+                        CityReport {
+                            hex: c.hex,
+                            fingerprint: snapshot::fingerprint(c),
+                            money: c.total_money(),
+                            present: c.present(),
+                            residents: c
+                                .c_flags
+                                .iter()
+                                .filter(|&&f| {
+                                    f & crate::city::FLAG_VISITOR == 0
+                                        && f & crate::city::FLAG_FREE == 0
+                                })
+                                .count(),
+                            visitors: c.visitors(),
+                            away: c.away(),
+                            stats: s.stats.clone(),
+                            cch_refresh_avg: rs.refresh_total / rs.refreshes.max(1),
+                        }
+                    })
+                    .collect();
+                v.sort_by_key(|r| r.hex);
+                tx.send(Reply::Report(v)).unwrap();
+            }
+            Cmd::Stop => break,
+        }
+    }
+}
+
+struct WorkerHandle {
+    tx: Sender<Cmd>,
+    rx: Receiver<Reply>,
+    join: Option<JoinHandle<()>>,
+}
+
+pub struct MigrationReport {
+    pub hex: u32,
+    pub from: u32,
+    pub to: u32,
+    pub at: GameTime,
+    pub save: snapshot::SnapshotReport,
+    pub load: snapshot::LoadReport,
+    pub total: Duration,
+    pub in_flight_rerouted: usize,
+}
+
+pub struct World {
+    pub params: WorldParams,
+    workers: Vec<WorkerHandle>,
+    /// Directorio: hexágono → worker, y época (sube en cada migración).
+    pub directory: HashMap<u32, (u32, u64)>,
+    /// Traspasos pendientes de entregar en el próximo paso.
+    in_flight: Vec<Transfer>,
+    pub now: GameTime,
+    pub initial_money: i64,
+    pub total_population: usize,
+    pub step_busy_max: Vec<Duration>,
+    pub steps: u64,
+    pub duplicates_injected: u64,
+    pub transfers_routed: u64,
+    pub wall: Duration,
+    pub migrations: Vec<MigrationReport>,
+    pub gen_time: Duration,
+    pub cross_jobs: usize,
+}
+
+impl World {
+    pub fn new(p: WorldParams) -> Self {
+        assert!(
+            p.step_s < INTERCITY_TRAVEL_S,
+            "el paso debe ser menor que el viaje entre ciudades"
+        );
+        let t0 = Instant::now();
+        // Generar las ciudades en paralelo.
+        let mut cities: Vec<City> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..p.cities)
+                .map(|hex| {
+                    let cp = CityParams {
+                        citizens: p.citizens_per_city,
+                        seed: p.seed,
+                        hex,
+                    };
+                    s.spawn(move || City::generate(&cp).0)
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        // Mercado de empleo entre ciudades: parte de los empleados intercambian su puesto
+        // con alguien de la ciudad vecina. Los puestos siguen siendo los mismos y reales.
+        let mut cross_jobs = 0;
+        if p.cities > 1 {
+            let mut rng = Rng::new(hash3(p.seed, 0xC0FFEE, 0));
+            for a in 0..p.cities as usize {
+                let b = (a + 1) % p.cities as usize;
+                if p.cities == 2 && a == 1 {
+                    break;
+                }
+                let pick = |c: &City, rng: &mut Rng| -> Vec<usize> {
+                    let mut v: Vec<usize> = (0..c.num_citizens())
+                        .filter(|&i| {
+                            (ADULT_AGE..RETIRE_AGE).contains(&c.c_age[i])
+                                && c.c_job[i] != NONE
+                                && c.c_job_hex[i] == c.hex
+                        })
+                        .collect();
+                    for i in (1..v.len()).rev() {
+                        let j = rng.below(i as u32 + 1) as usize;
+                        v.swap(i, j);
+                    }
+                    v
+                };
+                let va = pick(&cities[a], &mut rng);
+                let vb = pick(&cities[b], &mut rng);
+                // Cada pareja de vecinas aporta la mitad de la cuota de cada ciudad.
+                let k = ((va.len().min(vb.len()) as f32) * p.commute_share / 2.0) as usize;
+                for n in 0..k {
+                    let (ia, ib) = (va[n], vb[n]);
+                    let (ja, jb) = (cities[a].c_job[ia], cities[b].c_job[ib]);
+                    let (ha, hb) = (cities[a].hex, cities[b].hex);
+                    cities[a].c_job[ia] = jb;
+                    cities[a].c_job_hex[ia] = hb;
+                    cities[b].c_job[ib] = ja;
+                    cities[b].c_job_hex[ib] = ha;
+                }
+                cross_jobs += 2 * k;
+            }
+        }
+        let initial_money = cities.iter().map(|c| c.total_money()).sum();
+        let total_population = cities.iter().map(|c| c.num_citizens()).sum();
+        let gen_time = t0.elapsed();
+
+        let mut workers = Vec::new();
+        for _ in 0..p.workers {
+            let (ctx, crx) = channel();
+            let (rtx, rrx) = channel();
+            let join = std::thread::spawn(move || worker_loop(crx, rtx));
+            workers.push(WorkerHandle {
+                tx: ctx,
+                rx: rrx,
+                join: Some(join),
+            });
+        }
+        let mut directory = HashMap::new();
+        for city in cities {
+            let hex = city.hex;
+            let w = hex % p.workers;
+            let mut sim = Sim::new(city, 0, p.congestion_refresh_s);
+            sim.neighbors = neighbors(hex, p.cities);
+            sim.tourism_chance = p.tourism_chance;
+            workers[w as usize]
+                .tx
+                .send(Cmd::Adopt { sim: Box::new(sim) })
+                .unwrap();
+            directory.insert(hex, (w, 0));
+        }
+        World {
+            params: p,
+            workers,
+            directory,
+            in_flight: Vec::new(),
+            now: 0,
+            initial_money,
+            total_population,
+            step_busy_max: Vec::new(),
+            steps: 0,
+            duplicates_injected: 0,
+            transfers_routed: 0,
+            wall: Duration::ZERO,
+            migrations: Vec::new(),
+            gen_time,
+            cross_jobs,
+        }
+    }
+
+    /// Avanza un paso: todos los workers en paralelo, y luego se encaminan los traspasos.
+    pub fn step(&mut self) {
+        let t0 = Instant::now();
+        let until = self.now + self.params.step_s;
+        let mut inboxes: Vec<Vec<Transfer>> = (0..self.workers.len()).map(|_| Vec::new()).collect();
+        for tr in self.in_flight.drain(..) {
+            let (w, _) = self.directory[&tr.to_hex];
+            inboxes[w as usize].push(tr);
+        }
+        for (w, inbox) in inboxes.into_iter().enumerate() {
+            self.workers[w].tx.send(Cmd::Step { until, inbox }).unwrap();
+        }
+        let mut busy_max = Duration::ZERO;
+        let mut out = Vec::new();
+        for w in &self.workers {
+            match w.rx.recv().unwrap() {
+                Reply::Stepped { mut outbox, busy } => {
+                    busy_max = busy_max.max(busy);
+                    out.append(&mut outbox);
+                }
+                _ => unreachable!(),
+            }
+        }
+        // Prueba de robustez: algunos traspasos llegan dos veces, como en una red con
+        // reintentos. El destino debe descartar el duplicado.
+        if self.params.duplicate_every > 0 {
+            let mut dups = Vec::new();
+            for tr in &out {
+                if hash3(tr.record.gid, tr.record.seq as u64, 7)
+                    % self.params.duplicate_every as u64
+                    == 0
+                {
+                    dups.push(tr.clone());
+                }
+            }
+            self.duplicates_injected += dups.len() as u64;
+            out.extend(dups);
+        }
+        self.transfers_routed += out.len() as u64;
+        self.in_flight = out;
+        self.now = until;
+        self.steps += 1;
+        self.step_busy_max.push(busy_max);
+        self.wall += t0.elapsed();
+    }
+
+    pub fn run_until(&mut self, t: GameTime) {
+        while self.now < t {
+            self.step();
+        }
+    }
+
+    /// Mueve una ciudad a otro worker entre dos pasos.
+    pub fn migrate(&mut self, hex: u32, to: u32) {
+        let t0 = Instant::now();
+        let (from, epoch) = self.directory[&hex];
+        assert_ne!(from, to);
+        self.workers[from as usize]
+            .tx
+            .send(Cmd::Release { hex })
+            .unwrap();
+        let (data, stats, save) = match self.workers[from as usize].rx.recv().unwrap() {
+            Reply::Released { data, stats, save } => (data, stats, save),
+            _ => unreachable!(),
+        };
+        self.workers[to as usize]
+            .tx
+            .send(Cmd::AdoptSnapshot {
+                data,
+                neighbors: neighbors(hex, self.params.cities),
+                tourism: self.params.tourism_chance,
+                refresh: self.params.congestion_refresh_s,
+                stats,
+            })
+            .unwrap();
+        let load = match self.workers[to as usize].rx.recv().unwrap() {
+            Reply::Adopted { load, .. } => load,
+            _ => unreachable!(),
+        };
+        self.directory.insert(hex, (to, epoch + 1));
+        let in_flight_rerouted = self.in_flight.iter().filter(|tr| tr.to_hex == hex).count();
+        let total = t0.elapsed();
+        self.wall += total;
+        self.migrations.push(MigrationReport {
+            hex,
+            from,
+            to,
+            at: self.now,
+            save,
+            load,
+            total,
+            in_flight_rerouted,
+        });
+    }
+
+    pub fn report(&self) -> Vec<CityReport> {
+        let mut all = Vec::new();
+        for w in &self.workers {
+            w.tx.send(Cmd::Report).unwrap();
+        }
+        for w in &self.workers {
+            match w.rx.recv().unwrap() {
+                Reply::Report(mut v) => all.append(&mut v),
+                _ => unreachable!(),
+            }
+        }
+        all.sort_by_key(|r| r.hex);
+        all
+    }
+
+    /// Dinero y personas que están ahora mismo en la carretera entre ciudades
+    /// (sin contar los duplicados de prueba).
+    pub fn in_transit(&self) -> (usize, i64) {
+        let mut seen = std::collections::HashSet::new();
+        let mut n = 0;
+        let mut money = 0;
+        for tr in &self.in_flight {
+            if seen.insert((tr.record.gid, tr.record.seq)) {
+                n += 1;
+                money += tr.record.money;
+            }
+        }
+        (n, money)
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        for w in &mut self.workers {
+            let _ = w.tx.send(Cmd::Stop);
+            if let Some(j) = w.join.take() {
+                let _ = j.join();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::time::{DAY, HOUR};
+
+    fn p(workers: u32, dup: u32) -> WorldParams {
+        WorldParams {
+            cities: 3,
+            citizens_per_city: 3_000,
+            workers,
+            seed: 9,
+            commute_share: 0.2,
+            tourism_chance: 0.3,
+            step_s: 60,
+            congestion_refresh_s: 900,
+            duplicate_every: dup,
+        }
+    }
+
+    fn check(w: &World) -> Vec<u64> {
+        let rep = w.report();
+        let (tn, tm) = w.in_transit();
+        let present: usize = rep.iter().map(|r| r.present).sum();
+        assert_eq!(
+            present + tn,
+            w.total_population,
+            "alguien se ha duplicado o perdido"
+        );
+        assert_eq!(
+            rep.iter().map(|r| r.money).sum::<i64>() + tm,
+            w.initial_money,
+            "el dinero no cuadra"
+        );
+        rep.iter().map(|r| r.fingerprint).collect()
+    }
+
+    #[test]
+    fn migration_and_duplicates_do_not_change_the_world() {
+        let mut a = World::new(p(2, 50));
+        a.run_until(8 * HOUR);
+        check(&a);
+        a.migrate(0, 1);
+        a.run_until(DAY + 9 * HOUR);
+        check(&a);
+        a.migrate(2, 1);
+        a.run_until(2 * DAY);
+        let fa = check(&a);
+        assert!(a.duplicates_injected > 0);
+
+        let mut b = World::new(p(1, 0));
+        b.run_until(2 * DAY);
+        assert_eq!(fa, check(&b));
+    }
+}
