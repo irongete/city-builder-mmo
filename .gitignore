@@ -1,3 +1,5 @@
 /target
 *.snap
 /web/pkg3d/
+/mundo.bin
+/mundo.bin.tmp

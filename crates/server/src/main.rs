@@ -3,11 +3,16 @@
 //!
 //! Uso: cargo run --release -p server -- [--cities 3] [--citizens 30000] [--workers 2]
 //!                                       [--speed 60] [--start 6.5] [--port 8080] [--web web]
-//!                                       [--big]
+//!                                       [--big] [--mundo mundo.bin] [--nuevo]
 //!
 //! Por defecto cada ciudad empieza como un pueblo de unos 10 vecinos y crece con lo que
 //! se construye desde el navegador. `--citizens` es entonces el tamaño máximo del terreno.
 //! Con `--big` las ciudades ya empiezan hechas, como en el paso 4.
+//!
+//! El mundo se guarda en `--mundo` (por defecto `mundo.bin`) cada hora de juego y al
+//! cerrar con Ctrl+C, y se carga de ahí al arrancar. `--nuevo` empieza un mundo nuevo
+//! (el fichero se sobrescribe al guardar). Con `--big` no se guarda salvo que se pida
+//! un fichero con `--mundo`.
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
@@ -45,6 +50,7 @@ struct Shared {
 enum Request {
     Order { hex: u32, order: Order },
     Found { cell: u64 },
+    SaveAndExit,
 }
 
 struct PendingOrder {
@@ -177,6 +183,8 @@ struct Args {
     web: String,
     /// Ciudades grandes ya hechas (como en el paso 4) en vez de pueblos que crecen.
     big: bool,
+    save: Option<String>,
+    fresh: bool,
 }
 
 fn args() -> Args {
@@ -189,12 +197,18 @@ fn args() -> Args {
         port: 8080,
         web: "web".into(),
         big: false,
+        save: None,
+        fresh: false,
     };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < v.len() {
-        if v[i] == "--big" {
-            a.big = true;
+        if v[i] == "--big" || v[i] == "--nuevo" {
+            if v[i] == "--big" {
+                a.big = true;
+            } else {
+                a.fresh = true;
+            }
             i += 1;
             continue;
         }
@@ -207,11 +221,31 @@ fn args() -> Args {
             "--start" => a.start_h = val.parse().expect("--start"),
             "--port" => a.port = val.parse().expect("--port"),
             "--web" => a.web = val.clone(),
+            "--mundo" => a.save = Some(val.clone()),
             other => panic!("opción desconocida: {other}"),
         }
         i += 2;
     }
+    if a.save.is_none() && !a.big {
+        a.save = Some("mundo.bin".into());
+    }
     a
+}
+
+/// Guarda el mundo en `path` sin dejar nunca un fichero a medias.
+fn save_world(world: &World, path: &str) {
+    let t0 = Instant::now();
+    let data = world.save();
+    let tmp = format!("{path}.tmp");
+    let r = std::fs::write(&tmp, &data).and_then(|_| std::fs::rename(&tmp, path));
+    match r {
+        Ok(()) => println!(
+            "Mundo guardado en {path} ({} KB, {} ms)",
+            data.len() / 1024,
+            t0.elapsed().as_millis()
+        ),
+        Err(e) => eprintln!("No se pudo guardar el mundo en {path}: {e}"),
+    }
 }
 
 fn main() {
@@ -231,17 +265,38 @@ fn main() {
         record_trips: true,
         small_start: !a.big,
     };
-    println!("Generando {} ciudades...", a.cities);
-    let mut world = World::new(params);
-    let start = (a.start_h * HOUR as f32) as u32;
-    world.run_until(start);
+    let saved = match &a.save {
+        Some(path) if !a.fresh => std::fs::read(path).ok(),
+        _ => None,
+    };
+    let mut world = match saved.map(|d| World::load(params.clone(), &d)) {
+        Some(Ok(w)) => {
+            println!(
+                "Mundo cargado de {}: {} ciudades, {}",
+                a.save.as_deref().unwrap_or(""),
+                w.cells.len(),
+                fmt(w.now)
+            );
+            w
+        }
+        other => {
+            if let Some(Err(e)) = other {
+                eprintln!("No se pudo cargar el mundo ({e}); empiezo uno nuevo");
+            }
+            println!("Generando {} ciudades...", a.cities);
+            let mut w = World::new(params);
+            let start = (a.start_h * HOUR as f32) as u32;
+            w.run_until(start);
+            w
+        }
+    };
     world.trips.clear();
     world.dirty_layouts.clear();
     let mut layouts = HashMap::new();
     let mut sent = HashMap::new();
     let mut cities = Vec::new();
     let rep = world.report();
-    for hex in 0..a.cities {
+    for hex in 0..world.cells.len() as u32 {
         let l = world.layout(hex);
         let cell = world.cells[hex as usize];
         cities.push(CityInfo {
@@ -274,9 +329,21 @@ fn main() {
     // Hilo de simulación: un paso de 60 s de juego cada 60/speed segundos reales.
     let sh = shared.clone();
     let speed = a.speed;
-    std::thread::spawn(move || simulate(world, sh, speed, orx, sent));
+    let save_path = a.save.clone();
+    std::thread::spawn(move || simulate(world, sh, speed, orx, sent, save_path));
 
     let rt = tokio::runtime::Runtime::new().unwrap();
+    // Ctrl+C: guardar el mundo antes de salir.
+    let stop = shared.orders.lock().unwrap().clone();
+    rt.spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            let (reply, _rrx) = tokio::sync::oneshot::channel();
+            let _ = stop.send(PendingOrder {
+                req: Request::SaveAndExit,
+                reply,
+            });
+        }
+    });
     rt.block_on(async move {
         let app = Router::new()
             .route("/ws", get(ws_handler))
@@ -295,6 +362,7 @@ fn simulate(
     speed: f32,
     orders: mpsc::Receiver<PendingOrder>,
     mut sent: HashMap<u32, SentLayout>,
+    save_path: Option<String>,
 ) {
     let step_real = Duration::from_secs_f32(world.params.step_s as f32 / speed);
     let mut next = Instant::now();
@@ -392,6 +460,12 @@ fn simulate(
             *sh.last_stats.lock().unwrap() = Some(bytes.clone());
             let _ = sh.tx.send(Arc::new((None, bytes)));
         }
+        // Guardar cada hora de juego.
+        if now % HOUR == 0 {
+            if let Some(p) = &save_path {
+                save_world(&world, p);
+            }
+        }
         if n % 60 == 0 {
             println!(
                 "{} · {} clientes conectados",
@@ -419,6 +493,12 @@ fn simulate(
                             None => Err("Orden no válida".into()),
                         },
                         Request::Found { cell } => found(&mut world, &sh, &mut sent, cell),
+                        Request::SaveAndExit => {
+                            if let Some(p) = &save_path {
+                                save_world(&world, p);
+                            }
+                            std::process::exit(0);
+                        }
                     };
                     let _ = o.reply.send(r);
                 }

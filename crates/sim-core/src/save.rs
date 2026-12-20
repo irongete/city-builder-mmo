@@ -1,0 +1,274 @@
+//! Guardar y cargar el mundo entero: las ciudades (cada una con su snapshot), quién va
+//! por la carretera entre ciudades, los mensajes pendientes y los contadores.
+//!
+//! Se guarda entre dos pasos, así que no hay nada a medias: al cargar, la simulación
+//! sigue exactamente donde estaba.
+
+use crate::city::CitizenRecord;
+use crate::sim::{CityMsg, SimStats, Transfer, NUM_ACTIONS};
+
+pub const WORLD_MAGIC: &[u8; 8] = b"CBMWv001";
+
+#[derive(Default)]
+pub struct W(pub Vec<u8>);
+
+impl W {
+    pub fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    pub fn u32(&mut self, v: u32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn u64(&mut self, v: u64) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn i64(&mut self, v: i64) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn bytes(&mut self, b: &[u8]) {
+        self.u64(b.len() as u64);
+        self.0.extend_from_slice(b);
+    }
+}
+
+pub struct R<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> R<'a> {
+    pub fn new(buf: &'a [u8]) -> Self {
+        R { buf, pos: 0 }
+    }
+    fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
+        if self.pos + n > self.buf.len() {
+            return Err("fichero del mundo cortado".into());
+        }
+        let s = &self.buf[self.pos..self.pos + n];
+        self.pos += n;
+        Ok(s)
+    }
+    pub fn u8(&mut self) -> Result<u8, String> {
+        Ok(self.take(1)?[0])
+    }
+    pub fn u32(&mut self) -> Result<u32, String> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    pub fn u64(&mut self) -> Result<u64, String> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+    pub fn i64(&mut self) -> Result<i64, String> {
+        Ok(i64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+    pub fn bytes(&mut self) -> Result<&'a [u8], String> {
+        let n = self.u64()? as usize;
+        self.take(n)
+    }
+}
+
+pub fn put_stats(w: &mut W, s: &SimStats) {
+    for v in s.events_by_action {
+        w.u64(v);
+    }
+    for v in [
+        s.events,
+        s.trips,
+        s.trip_seconds_total,
+        s.leisure_visits,
+        s.leisure_full,
+        s.leisure_no_venue,
+        s.wages_unpaid,
+        s.exits,
+        s.entries,
+        s.duplicates_ignored,
+        s.immigrants,
+        s.emigrants,
+        s.relocations,
+        s.layoffs,
+        s.hired_elsewhere,
+        s.tourist_trips,
+        s.park_visits,
+        s.fires,
+        s.fires_put_out,
+        s.buildings_burned,
+    ] {
+        w.u64(v);
+    }
+    for v in [s.wages_paid, s.sales, s.taxes] {
+        w.i64(v);
+    }
+}
+
+pub fn get_stats(r: &mut R) -> Result<SimStats, String> {
+    let mut s = SimStats::default();
+    for i in 0..NUM_ACTIONS {
+        s.events_by_action[i] = r.u64()?;
+    }
+    for f in [
+        &mut s.events,
+        &mut s.trips,
+        &mut s.trip_seconds_total,
+        &mut s.leisure_visits,
+        &mut s.leisure_full,
+        &mut s.leisure_no_venue,
+        &mut s.wages_unpaid,
+        &mut s.exits,
+        &mut s.entries,
+        &mut s.duplicates_ignored,
+        &mut s.immigrants,
+        &mut s.emigrants,
+        &mut s.relocations,
+        &mut s.layoffs,
+        &mut s.hired_elsewhere,
+        &mut s.tourist_trips,
+        &mut s.park_visits,
+        &mut s.fires,
+        &mut s.fires_put_out,
+        &mut s.buildings_burned,
+    ] {
+        *f = r.u64()?;
+    }
+    s.wages_paid = r.i64()?;
+    s.sales = r.i64()?;
+    s.taxes = r.i64()?;
+    Ok(s)
+}
+
+pub fn put_transfer(w: &mut W, t: &Transfer) {
+    w.u32(t.to_hex);
+    w.u32(t.arrive_at);
+    let c = &t.record;
+    w.u64(c.gid);
+    for v in [c.seq, c.home_hex, c.home, c.household, c.job_hex, c.job] {
+        w.u32(v);
+    }
+    w.u8(c.age);
+    w.i64(c.money);
+    for v in [c.hunger, c.energy, c.fun] {
+        w.u8(v);
+    }
+    w.u32(c.wake_min as u32);
+    w.u32(c.traits);
+    w.u8(c.purpose);
+    w.u32(c.dest_hex);
+    w.u32(c.last_update);
+}
+
+pub fn get_transfer(r: &mut R) -> Result<Transfer, String> {
+    let to_hex = r.u32()?;
+    let arrive_at = r.u32()?;
+    let gid = r.u64()?;
+    let (seq, home_hex, home, household, job_hex, job) =
+        (r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?);
+    let age = r.u8()?;
+    let money = r.i64()?;
+    let (hunger, energy, fun) = (r.u8()?, r.u8()?, r.u8()?);
+    let wake_min = r.u32()? as u16;
+    let traits = r.u32()?;
+    let purpose = r.u8()?;
+    let dest_hex = r.u32()?;
+    let last_update = r.u32()?;
+    Ok(Transfer {
+        to_hex,
+        arrive_at,
+        record: CitizenRecord {
+            gid,
+            seq,
+            home_hex,
+            home,
+            household,
+            job_hex,
+            job,
+            age,
+            money,
+            hunger,
+            energy,
+            fun,
+            wake_min,
+            traits,
+            purpose,
+            dest_hex,
+            last_update,
+        },
+    })
+}
+
+pub fn put_msg(w: &mut W, m: &CityMsg) {
+    match *m {
+        CityMsg::ReleaseSeat { to_hex, building } => {
+            w.u8(0);
+            w.u32(to_hex);
+            w.u32(building);
+        }
+        CityMsg::ReserveSeat {
+            to_hex,
+            building,
+            gid,
+            home_hex,
+        } => {
+            w.u8(1);
+            w.u32(to_hex);
+            w.u32(building);
+            w.u64(gid);
+            w.u32(home_hex);
+        }
+        CityMsg::SeatReserved {
+            to_hex,
+            gid,
+            job_hex,
+            building,
+        } => {
+            w.u8(2);
+            w.u32(to_hex);
+            w.u64(gid);
+            w.u32(job_hex);
+            w.u32(building);
+        }
+        CityMsg::JobsNearby { to_hex, free } => {
+            w.u8(3);
+            w.u32(to_hex);
+            w.u32(free);
+        }
+        CityMsg::ServicePayment {
+            to_hex,
+            from_hex,
+            cents,
+        } => {
+            w.u8(4);
+            w.u32(to_hex);
+            w.u32(from_hex);
+            w.i64(cents);
+        }
+    }
+}
+
+pub fn get_msg(r: &mut R) -> Result<CityMsg, String> {
+    Ok(match r.u8()? {
+        0 => CityMsg::ReleaseSeat {
+            to_hex: r.u32()?,
+            building: r.u32()?,
+        },
+        1 => CityMsg::ReserveSeat {
+            to_hex: r.u32()?,
+            building: r.u32()?,
+            gid: r.u64()?,
+            home_hex: r.u32()?,
+        },
+        2 => CityMsg::SeatReserved {
+            to_hex: r.u32()?,
+            gid: r.u64()?,
+            job_hex: r.u32()?,
+            building: r.u32()?,
+        },
+        3 => CityMsg::JobsNearby {
+            to_hex: r.u32()?,
+            free: r.u32()?,
+        },
+        4 => CityMsg::ServicePayment {
+            to_hex: r.u32()?,
+            from_hex: r.u32()?,
+            cents: r.i64()?,
+        },
+        t => return Err(format!("mensaje desconocido {t}")),
+    })
+}

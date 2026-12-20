@@ -11,6 +11,7 @@ pub mod cch;
 pub mod city;
 pub mod rng;
 pub mod roads;
+pub mod save;
 pub mod sim;
 pub mod snapshot;
 pub mod time;

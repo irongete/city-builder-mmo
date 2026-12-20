@@ -117,6 +117,8 @@ enum Cmd {
         hex: u32,
     },
     Report,
+    /// Snapshot de todas sus ciudades, sin soltarlas.
+    Save,
     Order {
         hex: u32,
         order: Order,
@@ -177,6 +179,7 @@ enum Reply {
         save: snapshot::SnapshotReport,
     },
     Report(Vec<CityReport>),
+    Saved(Vec<(u32, Vec<u8>, SimStats)>),
 }
 
 fn seats(c: &City, kind: BuildingKind) -> u64 {
@@ -417,6 +420,14 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                 v.sort_by_key(|r| r.hex);
                 tx.send(Reply::Report(v)).unwrap();
             }
+            Cmd::Save => {
+                let mut v: Vec<(u32, Vec<u8>, SimStats)> = sims
+                    .iter()
+                    .map(|(&h, s)| (h, snapshot::save(&s.city, s.now()).0, s.stats.clone()))
+                    .collect();
+                v.sort_by_key(|x| x.0);
+                tx.send(Reply::Saved(v)).unwrap();
+            }
             Cmd::Stop => break,
         }
     }
@@ -484,7 +495,151 @@ pub struct RebalanceReport {
     pub moves: Vec<(u32, u32, u32)>,
 }
 
+fn spawn_workers(n: u32) -> Vec<WorkerHandle> {
+    let mut workers = Vec::new();
+    for _ in 0..n {
+        let (ctx, crx) = channel();
+        let (rtx, rrx) = channel();
+        let join = std::thread::spawn(move || worker_loop(crx, rtx));
+        workers.push(WorkerHandle {
+            tx: ctx,
+            rx: rrx,
+            join: Some(join),
+        });
+    }
+    workers
+}
+
 impl World {
+    /// El mundo entero en binario (ver `save`). Se llama entre dos pasos.
+    pub fn save(&self) -> Vec<u8> {
+        use crate::save::*;
+        let mut w = W::default();
+        w.0.extend_from_slice(WORLD_MAGIC);
+        w.u64(self.params.seed);
+        w.u32(self.now);
+        w.i64(self.initial_money);
+        w.u64(self.total_population as u64);
+        w.i64(self.services_between_cities);
+        w.u32(self.cells.len() as u32);
+        for &c in &self.cells {
+            w.u64(c);
+        }
+        w.u32(self.in_flight.len() as u32);
+        for t in &self.in_flight {
+            put_transfer(&mut w, t);
+        }
+        w.u32(self.msgs_in_flight.len() as u32);
+        for m in &self.msgs_in_flight {
+            put_msg(&mut w, m);
+        }
+        for wk in &self.workers {
+            wk.tx.send(Cmd::Save).unwrap();
+        }
+        let mut cities = Vec::new();
+        for wk in &self.workers {
+            match wk.rx.recv().unwrap() {
+                Reply::Saved(v) => cities.extend(v),
+                _ => unreachable!(),
+            }
+        }
+        cities.sort_by_key(|c| c.0);
+        w.u32(cities.len() as u32);
+        for (hex, data, stats) in &cities {
+            w.u32(*hex);
+            w.bytes(data);
+            put_stats(&mut w, stats);
+        }
+        w.0
+    }
+
+    /// Carga un mundo guardado con `save`. De los parámetros se usan los de simulación
+    /// (workers, turismo...); la semilla, el reloj y las ciudades salen del fichero.
+    pub fn load(mut p: WorldParams, data: &[u8]) -> Result<Self, String> {
+        use crate::save::*;
+        let t0 = Instant::now();
+        if data.len() < 8 || &data[..8] != WORLD_MAGIC {
+            return Err("no es un fichero del mundo (o es de otra versión)".into());
+        }
+        let mut r = R::new(&data[8..]);
+        p.seed = r.u64()?;
+        let now = r.u32()?;
+        let initial_money = r.i64()?;
+        let total_population = r.u64()? as usize;
+        let services_between_cities = r.i64()?;
+        let n = r.u32()? as usize;
+        let mut cells = Vec::with_capacity(n);
+        for _ in 0..n {
+            cells.push(r.u64()?);
+        }
+        p.cities = n as u32;
+        let nt = r.u32()? as usize;
+        let mut in_flight = Vec::with_capacity(nt);
+        for _ in 0..nt {
+            in_flight.push(get_transfer(&mut r)?);
+        }
+        let nm = r.u32()? as usize;
+        let mut msgs_in_flight = Vec::with_capacity(nm);
+        for _ in 0..nm {
+            msgs_in_flight.push(get_msg(&mut r)?);
+        }
+        let nc = r.u32()? as usize;
+        if nc != n {
+            return Err(format!("{nc} ciudades guardadas pero {n} hexágonos"));
+        }
+        let workers = spawn_workers(p.workers);
+        let mut directory = HashMap::new();
+        for _ in 0..nc {
+            let hex = r.u32()?;
+            let snap = r.bytes()?.to_vec();
+            let stats = get_stats(&mut r)?;
+            let w = hex % p.workers;
+            workers[w as usize]
+                .tx
+                .send(Cmd::AdoptSnapshot {
+                    data: snap,
+                    neighbors: neighbors(hex, &cells),
+                    tourism: p.tourism_chance,
+                    refresh: p.congestion_refresh_s,
+                    stats,
+                    record_trips: p.record_trips,
+                })
+                .unwrap();
+            match workers[w as usize].rx.recv().unwrap() {
+                Reply::Adopted { .. } => {}
+                _ => unreachable!(),
+            }
+            directory.insert(hex, (w, 0));
+        }
+        Ok(World {
+            planet: protocol::planet::Planet::new(p.seed),
+            params: p,
+            cells,
+            workers,
+            directory,
+            in_flight,
+            msgs_in_flight,
+            services_between_cities,
+            market_proposals: 0,
+            now,
+            initial_money,
+            total_population,
+            step_busy_max: Vec::new(),
+            steps: 0,
+            duplicates_injected: 0,
+            transfers_routed: 0,
+            wall: Duration::ZERO,
+            migrations: Vec::new(),
+            gen_time: t0.elapsed(),
+            cross_jobs: 0,
+            city_cost: HashMap::new(),
+            last_rebalance: now,
+            rebalances: Vec::new(),
+            trips: Vec::new(),
+            dirty_layouts: Vec::new(),
+        })
+    }
+
     pub fn new(p: WorldParams) -> Self {
         assert!(
             p.step_s < INTERCITY_TRAVEL_S,
@@ -556,17 +711,7 @@ impl World {
         let total_population = cities.iter().map(|c| c.num_citizens()).sum();
         let gen_time = t0.elapsed();
 
-        let mut workers = Vec::new();
-        for _ in 0..p.workers {
-            let (ctx, crx) = channel();
-            let (rtx, rrx) = channel();
-            let join = std::thread::spawn(move || worker_loop(crx, rtx));
-            workers.push(WorkerHandle {
-                tx: ctx,
-                rx: rrx,
-                join: Some(join),
-            });
-        }
+        let workers = spawn_workers(p.workers);
         let mut directory = HashMap::new();
         for city in cities {
             let hex = city.hex;
@@ -1645,5 +1790,43 @@ mod tests {
         assert_eq!(rep.len(), 3);
         assert!(rep[2].residents > 0, "la ciudad nueva tiene vecinos");
         assert!(w.layout(2).neighbors.len() == w.neighbors_of(2).len());
+    }
+
+    #[test]
+    fn save_and_load_continue_the_same_world() {
+        let params = WorldParams {
+            cities: 2,
+            citizens_per_city: 20_000,
+            small_start: true,
+            ..p(2, 0)
+        };
+        let mut a = World::new(params.clone());
+        a.run_until(9 * HOUR);
+        let offered = a.planet.offered(&a.cells);
+        a.found_city(offered[0]).expect("fundar");
+        a.run_until(DAY + 8 * HOUR);
+        let data = a.save();
+        // Otro reparto de workers al cargar: el resultado debe ser el mismo.
+        let mut b = World::load(
+            WorldParams {
+                workers: 1,
+                ..params
+            },
+            &data,
+        )
+        .expect("cargar");
+        assert_eq!(b.now, a.now);
+        assert_eq!(b.cells, a.cells);
+        assert_eq!(check(&b), check(&a));
+        a.run_until(2 * DAY + 8 * HOUR);
+        b.run_until(2 * DAY + 8 * HOUR);
+        assert_eq!(check(&a), check(&b), "tras cargar, el mundo sigue igual");
+        let ra = a.report();
+        let rb = b.report();
+        for (x, y) in ra.iter().zip(&rb) {
+            assert_eq!(x.stats.immigrants, y.stats.immigrants);
+            assert_eq!(x.treasury, y.treasury);
+        }
+        println!("mundo guardado: {} KB", data.len() / 1024);
     }
 }

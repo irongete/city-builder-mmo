@@ -47,10 +47,17 @@ Dentro de una ciudad, pulsa **M** (o el botón *Planeta*), o aleja la cámara de
 
 ![El globo](captura-planeta-globo.png)
 
+## Guardar el mundo
+
+El servidor guarda todo el mundo (semilla del planeta, reloj, ciudades con sus ciudadanos,
+mensajes y traslados en camino) en `mundo.bin` cada hora de juego y al pulsar Ctrl+C, y lo carga
+al arrancar. Escribe primero `mundo.bin.tmp` y lo renombra, así un corte no deja el fichero a
+medias. Al cargar, las ciudades se reparten entre los workers que haya, aunque sean otro número
+que al guardar; el test `save_and_load_continue_the_same_world` comprueba que el mundo cargado
+sigue exactamente igual que el original.
+
 ## Pendiente
 
-- Guardar el mundo en disco (ahora una ciudad fundada se pierde al reiniciar el servidor,
-  como todo lo demás).
 - Cuentas de jugador: ahora cualquiera puede fundar y construir en cualquier ciudad.
 - Ciudades abandonadas que se vacían y dejan el hexágono libre.
 - Relieve del hexágono de la ciudad a partir del planeta (costa si es costero, etc.); ahora
