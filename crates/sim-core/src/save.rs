@@ -7,7 +7,9 @@
 use crate::city::CitizenRecord;
 use crate::sim::{CityMsg, SimStats, Transfer, NUM_ACTIONS};
 
-pub const WORLD_MAGIC: &[u8; 8] = b"CBMWv001";
+pub const WORLD_MAGIC: &[u8; 8] = b"CBMWv002";
+/// Versión anterior (se sigue pudiendo cargar).
+pub const WORLD_MAGIC_V1: &[u8; 8] = b"CBMWv001";
 
 #[derive(Default)]
 pub struct W(pub Vec<u8>);
@@ -66,45 +68,10 @@ impl<'a> R<'a> {
     }
 }
 
-pub fn put_stats(w: &mut W, s: &SimStats) {
-    for v in s.events_by_action {
-        w.u64(v);
-    }
-    for v in [
-        s.events,
-        s.trips,
-        s.trip_seconds_total,
-        s.leisure_visits,
-        s.leisure_full,
-        s.leisure_no_venue,
-        s.wages_unpaid,
-        s.exits,
-        s.entries,
-        s.duplicates_ignored,
-        s.immigrants,
-        s.emigrants,
-        s.relocations,
-        s.layoffs,
-        s.hired_elsewhere,
-        s.tourist_trips,
-        s.park_visits,
-        s.fires,
-        s.fires_put_out,
-        s.buildings_burned,
-    ] {
-        w.u64(v);
-    }
-    for v in [s.wages_paid, s.sales, s.taxes] {
-        w.i64(v);
-    }
-}
-
-pub fn get_stats(r: &mut R) -> Result<SimStats, String> {
-    let mut s = SimStats::default();
-    for i in 0..NUM_ACTIONS {
-        s.events_by_action[i] = r.u64()?;
-    }
-    for f in [
+/// Contadores de `SimStats` en el orden en que se guardan. Los nuevos van al final:
+/// un fichero antiguo trae menos y los que faltan quedan a cero.
+fn counters(s: &mut SimStats) -> [&mut u64; 24] {
+    [
         &mut s.events,
         &mut s.trips,
         &mut s.trip_seconds_total,
@@ -125,8 +92,46 @@ pub fn get_stats(r: &mut R) -> Result<SimStats, String> {
         &mut s.fires,
         &mut s.fires_put_out,
         &mut s.buildings_burned,
-    ] {
-        *f = r.u64()?;
+        &mut s.sick_treated,
+        &mut s.sick_untreated,
+        &mut s.crimes,
+        &mut s.crimes_stopped,
+    ]
+}
+
+pub fn put_stats(w: &mut W, s: &SimStats) {
+    let mut s = s.clone();
+    w.u32(NUM_ACTIONS as u32);
+    for v in s.events_by_action {
+        w.u64(v);
+    }
+    let c = counters(&mut s);
+    w.u32(c.len() as u32);
+    for v in c {
+        w.u64(*v);
+    }
+    for v in [s.wages_paid, s.sales, s.taxes] {
+        w.i64(v);
+    }
+}
+
+/// `version` 1: 11 acciones y 20 contadores sin longitud delante.
+pub fn get_stats(r: &mut R, version: u8) -> Result<SimStats, String> {
+    let mut s = SimStats::default();
+    let na = if version == 1 { 11 } else { r.u32()? as usize };
+    for i in 0..na {
+        let v = r.u64()?;
+        if i < NUM_ACTIONS {
+            s.events_by_action[i] = v;
+        }
+    }
+    let nc = if version == 1 { 20 } else { r.u32()? as usize };
+    let mut vals = Vec::with_capacity(nc);
+    for _ in 0..nc {
+        vals.push(r.u64()?);
+    }
+    for (f, v) in counters(&mut s).into_iter().zip(vals) {
+        *f = v;
     }
     s.wages_paid = r.i64()?;
     s.sales = r.i64()?;

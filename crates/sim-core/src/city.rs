@@ -47,13 +47,20 @@ pub enum BuildingKind {
     Park = 7,
     /// Parque de bomberos: puestos pagados por la ciudad; apaga los incendios cercanos.
     FireStation = 8,
+    /// Centro de salud: médicos pagados por la ciudad; atiende a los vecinos que enferman.
+    Clinic = 9,
+    /// Comisaría: policías pagados por la ciudad; paran los robos cercanos.
+    PoliceStation = 10,
 }
-pub const NUM_KINDS: usize = 9;
+pub const NUM_KINDS: usize = 11;
 
 impl BuildingKind {
     /// ¿Da puestos de trabajo a adultos?
     pub fn is_workplace(self) -> bool {
-        matches!(self, Self::Shop | Self::Office | Self::FireStation)
+        matches!(
+            self,
+            Self::Shop | Self::Office | Self::FireStation | Self::Clinic | Self::PoliceStation
+        )
     }
 
     pub fn from_u8(v: u8) -> Self {
@@ -66,6 +73,8 @@ impl BuildingKind {
             5 => Self::Gateway,
             7 => Self::Park,
             8 => Self::FireStation,
+            9 => Self::Clinic,
+            10 => Self::PoliceStation,
             _ => Self::Void,
         }
     }
@@ -85,7 +94,9 @@ pub const BUDGET_ROADS: usize = 2;
 pub const BUDGET_SCHOOLS: usize = 3;
 pub const BUDGET_PARKS: usize = 4;
 pub const BUDGET_FIRE: usize = 5;
-pub const BUDGET_LINES: usize = 6;
+pub const BUDGET_POLICE: usize = 6;
+pub const BUDGET_HEALTH: usize = 7;
+pub const BUDGET_LINES: usize = 8;
 
 /// Hasta dónde llegan a tiempo los bomberos (m).
 pub const FIRE_COVER_M: f32 = 1500.0;
@@ -93,6 +104,25 @@ pub const FIRE_COVER_M: f32 = 1500.0;
 pub const FIRE_CHANCE_PER_DAY: f32 = 1.0 / 300.0;
 /// Coste fijo diario de un parque de bomberos además de los sueldos (céntimos).
 pub const FIRE_STATION_UPKEEP_DAY: i64 = 10_000;
+
+/// Hasta dónde llega una patrulla a tiempo de parar un robo (m).
+pub const POLICE_COVER_M: f32 = 1500.0;
+/// Probabilidad de que un adulto en paro robe en una tienda en un día.
+pub const CRIME_CHANCE_PER_DAY: f32 = 1.0 / 20.0;
+pub const POLICE_STATION_UPKEEP_DAY: i64 = 8_000;
+/// Hasta dónde va un vecino enfermo a su centro de salud (m).
+pub const CLINIC_COVER_M: f32 = 2000.0;
+pub const CLINIC_UPKEEP_DAY: i64 = 15_000;
+
+/// Probabilidad de levantarse enfermo un día según la edad.
+pub fn sick_chance(age: u8) -> f32 {
+    match age {
+        0..=12 => 1.0 / 40.0,
+        13..=59 => 1.0 / 70.0,
+        60..=74 => 1.0 / 30.0,
+        _ => 1.0 / 15.0,
+    }
+}
 
 /// Distancia que la gente está dispuesta a andar hasta un parque (m).
 pub const PARK_WALK_M: f32 = 600.0;
@@ -176,13 +206,13 @@ impl Budget {
             sales_tax_pct: v[1] as u8,
             ..Budget::default()
         };
-        b.today.copy_from_slice(&v[2..2 + BUDGET_LINES]);
-        b.yesterday
-            .copy_from_slice(&v[2 + BUDGET_LINES..2 + 2 * BUDGET_LINES]);
-        b.unmet_leisure = [
-            v[2 + 2 * BUDGET_LINES] as u32,
-            v[3 + 2 * BUDGET_LINES] as u32,
-        ];
+        // `v` lleva detrás lo que deben las tiendas (ver snapshot): las partidas que haya
+        // (los snapshots antiguos tienen menos) se leen y el resto queda a cero.
+        let n = (v.len() - 5) / 2;
+        let k = n.min(BUDGET_LINES);
+        b.today[..k].copy_from_slice(&v[2..2 + k]);
+        b.yesterday[..k].copy_from_slice(&v[2 + n..2 + n + k]);
+        b.unmet_leisure = [v[2 + 2 * n] as u32, v[3 + 2 * n] as u32];
         b
     }
 }
@@ -308,6 +338,9 @@ pub struct City {
     pub parks: Vec<u32>,
     /// Parques de bomberos construidos (derivado, no se guarda).
     pub fire_stations: Vec<u32>,
+    /// Centros de salud y comisarías construidos (derivado, no se guarda).
+    pub clinics: Vec<u32>,
+    pub police_stations: Vec<u32>,
 }
 
 /// Registro completo de un ciudadano mientras viaja entre ciudades.
@@ -818,6 +851,8 @@ impl City {
             shops: Vec::new(),
             parks: Vec::new(),
             fire_stations: Vec::new(),
+            clinics: Vec::new(),
+            police_stations: Vec::new(),
             c_next_action: vec![0; n_cit],
             c_next_time: vec![0; n_cit],
             c_last_update: vec![0; n_cit],
@@ -875,10 +910,20 @@ impl City {
         self.shops = (0..self.num_buildings() as u32)
             .filter(|&b| self.b_kind[b as usize] == BuildingKind::Shop as u8)
             .collect();
-        self.fire_stations = (0..self.num_buildings() as u32)
-            .filter(|&b| self.b_kind[b as usize] == BuildingKind::FireStation as u8)
-            .filter(|&b| !self.is_under_construction(b))
-            .collect();
+        let built = |k: BuildingKind| -> Vec<u32> {
+            (0..self.num_buildings() as u32)
+                .filter(|&b| self.b_kind[b as usize] == k as u8)
+                .filter(|&b| !self.is_under_construction(b))
+                .collect()
+        };
+        let (f, h, p) = (
+            built(BuildingKind::FireStation),
+            built(BuildingKind::Clinic),
+            built(BuildingKind::PoliceStation),
+        );
+        self.fire_stations = f;
+        self.clinics = h;
+        self.police_stations = p;
         self.parks = (0..self.num_buildings() as u32)
             .filter(|&b| {
                 self.b_kind[b as usize] == BuildingKind::Park as u8
@@ -922,10 +967,28 @@ impl City {
 
     /// Parque de bomberos con gente contratada más cercano a `b` dentro de su alcance.
     pub fn fire_station_near(&self, b: u32) -> u32 {
-        let mut best = (FIRE_COVER_M, NONE);
-        for &s in &self.fire_stations {
+        self.staffed_near(&self.fire_stations, b, FIRE_COVER_M, false)
+    }
+
+    /// Comisaría con policías contratados más cercana a `b` dentro de su alcance.
+    pub fn police_near(&self, b: u32) -> u32 {
+        self.staffed_near(&self.police_stations, b, POLICE_COVER_M, false)
+    }
+
+    /// Centro de salud con médicos y sitio libre más cercano a `b` dentro de su alcance
+    /// (con `any`, aunque esté lleno).
+    pub fn clinic_near(&self, b: u32, any: bool) -> u32 {
+        self.staffed_near(&self.clinics, b, CLINIC_COVER_M, !any)
+    }
+
+    fn staffed_near(&self, list: &[u32], b: u32, range: f32, need_room: bool) -> u32 {
+        let mut best = (range, NONE);
+        for &s in list {
             let i = s as usize;
-            if self.b_used[i] > 0 && self.b_capacity[i] > 0 {
+            if self.b_used[i] > 0
+                && self.b_capacity[i] > 0
+                && (!need_room || self.b_visitors[i] < self.b_leisure_cap[i])
+            {
                 let d = self.bdist(b, s);
                 if d < best.0 {
                     best = (d, s);
@@ -1031,6 +1094,8 @@ impl City {
             shops: Vec::new(),
             parks: Vec::new(),
             fire_stations: Vec::new(),
+            clinics: Vec::new(),
+            police_stations: Vec::new(),
         };
         c.gateway = c.push_building(BuildingKind::Gateway, 0, gw, 0.0, NONE, gw, 0.0);
         c
@@ -1064,6 +1129,18 @@ impl City {
                 self.b_wage[i] = rng.range(11000, 15000);
                 self.fire_stations.push(n);
             }
+            BuildingKind::Clinic => {
+                self.b_capacity[i] = rng.range(8, 16);
+                self.b_wage[i] = rng.range(14000, 20000);
+                // Pacientes a la vez.
+                self.b_leisure_cap[i] = rng.range(20, 40) as u16;
+                self.clinics.push(n);
+            }
+            BuildingKind::PoliceStation => {
+                self.b_capacity[i] = rng.range(10, 18);
+                self.b_wage[i] = rng.range(11000, 15000);
+                self.police_stations.push(n);
+            }
             _ => {}
         }
         if matches!(
@@ -1092,7 +1169,16 @@ impl City {
                 _ => false,
             };
             if ok && self.b_used[b] < self.b_capacity[b] {
-                let d = self.bdist(near, b as u32);
+                let mut d = self.bdist(near, b as u32);
+                // Los servicios de emergencia (bomberos, policía, sanidad) contratan antes
+                // que nadie: sin plantilla no sirven de nada.
+                if matches!(
+                    BuildingKind::from_u8(self.b_kind[b]),
+                    BuildingKind::FireStation | BuildingKind::PoliceStation | BuildingKind::Clinic
+                ) && !self.is_under_construction(b as u32)
+                {
+                    d -= 10_000.0;
+                }
                 if d < best_d {
                     best = b as u32;
                     best_d = d;
@@ -1426,6 +1512,8 @@ impl City {
                 }
                 self.parks.retain(|&x| x as usize != b);
                 self.fire_stations.retain(|&x| x as usize != b);
+                self.clinics.retain(|&x| x as usize != b);
+                self.police_stations.retain(|&x| x as usize != b);
                 self.b_kind[b] = BuildingKind::Empty as u8;
                 self.b_price[b] = 0;
                 self.b_wage[b] = 0;

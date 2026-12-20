@@ -208,7 +208,7 @@ fn to_core(o: &Order) -> Option<build::Order> {
         Order::DemolishRoad { edge } => build::Order::DemolishRoad { edge },
         Order::SetTaxes { income, sales } => build::Order::SetTaxes { income, sales },
         Order::Zone { lot, kind } => {
-            if kind > 3 && kind != 7 && kind != 8 {
+            if kind > 3 && !matches!(kind, 7..=10) {
                 return None;
             }
             build::Order::Zone {
@@ -533,6 +533,12 @@ fn simulate(
                     fires: r.stats.fires as u32,
                     fires_put_out: r.stats.fires_put_out as u32,
                     buildings_burned: r.stats.buildings_burned as u32,
+                    demand_police: r.demand_police,
+                    demand_health: r.demand_health,
+                    crimes: r.stats.crimes as u32,
+                    crimes_stopped: r.stats.crimes_stopped as u32,
+                    sick_treated: r.stats.sick_treated as u32,
+                    sick_untreated: r.stats.sick_untreated as u32,
                 })
                 .collect();
             let bytes = encode(&ServerMsg::Stats { cities: stats });

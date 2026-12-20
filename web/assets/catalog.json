@@ -32,6 +32,18 @@
         { "box": [8, 5, 0.4], "color": "#e8e8e8", "offset": [-3, 0, 8] }
       ]}
     ],
+    "police": [
+      { "box": [16, 9, 14], "color": "#2c4f9e", "parts": [
+        { "box": [16.4, 1.2, 14.4], "color": "#e8e8e8", "offset": [0, 6, 0] },
+        { "box": [1.5, 2, 1.5], "color": "#3b7bff", "offset": [0, 9, 0] }
+      ]}
+    ],
+    "clinic": [
+      { "box": [20, 10, 16], "color": "#f2f2f2", "parts": [
+        { "box": [6, 1.6, 0.4], "color": "#d62f2f", "offset": [0, 6, 8.1] },
+        { "box": [1.6, 6, 0.4], "color": "#d62f2f", "offset": [0, 4.2, 8.1] }
+      ]}
+    ],
     "gateway": [
       { "box": [6, 14, 6], "color": "#ff5ccf" }
     ]

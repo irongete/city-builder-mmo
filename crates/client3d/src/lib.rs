@@ -300,6 +300,8 @@ impl Tool {
             "school" => Tool::Zone(kind::SCHOOL),
             "park" => Tool::Zone(kind::PARK),
             "fire" => Tool::Zone(kind::FIRE_STATION),
+            "police" => Tool::Zone(kind::POLICE),
+            "clinic" => Tool::Zone(kind::CLINIC),
             _ => Tool::Look,
         }
     }
@@ -316,6 +318,8 @@ impl Tool {
             Tool::Zone(kind::OFFICE) => "office",
             Tool::Zone(kind::PARK) => "park",
             Tool::Zone(kind::FIRE_STATION) => "fire",
+            Tool::Zone(kind::POLICE) => "police",
+            Tool::Zone(kind::CLINIC) => "clinic",
             Tool::Zone(_) => "school",
         }
     }
@@ -1266,6 +1270,10 @@ fn rebuild_city(
             "park"
         } else if k == kind::FIRE_STATION {
             "fire_station"
+        } else if k == kind::POLICE {
+            "police"
+        } else if k == kind::CLINIC {
+            "clinic"
         } else {
             names.get(k as usize).copied().unwrap_or("residential")
         };
@@ -1536,6 +1544,8 @@ fn tools(
         (KeyCode::Digit0, Tool::Demolish),
         (KeyCode::KeyP, Tool::Zone(kind::PARK)),
         (KeyCode::KeyB, Tool::Zone(kind::FIRE_STATION)),
+        (KeyCode::KeyC, Tool::Zone(kind::POLICE)),
+        (KeyCode::KeyH, Tool::Zone(kind::CLINIC)),
     ];
     for (k, t) in shortcuts {
         if keys.just_pressed(k) && (view.can_build() || t == Tool::Look) {
@@ -1830,6 +1840,8 @@ fn tools(
                 kind::OFFICE => "Oficinas · arrastra para pintar solares",
                 kind::PARK => "Parque (10.000 €) · clic en un solar",
                 kind::FIRE_STATION => "Bomberos (40.000 €) · cubren 1,5 km · clic en un solar",
+                kind::POLICE => "Comisaría (35.000 €) · cubre 1,5 km · clic en un solar",
+                kind::CLINIC => "Centro de salud (60.000 €) · atiende a 2 km · clic en un solar",
                 _ => "Colegio (50.000 €) · clic en un solar",
             };
             web::set_html("tip", tip);
@@ -1865,7 +1877,7 @@ fn tools(
             }
             if buttons.pressed(MouseButton::Left) {
                 // Un colegio por clic; las zonas se pintan arrastrando.
-                let only_one = k == kind::SCHOOL || k == kind::PARK || k == kind::FIRE_STATION;
+                let only_one = !matches!(k, kind::RESIDENTIAL | kind::SHOP | kind::OFFICE);
                 if only_one && !buttons.just_pressed(MouseButton::Left) {
                     return;
                 }
@@ -2071,7 +2083,7 @@ fn budget_panel(st: &CityStats) {
     };
     web::set_html("tax-income", &format!("{} %", st.income_tax_pct));
     web::set_html("tax-sales", &format!("{} %", st.sales_tax_pct));
-    for i in 0..6 {
+    for i in 0..8 {
         web::set_html(&format!("b{i}t"), &money(st.budget_today[i]));
         web::set_html(&format!("b{i}y"), &money(st.budget_yesterday[i]));
     }
@@ -2085,6 +2097,8 @@ fn budget_panel(st: &CityStats) {
         ("d-jobs", st.demand_jobs),
         ("d-parks", st.demand_parks),
         ("d-fire", st.demand_fire),
+        ("d-police", st.demand_police),
+        ("d-health", st.demand_health),
     ] {
         let w = (n as f32 / scale).min(1.0) * 100.0;
         web::set_style(id, "width", &format!("{w:.0}%"));
@@ -2270,6 +2284,14 @@ fn hud(mut view: ResMut<View>) {
         html.push_str(&row(
             "Incendios apagados / perdidos",
             format!("{} / {}", st.fires_put_out, st.buildings_burned),
+        ));
+        html.push_str(&row(
+            "Robos parados / robos",
+            format!("{} / {}", st.crimes_stopped, st.crimes),
+        ));
+        html.push_str(&row(
+            "Enfermos atendidos / sin médico",
+            format!("{} / {}", st.sick_treated, st.sick_untreated),
         ));
         html.push_str(&row(
             "Inmigrantes llegados",

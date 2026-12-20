@@ -63,10 +63,10 @@ pub struct CityStats {
     pub hired_elsewhere: u32,
     pub income_tax_pct: u8,
     pub sales_tax_pct: u8,
-    /// Presupuesto en céntimos: renta, ventas, calles, colegios, parques, bomberos
-    /// (gastos en negativo).
-    pub budget_today: [i64; 6],
-    pub budget_yesterday: [i64; 6],
+    /// Presupuesto en céntimos: renta, ventas, calles, colegios, parques, bomberos,
+    /// policía, sanidad (gastos en negativo).
+    pub budget_today: [i64; 8],
+    pub budget_yesterday: [i64; 8],
     /// Demanda, en personas reales: puestos que esperan vecino porque no hay casa libre,
     /// ratos de ocio sin tienda (ayer) y parados sin ningún puesto libre.
     pub demand_homes: u32,
@@ -79,6 +79,15 @@ pub struct CityStats {
     pub fires: u32,
     pub fires_put_out: u32,
     pub buildings_burned: u32,
+    /// Vecinos sin comisaría / sin centro de salud a su alcance.
+    pub demand_police: u32,
+    pub demand_health: u32,
+    /// Robos en tiendas que salieron bien y que paró la policía.
+    pub crimes: u32,
+    pub crimes_stopped: u32,
+    /// Vecinos que enfermaron y fueron atendidos / se quedaron en casa sin médico.
+    pub sick_treated: u32,
+    pub sick_untreated: u32,
 }
 
 /// Tipos de edificio en `Lot::kind` (bit 0x80 = en obras).
@@ -94,6 +103,8 @@ pub mod kind {
     pub const VOID: u8 = 6;
     pub const PARK: u8 = 7;
     pub const FIRE_STATION: u8 = 8;
+    pub const CLINIC: u8 = 9;
+    pub const POLICE: u8 = 10;
     /// Ardiendo ahora mismo.
     pub const FIRE: u8 = 0x20;
     /// Bits de estado (no forman parte del tipo).

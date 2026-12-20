@@ -100,6 +100,22 @@ desactiva el enganche.
   cada 300 días). Si hay bomberos con plantilla a menos de 1,5 km, van por la calle y lo
   apagan; si no, el edificio se pierde y sus vecinos se mudan o se van. En el test, la ciudad
   con bomberos apagó 6 de 7 incendios y la que no tenía perdió los 6.
+- **Sanidad con enfermos reales.** El centro de salud cuesta 60.000 € y da 8-16 puestos de
+  médico (sueldos y 150 € al día los paga la ciudad) y 20-40 sitios para pacientes a la vez.
+  Algunos días un vecino se levanta enfermo (más a menudo los niños y los mayores): si hay un
+  centro de salud con médicos y sitio a menos de 2 km de su casa, va por la calle, le
+  atienden 45-120 minutos y vuelve a casa; si no, pasa el día en casa sin médico. En los dos
+  casos no va a trabajar ni al colegio ese día, así que no cobra.
+- **Policía y robos reales.** La comisaría cuesta 35.000 € y da 10-18 puestos (más 80 € al
+  día). Cada hora, algún vecino en paro puede intentar robar en una tienda de la ciudad: si
+  hay una comisaría con policías a menos de 1,5 km de la tienda, le paran; si no, el dinero
+  pasa de verdad de la caja de la tienda a su bolsillo (el libro sigue cerrado). En el test,
+  al cerrar las oficinas de dos pueblos, el que tenía comisaría paró los 28 intentos y el otro
+  sufrió 31 robos.
+- **Los servicios de emergencia contratan primero.** Bomberos, policía y centros de salud se
+  llevan antes que nadie a quien busca trabajo, porque sin plantilla no sirven de nada.
+- Las familias que llegan prefieren casas con comisaría y centro de salud cerca, como con
+  parques y bomberos. Demanda: vecinos sin comisaría / sin centro de salud a su alcance.
 - **Carretera entre ciudades.** Desde la entrada sale una carretera hacia las vecinas, con un
   cartel que dice a cuáles lleva y cuánta gente sale y llega. Los viajes a otra ciudad se ven
   saliendo por esa carretera y llegando por la de la otra.
@@ -192,6 +208,6 @@ en la dirección fija la cámara (por ejemplo `http://localhost:8080/#cam=1700,1
 
 ## Pendiente
 
-- Policía, sanidad y otros servicios que pidan los vecinos.
+- Otros servicios que pidan los vecinos (transporte público, residuos...).
 - Productos concretos y cadenas de suministro entre empresas (módulo de comercio).
 - Relieve: allanar o excavar terreno a mano, túneles y puentes con arco o colgantes.

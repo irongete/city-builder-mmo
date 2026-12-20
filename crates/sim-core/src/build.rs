@@ -15,6 +15,8 @@ pub const ROAD_COST_PER_M: i64 = 10 * 100;
 pub const SCHOOL_COST: i64 = 50_000 * 100;
 pub const PARK_COST: i64 = 10_000 * 100;
 pub const FIRE_STATION_COST: i64 = 40_000 * 100;
+pub const POLICE_STATION_COST: i64 = 35_000 * 100;
+pub const CLINIC_COST: i64 = 60_000 * 100;
 /// Cada cuánto llegan inmigrantes y se busca trabajo.
 pub const GROWTH_TICK_S: u32 = 15 * MINUTE;
 
@@ -59,7 +61,8 @@ pub fn build_time(kind: BuildingKind) -> u32 {
         BuildingKind::Shop | BuildingKind::Office => 45 * MINUTE,
         BuildingKind::School => HOUR,
         BuildingKind::Park => 20 * MINUTE,
-        BuildingKind::FireStation => HOUR,
+        BuildingKind::FireStation | BuildingKind::PoliceStation => HOUR,
+        BuildingKind::Clinic => HOUR + 30 * MINUTE,
         _ => 0,
     }
 }
@@ -168,6 +171,8 @@ impl Sim {
                             | BuildingKind::School
                             | BuildingKind::Park
                             | BuildingKind::FireStation
+                            | BuildingKind::Clinic
+                            | BuildingKind::PoliceStation
                     )
                 {
                     return Err("Solar no válido".into());
@@ -183,6 +188,8 @@ impl Sim {
                     BuildingKind::School => SCHOOL_COST,
                     BuildingKind::Park => PARK_COST,
                     BuildingKind::FireStation => FIRE_STATION_COST,
+                    BuildingKind::PoliceStation => POLICE_STATION_COST,
+                    BuildingKind::Clinic => CLINIC_COST,
                     _ => 0,
                 };
                 if c.treasury < cost {
@@ -204,6 +211,8 @@ impl Sim {
                     BuildingKind::Office => "Oficinas",
                     BuildingKind::Park => "Parque",
                     BuildingKind::FireStation => "Parque de bomberos",
+                    BuildingKind::PoliceStation => "Comisaría",
+                    BuildingKind::Clinic => "Centro de salud",
                     _ => "Colegio",
                 };
                 let paid = if cost > 0 {
@@ -264,7 +273,18 @@ impl Sim {
             } else {
                 1.0
             };
-            if !rng.chance(0.7 * park * fire * tax_appeal(b.income_tax_pct, b.sales_tax_pct)) {
+            let police = if self.city.police_near(home) != NONE {
+                1.1
+            } else {
+                1.0
+            };
+            let health = if self.city.clinic_near(home, true) != NONE {
+                1.15
+            } else {
+                1.0
+            };
+            let services = park * fire * police * health;
+            if !rng.chance(0.7 * services * tax_appeal(b.income_tax_pct, b.sales_tax_pct)) {
                 continue;
             }
             let new = self.city.add_household(home, &mut rng, true);

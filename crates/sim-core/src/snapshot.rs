@@ -298,6 +298,8 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
         shops: Vec::new(),
         parks: Vec::new(),
         fire_stations: Vec::new(),
+        clinics: Vec::new(),
+        police_stations: Vec::new(),
     };
     city.derive_caches();
     (

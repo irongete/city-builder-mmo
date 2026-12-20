@@ -27,8 +27,12 @@ pub enum Action {
     ExitCity = 9,
     /// Entra en esta ciudad desde otra por el punto de paso.
     EnterCity = 10,
+    /// Llega enfermo al centro de salud.
+    ArriveClinic = 11,
+    /// Sale del centro de salud ya atendido.
+    EndClinic = 12,
 }
-pub const NUM_ACTIONS: usize = 11;
+pub const NUM_ACTIONS: usize = 13;
 pub const ACTION_NAMES: [&str; NUM_ACTIONS] = [
     "Despertarse",
     "Salir al trabajo/colegio",
@@ -41,6 +45,8 @@ pub const ACTION_NAMES: [&str; NUM_ACTIONS] = [
     "Tiempo libre",
     "Salir de la ciudad",
     "Entrar en la ciudad",
+    "Llegar al centro de salud",
+    "Salir del centro de salud",
 ];
 
 /// Motivo de un viaje a otra ciudad.
@@ -158,6 +164,8 @@ impl Action {
             7 => Self::Sleep,
             8 => Self::FreeTime,
             9 => Self::ExitCity,
+            11 => Self::ArriveClinic,
+            12 => Self::EndClinic,
             _ => Self::EnterCity,
         }
     }
@@ -198,6 +206,12 @@ pub struct SimStats {
     pub fires: u64,
     pub fires_put_out: u64,
     pub buildings_burned: u64,
+    /// Vecinos que se levantaron enfermos: atendidos en un centro de salud o no.
+    pub sick_treated: u64,
+    pub sick_untreated: u64,
+    /// Robos en tiendas: los que se llevaron el dinero y los que paró la policía.
+    pub crimes: u64,
+    pub crimes_stopped: u64,
     pub sales: i64,
     pub taxes: i64,
     pub sim_wall: Duration,
@@ -506,6 +520,7 @@ impl Sim {
                 if t % HOUR == 0 {
                     self.pay_upkeep();
                     self.start_fires(t);
+                    self.crimes(t);
                 }
                 if t % MINUTE == 0 && !self.city.fires.is_empty() {
                     self.finish_fires(t);
@@ -556,17 +571,41 @@ impl Sim {
         c.budget.today[BUDGET_ROADS] -= roads;
         c.budget.today[BUDGET_SCHOOLS] -= schools;
         c.budget.today[BUDGET_PARKS] -= parks;
-        // Bomberos: la ciudad pone en su caja los sueldos de la gente contratada (dinero
-        // que se queda en el mundo) y paga aparte el mantenimiento del parque (sale fuera).
-        for k in 0..c.fire_stations.len() {
-            let b = c.fire_stations[k] as usize;
-            if c.b_capacity[b] > 0 {
-                let payroll = c.b_used[b] as i64 * c.b_wage[b] as i64 / 24;
-                let fixed = crate::city::FIRE_STATION_UPKEEP_DAY / 24;
-                c.treasury -= payroll + fixed;
-                c.b_cash[b] += payroll;
-                c.external_net -= fixed;
-                c.budget.today[crate::city::BUDGET_FIRE] -= payroll + fixed;
+        // Bomberos, policía y sanidad: la ciudad pone en su caja los sueldos de la gente
+        // contratada (dinero que se queda en el mundo) y paga aparte el mantenimiento del
+        // edificio (sale fuera).
+        use crate::city::{
+            BuildingKind, BUDGET_FIRE, BUDGET_HEALTH, BUDGET_POLICE, CLINIC_UPKEEP_DAY,
+            FIRE_STATION_UPKEEP_DAY, POLICE_STATION_UPKEEP_DAY,
+        };
+        for (kind, line, upkeep) in [
+            (
+                BuildingKind::FireStation,
+                BUDGET_FIRE,
+                FIRE_STATION_UPKEEP_DAY,
+            ),
+            (
+                BuildingKind::PoliceStation,
+                BUDGET_POLICE,
+                POLICE_STATION_UPKEEP_DAY,
+            ),
+            (BuildingKind::Clinic, BUDGET_HEALTH, CLINIC_UPKEEP_DAY),
+        ] {
+            let list = match kind {
+                BuildingKind::FireStation => c.fire_stations.clone(),
+                BuildingKind::PoliceStation => c.police_stations.clone(),
+                _ => c.clinics.clone(),
+            };
+            for b in list {
+                let b = b as usize;
+                if c.b_capacity[b] > 0 {
+                    let payroll = c.b_used[b] as i64 * c.b_wage[b] as i64 / 24;
+                    let fixed = upkeep / 24;
+                    c.treasury -= payroll + fixed;
+                    c.b_cash[b] += payroll;
+                    c.external_net -= fixed;
+                    c.budget.today[line] -= payroll + fixed;
+                }
             }
         }
     }
@@ -611,6 +650,62 @@ impl Sim {
             self.city.fires.push(fire);
             self.stats.fires += 1;
             self.layout_dirty = true;
+        }
+    }
+
+    /// Un vecino se levanta enfermo: va al centro de salud más cercano con sitio (lo
+    /// reserva al salir) o, si no hay ninguno a su alcance, pasa el día en casa sin
+    /// atender. En los dos casos pierde el día de trabajo o de colegio.
+    fn fall_sick(&mut self, c: u32, t: GameTime) {
+        let i = c as usize;
+        let home = self.city.c_home[i];
+        let cl = self.city.clinic_near(home, false);
+        if cl == NONE {
+            self.stats.sick_untreated += 1;
+            self.arrive_home(c, t);
+            return;
+        }
+        self.city.b_visitors[cl as usize] += 1;
+        self.travel(c, t, home, cl, Action::ArriveClinic);
+    }
+
+    /// Cada hora, algún vecino en paro puede intentar robar en una tienda de la ciudad.
+    /// Si hay una comisaría con policías a su alcance, lo paran; si no, el dinero pasa
+    /// de verdad de la caja de la tienda al bolsillo del ladrón.
+    fn crimes(&mut self, t: GameTime) {
+        use crate::city::CRIME_CHANCE_PER_DAY;
+        if self.city.shops.is_empty() {
+            return;
+        }
+        let mut rng = Rng::new(hash3(
+            self.city.seed,
+            self.city.hex as u64 | 0xC4_0000_0000,
+            t as u64,
+        ));
+        for i in 0..self.city.num_citizens() {
+            let c = &self.city;
+            if c.c_flags[i] != 0
+                || c.c_home_hex[i] != c.hex
+                || c.c_job[i] != NONE
+                || !(ADULT_AGE..RETIRE_AGE).contains(&c.c_age[i])
+                || c.c_state[i] == State::Traveling as u8
+                || !rng.chance(CRIME_CHANCE_PER_DAY / 24.0)
+            {
+                continue;
+            }
+            let shop = c.shops[rng.below(c.shops.len() as u32) as usize];
+            let s = shop as usize;
+            if c.b_cash[s] <= 0 || c.closing.contains(&shop) {
+                continue;
+            }
+            if c.police_near(shop) != NONE {
+                self.stats.crimes_stopped += 1;
+                continue;
+            }
+            let amount = c.b_cash[s].min(rng.range(5_000, 30_000) as i64);
+            self.city.b_cash[s] -= amount;
+            self.city.c_money[i] += amount;
+            self.stats.crimes += 1;
         }
     }
 
@@ -872,6 +967,14 @@ impl Sim {
                 }
                 self.city.c_energy[i] = 255;
                 self.city.c_hunger[i] = self.city.c_hunger[i].saturating_sub(120); // desayuno
+                                                                                   // Algunos días se levanta enfermo: no va a trabajar ni al colegio.
+                if self.city.growth
+                    && self.city.c_home_hex[i] == self.city.hex
+                    && rng.chance(crate::city::sick_chance(age))
+                {
+                    self.fall_sick(c, t);
+                    return;
+                }
                 if self.city.c_job[i] != NONE {
                     self.schedule(c, t + rng.range(30, 75) * MINUTE, Action::LeaveForWork);
                 } else if age >= 4 {
@@ -964,6 +1067,17 @@ impl Sim {
                     self.city.budget.unmet_leisure[0] += 1;
                     self.go_home(c, t, v as u32);
                 }
+            }
+            Action::ArriveClinic => {
+                // El sitio ya lo tenía reservado desde que salió de casa.
+                self.city.c_state[i] = State::AtLeisure as u8;
+                self.stats.sick_treated += 1;
+                self.schedule(c, t + rng.range(45, 120) * MINUTE, Action::EndClinic);
+            }
+            Action::EndClinic => {
+                let v = self.city.c_loc[i];
+                self.city.b_visitors[v as usize] -= 1;
+                self.go_home(c, t, v);
             }
             Action::EndLeisure => {
                 let v = self.city.c_loc[i];
