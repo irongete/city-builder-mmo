@@ -126,6 +126,29 @@ pub fn save(city: &City, now: u32) -> (Vec<u8>, SnapshotReport) {
         seen.push(q as u64);
     }
     put(&mut raw, &seen);
+    // Comercio (añadido después: los snapshots antiguos acaban antes).
+    let g = &city.goods;
+    put(&mut raw, &g.product);
+    put(&mut raw, &g.stock);
+    put(&mut raw, &g.incoming);
+    let dl: Vec<u32> = g
+        .deliveries
+        .iter()
+        .flat_map(|d| [d.arrive, d.shop, d.units])
+        .collect();
+    put(&mut raw, &dl);
+    put(&mut raw, &g.imported);
+    let src: Vec<u32> = g.sources.iter().flat_map(|&(h, u)| [h, u]).collect();
+    put(&mut raw, &src);
+    let mut ab: Vec<u64> = vec![
+        city.abandoned_at as u64,
+        city.homes_nearby.0 as u64,
+        city.homes_nearby.1 as u64,
+    ];
+    ab.extend(city.arrivals.iter().flatten().map(|&x| x as u64));
+    put(&mut raw, &ab);
+    let hi: Vec<u32> = city.homes_in.iter().flat_map(|&(h, n)| [h, n]).collect();
+    put(&mut raw, &hi);
     let serialize = t0.elapsed();
     let t1 = Instant::now();
     let compressed = zstd::encode_all(&raw[..], 3).expect("zstd");
@@ -223,6 +246,52 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
     let free_slots = take(&raw, &mut p);
     let seen_flat: Vec<u64> = take(&raw, &mut p);
     let seen = seen_flat.chunks(2).map(|c| (c[0], c[1] as u32)).collect();
+    let goods = if p < raw.len() {
+        let product = take(&raw, &mut p);
+        let stock = take(&raw, &mut p);
+        let incoming = take(&raw, &mut p);
+        let dl: Vec<u32> = take(&raw, &mut p);
+        let imp: Vec<u32> = take(&raw, &mut p);
+        let src: Vec<u32> = take(&raw, &mut p);
+        crate::goods::Goods {
+            product,
+            stock,
+            incoming,
+            deliveries: dl
+                .chunks(3)
+                .map(|c| crate::goods::Delivery {
+                    arrive: c[0],
+                    shop: c[1],
+                    units: c[2],
+                })
+                .collect(),
+            imported: [imp[0], imp[1]],
+            sources: [(src[0], src[1]), (src[2], src[3]), (src[4], src[5])],
+            factories: Vec::new(),
+        }
+    } else {
+        // Snapshot de antes del comercio: cada tienda con un producto y algo de género.
+        let mut g = crate::goods::Goods::default();
+        g.fit(b_kind.len());
+        for (b, &k) in b_kind.iter().enumerate() {
+            if k == crate::city::BuildingKind::Shop as u8 {
+                g.product[b] = (b % crate::goods::PRODUCTS.len()) as u8;
+                g.stock[b] = crate::goods::SHOP_STOCK_CAP / 2;
+            }
+        }
+        g
+    };
+    // Abandono (añadido después).
+    let ab: Vec<u64> = if p < raw.len() {
+        take(&raw, &mut p)
+    } else {
+        vec![crate::city::NONE as u64, crate::city::NONE as u64, 0]
+    };
+    let hi: Vec<u32> = if p < raw.len() {
+        take(&raw, &mut p)
+    } else {
+        Vec::new()
+    };
     assert_eq!(p, raw.len(), "bytes sobrantes en el snapshot");
     let deserialize = t1.elapsed();
     let t2 = Instant::now();
@@ -293,6 +362,21 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
         closing,
         fires,
         jobs_nearby,
+        abandoned_at: ab[0] as u32,
+        homes_nearby: (ab[1] as u32, ab[2] as u32),
+        homes_in: hi.chunks(2).map(|c| (c[0], c[1])).collect(),
+        arrivals: ab[3..]
+            .chunks(5)
+            .map(|c| {
+                [
+                    c[0] as u32,
+                    c[1] as u32,
+                    c[2] as u32,
+                    c[3] as u32,
+                    c[4] as u32,
+                ]
+            })
+            .collect(),
         budget: crate::city::Budget::from_vec(&budget_v),
         services_owed: budget_v[budget_v.len() - 1],
         shops: Vec::new(),
@@ -300,6 +384,7 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
         fire_stations: Vec::new(),
         clinics: Vec::new(),
         police_stations: Vec::new(),
+        goods,
     };
     city.derive_caches();
     (
@@ -337,6 +422,8 @@ pub fn fingerprint(city: &City) -> u64 {
     h = fold(h, &city.b_wage);
     h = fold(h, &city.b_visitors);
     h = fold(h, &city.b_used);
+    h = fold(h, &city.goods.stock);
+    h = fold(h, &city.goods.incoming);
     h = fold(h, &city.c_job);
     h = fold(h, &city.c_money);
     h = fold(h, &city.c_hunger);
@@ -350,5 +437,6 @@ pub fn fingerprint(city: &City) -> u64 {
     h = fold(h, &city.c_gid);
     h = fold(h, &city.c_flags);
     h = fold(h, &city.c_seq);
+    h = fold(h, &[city.abandoned_at]);
     h
 }

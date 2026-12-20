@@ -19,6 +19,7 @@
     <tr class="head"><td></td><td></td><td>Hoy</td><td>Ayer</td></tr>
     <tr><td>Impuesto sobre la renta</td><td class="tax"><button data-act="income-">−</button><span id="tax-income">10 %</span><button data-act="income+">+</button></td><td id="b0t"></td><td id="b0y"></td></tr>
     <tr><td>Impuesto de ventas</td><td class="tax"><button data-act="sales-">−</button><span id="tax-sales">8 %</span><button data-act="sales+">+</button></td><td id="b1t"></td><td id="b1y"></td></tr>
+    <tr><td>Impuesto a empresas</td><td class="tax"><button data-act="business-">−</button><span id="tax-business">10 %</span><button data-act="business+">+</button></td><td id="b8t"></td><td id="b8y"></td></tr>
     <tr><td>Mantenimiento de calles</td><td></td><td id="b2t"></td><td id="b2y"></td></tr>
     <tr><td>Colegios</td><td></td><td id="b3t"></td><td id="b3y"></td></tr>
     <tr><td>Parques</td><td></td><td id="b4t"></td><td id="b4y"></td></tr>
@@ -35,6 +36,7 @@
   <div class="demand" title="Vecinos cuya casa queda a más de 1,5 km de unos bomberos con plantilla"><span>Bomberos</span><div class="bar"><i id="d-fire"></i></div><small id="d-fire-n"></small></div>
   <div class="demand" title="Vecinos cuya casa queda a más de 1,5 km de una comisaría con plantilla"><span>Policía</span><div class="bar"><i id="d-police"></i></div><small id="d-police-n"></small></div>
   <div class="demand" title="Vecinos cuya casa queda a más de 2 km de un centro de salud con plantilla"><span>Sanidad</span><div class="bar"><i id="d-health"></i></div><small id="d-health-n"></small></div>
+  <div class="demand" title="Unidades que las tiendas han tenido que traer de fuera del mapa (hoy o ayer): lo que podría fabricar la industria de la ciudad"><span>Industria</span><div class="bar"><i id="d-industry"></i></div><small id="d-industry-n"></small></div>
 </div>
 <div id="toast" class="panel" style="display:none"></div>
 <div id="tip" style="display:none"></div>
@@ -50,6 +52,7 @@
   <button data-tool="residential"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 11L12 3l10 8M5 9v12h14V9M10 21v-7h4v7"/></svg>Viviendas<small>6</small></button>
   <button data-tool="shop"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 11v10h16V11M5 3h14l3 7q-2 4-5 0-2 4-5 0-2 4-5 0-3 4-5 0zM9 21v-5h6v5"/></svg>Comercio<small>7</small></button>
   <button data-tool="office"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 21h18M5 21V3h10v18m0-12h5v12M9 7h2M9 11h2M9 15h2"/></svg>Oficinas<small>8</small></button>
+  <button data-tool="industry"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 21h20M3 21V11l5 3v-3l5 3v-3l5 3V3h3v18M7 18h2m3 0h2"/></svg>Industria<small>I</small></button>
   <button data-tool="school"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 9l10-6 10 6-10 5zM6 12v5q6 5 12 0v-5M22 9v8"/></svg>Colegio<small>9 · 50.000 €</small></button>
   <button data-tool="park"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2l-7 9h3l-5 6h18l-5-6h3zM12 17v5"/></svg>Parque<small>P · 10.000 €</small></button>
   <button data-tool="fire"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2C14 9 5 9 6 5Q-3 20 12 22Q27 19 16 6l-1 6z"/></svg>Bomberos<small>B · 40.000 €</small></button>

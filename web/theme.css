@@ -33,7 +33,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color:
   fill: none; stroke: var(--icon, #95d1fe); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 #toolbar button > * { pointer-events: none; }
 [data-tool="residential"], [data-tool="park"] { --icon: #a4e789; }
-[data-tool="office"], [data-tool="school"] { --icon: #ffd682; }
+[data-tool="office"], [data-tool="industry"], [data-tool="school"] { --icon: #ffd682; }
 [data-tool="fire"], [data-tool="clinic"], [data-tool="demolish"] { --icon: #ff907d; }
 [data-tool="look"], [data-act="planet"] { --icon: var(--accent); }
 #toolbar button small { display: block; color: var(--muted); font-size: 10px; font-weight: 500; white-space: nowrap; }

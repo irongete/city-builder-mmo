@@ -6,9 +6,13 @@
 //! - Datos en columnas (SoA) para recorrer y serializar rápido.
 //! - Libro contable cerrado: el dinero solo cambia de cuenta.
 
+pub mod abandon;
 pub mod build;
 pub mod cch;
 pub mod city;
+pub mod goods;
+pub mod life;
+pub mod needs;
 pub mod rng;
 pub mod roads;
 pub mod save;

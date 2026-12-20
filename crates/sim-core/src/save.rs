@@ -70,7 +70,8 @@ impl<'a> R<'a> {
 
 /// Contadores de `SimStats` en el orden en que se guardan. Los nuevos van al final:
 /// un fichero antiguo trae menos y los que faltan quedan a cero.
-fn counters(s: &mut SimStats) -> [&mut u64; 24] {
+fn counters(s: &mut SimStats) -> [&mut u64; 48] {
+    let [c0, c1, c2, c3, c4] = &mut s.choices;
     [
         &mut s.events,
         &mut s.trips,
@@ -96,6 +97,30 @@ fn counters(s: &mut SimStats) -> [&mut u64; 24] {
         &mut s.sick_untreated,
         &mut s.crimes,
         &mut s.crimes_stopped,
+        &mut s.goods_produced,
+        &mut s.goods_local,
+        &mut s.goods_imported,
+        &mut s.goods_sold,
+        &mut s.goods_lost,
+        &mut s.out_of_stock,
+        &mut s.goods_ordered_out,
+        &mut s.goods_from_neighbors,
+        &mut s.goods_exported,
+        &mut s.births,
+        &mut s.deaths,
+        &mut s.couples,
+        &mut s.moved_out,
+        &mut s.retirements,
+        &mut s.business_tax,
+        &mut s.moved_in,
+        &mut s.moved_away,
+        &mut s.migrants_turned_away,
+        &mut s.moved_for_work,
+        c0,
+        c1,
+        c2,
+        c3,
+        c4,
     ]
 }
 
@@ -244,6 +269,66 @@ pub fn put_msg(w: &mut W, m: &CityMsg) {
             w.u32(from_hex);
             w.i64(cents);
         }
+        CityMsg::GoodsNearby { to_hex, sources } => {
+            w.u8(5);
+            w.u32(to_hex);
+            for (h, u) in sources {
+                w.u32(h);
+                w.u32(u);
+            }
+        }
+        CityMsg::GoodsOrder {
+            to_hex,
+            from_hex,
+            shop,
+            product,
+            units,
+            cents,
+        } => {
+            w.u8(6);
+            w.u32(to_hex);
+            w.u32(from_hex);
+            w.u32(shop);
+            w.u8(product);
+            w.u32(units);
+            w.i64(cents);
+        }
+        CityMsg::GoodsShipped {
+            to_hex,
+            from_hex,
+            shop,
+            ordered,
+            shipped,
+            refund,
+        } => {
+            w.u8(7);
+            w.u32(to_hex);
+            w.u32(from_hex);
+            w.u32(shop);
+            w.u32(ordered);
+            w.u32(shipped);
+            w.i64(refund);
+        }
+        CityMsg::HomesNearby { to_hex, hex, free } => {
+            w.u8(8);
+            w.u32(to_hex);
+            w.u32(hex);
+            w.u32(free);
+        }
+        CityMsg::CityGone { to_hex, gone } => {
+            w.u8(9);
+            w.u32(to_hex);
+            w.u32(gone);
+        }
+        CityMsg::HomesIn { to_hex, ref homes } => {
+            w.u8(10);
+            w.u32(to_hex);
+            w.u32(homes.len() as u32);
+            for &(h, n) in homes {
+                w.u32(h);
+                w.u32(n);
+            }
+        }
     }
 }
 
@@ -274,6 +359,48 @@ pub fn get_msg(r: &mut R) -> Result<CityMsg, String> {
             from_hex: r.u32()?,
             cents: r.i64()?,
         },
+        5 => {
+            let to_hex = r.u32()?;
+            let mut sources = [(0, 0); 3];
+            for s in &mut sources {
+                *s = (r.u32()?, r.u32()?);
+            }
+            CityMsg::GoodsNearby { to_hex, sources }
+        }
+        6 => CityMsg::GoodsOrder {
+            to_hex: r.u32()?,
+            from_hex: r.u32()?,
+            shop: r.u32()?,
+            product: r.u8()?,
+            units: r.u32()?,
+            cents: r.i64()?,
+        },
+        7 => CityMsg::GoodsShipped {
+            to_hex: r.u32()?,
+            from_hex: r.u32()?,
+            shop: r.u32()?,
+            ordered: r.u32()?,
+            shipped: r.u32()?,
+            refund: r.i64()?,
+        },
+        8 => CityMsg::HomesNearby {
+            to_hex: r.u32()?,
+            hex: r.u32()?,
+            free: r.u32()?,
+        },
+        9 => CityMsg::CityGone {
+            to_hex: r.u32()?,
+            gone: r.u32()?,
+        },
+        10 => {
+            let to_hex = r.u32()?;
+            let n = r.u32()? as usize;
+            let mut homes = Vec::with_capacity(n.min(64));
+            for _ in 0..n {
+                homes.push((r.u32()?, r.u32()?));
+            }
+            CityMsg::HomesIn { to_hex, homes }
+        }
         t => return Err(format!("mensaje desconocido {t}")),
     })
 }

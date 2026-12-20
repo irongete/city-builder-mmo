@@ -89,6 +89,11 @@ impl Globe {
         self.version += 1;
     }
 
+    pub fn remove_city(&mut self, hex: u32) {
+        self.cities.retain(|x| x.hex != hex);
+        self.version += 1;
+    }
+
     pub fn name(&self, hex: u32) -> String {
         self.cities
             .iter()

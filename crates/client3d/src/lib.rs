@@ -214,7 +214,7 @@ fn highway_of(size: f32, gateway: u32, lots: &[Lot], neighbors: &[u32]) -> Optio
 struct View {
     hex: Option<u32>,
     /// Impuestos recién pedidos (renta, ventas, cuándo), hasta que el servidor los confirme.
-    tax_sent: Option<(u8, u8, f64)>,
+    tax_sent: Option<(u8, u8, u8, f64)>,
     layout: Option<LayoutData>,
     dirty: bool,
     trips: Vec<Trip>,
@@ -302,6 +302,7 @@ impl Tool {
             "fire" => Tool::Zone(kind::FIRE_STATION),
             "police" => Tool::Zone(kind::POLICE),
             "clinic" => Tool::Zone(kind::CLINIC),
+            "industry" => Tool::Zone(kind::INDUSTRY),
             _ => Tool::Look,
         }
     }
@@ -320,6 +321,7 @@ impl Tool {
             Tool::Zone(kind::FIRE_STATION) => "fire",
             Tool::Zone(kind::POLICE) => "police",
             Tool::Zone(kind::CLINIC) => "clinic",
+            Tool::Zone(kind::INDUSTRY) => "industry",
             Tool::Zone(_) => "school",
         }
     }
@@ -343,8 +345,10 @@ struct Car;
 
 #[derive(Resource, Default)]
 struct Cars {
-    pool: Vec<Entity>,
-    models: Vec<Shape>,
+    /// Coches y camiones (cada uno con su forma del catálogo), por `Trip::vehicle`.
+    pools: [Vec<Entity>; 2],
+    /// Formas ya creadas de cada tipo, para no rehacer mallas por cada vehículo.
+    models: [Vec<Shape>; 2],
 }
 
 // ---------------------------------------------------------------------------
@@ -551,6 +555,27 @@ fn network(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut globe: ResMu
                 view.owners.insert(hex, owner);
                 render_city_buttons(&view);
             }
+            ServerMsg::CityGone { hex } => {
+                let name = globe.name(hex);
+                view.cities.retain(|c| c.0 != hex);
+                view.owners.remove(&hex);
+                view.my_cities.retain(|&c| c != hex);
+                view.stats.retain(|s| s.hex != hex);
+                globe.remove_city(hex);
+                if view.hex == Some(hex) {
+                    if let Some(&(h, _, _)) = view.cities.first() {
+                        watch(&mut view, h);
+                    }
+                }
+                render_city_buttons(&view);
+                toast(
+                    &mut view,
+                    true,
+                    &format!(
+                        "{name} se ha quedado vacía y ha desaparecido: su hexágono está libre"
+                    ),
+                );
+            }
         }
     }
 }
@@ -581,9 +606,14 @@ fn account_ui(mut view: ResMut<View>, mut tool: ResMut<ToolState>, globe: Res<Gl
         .hex
         .and_then(|h| view.owners.get(&h).cloned())
         .unwrap_or_default();
+    let abandoned = view.my_stats().is_some_and(|s| s.abandoned);
     let html = match (&me, view.hex) {
         (_, None) => String::new(),
         _ if globe.on => String::new(),
+        _ if abandoned => {
+            "Ciudad abandonada: su dueño dejó de jugar y los vecinos se mudan a las ciudades de al lado"
+                .into()
+        }
         _ if can => String::new(),
         (Some(_), Some(_)) if owner.is_empty() && view.my_cities.is_empty() => {
             "Esta ciudad no tiene dueño. <button data-act='claim'>Quedármela</button>".into()
@@ -696,24 +726,31 @@ fn ui_events(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut globe: Res
                 if let (Some(hex), Some(st)) = (view.hex, view.my_stats()) {
                     // Clics seguidos: se suma sobre lo último pedido, no sobre lo que aún
                     // no ha llegado del servidor.
-                    let (mut income, mut sales) = match view.tax_sent {
-                        Some((i, s, at)) if web::now_ms() - at < 3000.0 => (i, s),
-                        _ => (st.income_tax_pct, st.sales_tax_pct),
+                    let (mut income, mut sales, mut business) = match view.tax_sent {
+                        Some((i, s, b, at)) if web::now_ms() - at < 3000.0 => (i, s, b),
+                        _ => (st.income_tax_pct, st.sales_tax_pct, st.business_tax_pct),
                     };
                     match v.as_str() {
                         "income+" => income = (income + 1).min(30),
                         "income-" => income = income.saturating_sub(1),
                         "sales+" => sales = (sales + 1).min(30),
                         "sales-" => sales = sales.saturating_sub(1),
+                        "business+" => business = (business + 1).min(30),
+                        "business-" => business = business.saturating_sub(1),
                         _ => continue,
                     }
                     web::send(&ClientMsg::Order {
                         hex,
-                        order: Order::SetTaxes { income, sales },
+                        order: Order::SetTaxes {
+                            income,
+                            sales,
+                            business,
+                        },
                     });
-                    view.tax_sent = Some((income, sales, web::now_ms()));
+                    view.tax_sent = Some((income, sales, business, web::now_ms()));
                     web::set_html("tax-income", &format!("{income} %"));
                     web::set_html("tax-sales", &format!("{sales} %"));
+                    web::set_html("tax-business", &format!("{business} %"));
                 }
             }
             _ => {}
@@ -1278,6 +1315,8 @@ fn rebuild_city(
             "police"
         } else if k == kind::CLINIC {
             "clinic"
+        } else if k == kind::INDUSTRY {
+            "factory"
         } else {
             names.get(k as usize).copied().unwrap_or("residential")
         };
@@ -1550,6 +1589,7 @@ fn tools(
         (KeyCode::KeyB, Tool::Zone(kind::FIRE_STATION)),
         (KeyCode::KeyC, Tool::Zone(kind::POLICE)),
         (KeyCode::KeyH, Tool::Zone(kind::CLINIC)),
+        (KeyCode::KeyI, Tool::Zone(kind::INDUSTRY)),
     ];
     for (k, t) in shortcuts {
         if keys.just_pressed(k) && (view.can_build() || t == Tool::Look) {
@@ -1842,6 +1882,9 @@ fn tools(
                 kind::RESIDENTIAL => "Viviendas · arrastra para pintar solares",
                 kind::SHOP => "Comercio · arrastra para pintar solares",
                 kind::OFFICE => "Oficinas · arrastra para pintar solares",
+                kind::INDUSTRY => {
+                    "Industria · fábricas que abastecen a las tiendas · arrastra para pintar"
+                }
                 kind::PARK => "Parque (10.000 €) · clic en un solar",
                 kind::FIRE_STATION => "Bomberos (40.000 €) · cubren 1,5 km · clic en un solar",
                 kind::POLICE => "Comisaría (35.000 €) · cubre 1,5 km · clic en un solar",
@@ -1881,7 +1924,10 @@ fn tools(
             }
             if buttons.pressed(MouseButton::Left) {
                 // Un colegio por clic; las zonas se pintan arrastrando.
-                let only_one = !matches!(k, kind::RESIDENTIAL | kind::SHOP | kind::OFFICE);
+                let only_one = !matches!(
+                    k,
+                    kind::RESIDENTIAL | kind::SHOP | kind::OFFICE | kind::INDUSTRY
+                );
                 if only_one && !buttons.just_pressed(MouseButton::Left) {
                     return;
                 }
@@ -1925,18 +1971,19 @@ fn cars(
     let t = view.game_time();
     view.trips.retain(|tr| tr.arrive as f64 > t);
     let Some(l) = &view.layout else {
-        for e in &pool.pool {
+        for e in pool.pools.iter().flatten() {
             if let Ok((_, mut v)) = q.get_mut(*e) {
                 *v = Visibility::Hidden;
             }
         }
         return;
     };
-    let mut used = 0;
+    let mut used = [0usize; 2];
     for tr in &view.trips {
-        if used >= MAX_CARS {
+        if used[0] + used[1] >= MAX_CARS {
             break;
         }
+        let k = tr.vehicle.min(1) as usize;
         let (d, a) = (tr.depart as f64, tr.arrive as f64);
         if t < d || tr.path.iter().any(|&n| n as usize >= l.nodes.len()) {
             continue;
@@ -1993,15 +2040,19 @@ fn cars(
             }
             target -= len;
         }
-        if used == pool.pool.len() {
-            let vs = &art.0.vehicles;
-            if pool.models.is_empty() {
-                pool.models = vs
+        if used[k] == pool.pools[k].len() {
+            let vs = if k == 1 && !art.0.trucks.is_empty() {
+                &art.0.trucks
+            } else {
+                &art.0.vehicles
+            };
+            if pool.models[k].is_empty() {
+                pool.models[k] = vs
                     .iter()
                     .map(|v| shape(v, &assets, &mut meshes, &mut mats))
                     .collect();
             }
-            let s = &pool.models[(tr.gid % vs.len() as u64) as usize];
+            let s = &pool.models[k][(tr.gid % vs.len() as u64) as usize];
             let e = match s {
                 Shape::Solid(m, mat, _) => commands
                     .spawn((
@@ -2019,22 +2070,24 @@ fn cars(
                     ))
                     .id(),
             };
-            pool.pool.push(e);
-            used += 1;
+            pool.pools[k].push(e);
+            used[k] += 1;
             continue;
         }
-        if let Ok((mut tf, mut vis)) = q.get_mut(pool.pool[used]) {
+        if let Ok((mut tf, mut vis)) = q.get_mut(pool.pools[k][used[k]]) {
             let yaw = dir.x.atan2(dir.y);
             *tf = Transform::from_xyz(pos.x, y, pos.y)
                 .with_rotation(Quat::from_rotation_y(yaw))
                 .with_scale(tf.scale);
             *vis = Visibility::Inherited;
         }
-        used += 1;
+        used[k] += 1;
     }
-    for e in &pool.pool[used.min(pool.pool.len())..] {
-        if let Ok((_, mut v)) = q.get_mut(*e) {
-            *v = Visibility::Hidden;
+    for k in 0..2 {
+        for e in &pool.pools[k][used[k].min(pool.pools[k].len())..] {
+            if let Ok((_, mut v)) = q.get_mut(*e) {
+                *v = Visibility::Hidden;
+            }
         }
     }
 }
@@ -2097,7 +2150,8 @@ fn budget_panel(st: &CityStats) {
     };
     web::set_html("tax-income", &format!("{} %", st.income_tax_pct));
     web::set_html("tax-sales", &format!("{} %", st.sales_tax_pct));
-    for i in 0..8 {
+    web::set_html("tax-business", &format!("{} %", st.business_tax_pct));
+    for i in 0..9 {
         web::set_html(&format!("b{i}t"), &money(st.budget_today[i]));
         web::set_html(&format!("b{i}y"), &money(st.budget_yesterday[i]));
     }
@@ -2113,6 +2167,7 @@ fn budget_panel(st: &CityStats) {
         ("d-fire", st.demand_fire),
         ("d-police", st.demand_police),
         ("d-health", st.demand_health),
+        ("d-industry", st.demand_industry),
     ] {
         let w = (n as f32 / scale).min(1.0) * 100.0;
         web::set_style(id, "width", &format!("{w:.0}%"));
@@ -2285,6 +2340,38 @@ fn hud(mut view: ResMut<View>) {
             format!("{} €", thousands(st.treasury_cents / 100)),
         ));
         html.push_str(&row("Habitantes", thousands(st.residents as i64)));
+        html.push_str(&row(
+            "Niños / adultos / jubilados",
+            format!(
+                "{} / {} / {}",
+                thousands(st.ages[0] as i64),
+                thousands(st.ages[1] as i64),
+                thousands(st.ages[2] as i64)
+            ),
+        ));
+        html.push_str(&row(
+            "Nacimientos / defunciones",
+            format!(
+                "{} / {}",
+                thousands(st.births as i64),
+                thousands(st.deaths as i64)
+            ),
+        ));
+        let ch = st.choices;
+        let total = ch.iter().sum::<u32>().max(1) as f32;
+        let pct = |k: usize| (ch[k] as f32 * 100.0 / total).round();
+        html.push_str(&row(
+            "Ocio: casa/comer/compras/parque/viaje",
+            format!("{}/{}/{}/{}/{} %", pct(0), pct(1), pct(2), pct(3), pct(4)),
+        ));
+        html.push_str(&row(
+            "Llegados de otra ciudad / idos a otra",
+            format!("{} / {}", st.moved_in, st.moved_away),
+        ));
+        html.push_str(&row(
+            "Parejas nuevas / se independizan",
+            format!("{} / {}", st.couples, st.moved_out),
+        ));
         html.push_str(&row("Viviendas libres", thousands(st.free_homes as i64)));
         html.push_str(&row(
             "Puestos de trabajo libres",
@@ -2302,6 +2389,22 @@ fn hud(mut view: ResMut<View>) {
         html.push_str(&row(
             "Robos parados / robos",
             format!("{} / {}", st.crimes_stopped, st.crimes),
+        ));
+        html.push_str(&row(
+            "Productos fabricados / vendidos",
+            format!(
+                "{} / {}",
+                thousands(st.goods_produced as i64),
+                thousands(st.goods_sold as i64)
+            ),
+        ));
+        html.push_str(&row(
+            "Género de la vecina / de fuera",
+            format!(
+                "{} / {}",
+                thousands(st.goods_from_neighbors as i64),
+                thousands(st.goods_imported as i64)
+            ),
         ));
         html.push_str(&row(
             "Enfermos atendidos / sin médico",
@@ -2330,10 +2433,11 @@ fn hud(mut view: ResMut<View>) {
         ));
         html.push_str("</table>");
         budget_panel(st);
-        if let Some((i, s, at)) = view.tax_sent {
+        if let Some((i, s, b, at)) = view.tax_sent {
             if now - at < 3000.0 {
                 web::set_html("tax-income", &format!("{i} %"));
                 web::set_html("tax-sales", &format!("{s} %"));
+                web::set_html("tax-business", &format!("{b} %"));
             }
         }
     }

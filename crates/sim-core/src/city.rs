@@ -51,15 +51,22 @@ pub enum BuildingKind {
     Clinic = 9,
     /// Comisaría: policías pagados por la ciudad; paran los robos cercanos.
     PoliceStation = 10,
+    /// Fábrica: produce un tipo de producto con su plantilla y lo vende a las tiendas.
+    Factory = 11,
 }
-pub const NUM_KINDS: usize = 11;
+pub const NUM_KINDS: usize = 12;
 
 impl BuildingKind {
     /// ¿Da puestos de trabajo a adultos?
     pub fn is_workplace(self) -> bool {
         matches!(
             self,
-            Self::Shop | Self::Office | Self::FireStation | Self::Clinic | Self::PoliceStation
+            Self::Shop
+                | Self::Office
+                | Self::FireStation
+                | Self::Clinic
+                | Self::PoliceStation
+                | Self::Factory
         )
     }
 
@@ -75,6 +82,7 @@ impl BuildingKind {
             8 => Self::FireStation,
             9 => Self::Clinic,
             10 => Self::PoliceStation,
+            11 => Self::Factory,
             _ => Self::Void,
         }
     }
@@ -84,6 +92,8 @@ pub const ADULT_AGE: u8 = 18;
 pub const RETIRE_AGE: u8 = 67;
 pub const INCOME_TAX_PCT: u8 = 10;
 pub const SALES_TAX_PCT: u8 = 8;
+/// Impuesto sobre el beneficio diario de las empresas (tiendas, oficinas, fábricas).
+pub const BUSINESS_TAX_PCT: u8 = 10;
 /// Tipo máximo que puede fijar el alcalde.
 pub const MAX_TAX_PCT: u8 = 30;
 
@@ -96,7 +106,8 @@ pub const BUDGET_PARKS: usize = 4;
 pub const BUDGET_FIRE: usize = 5;
 pub const BUDGET_POLICE: usize = 6;
 pub const BUDGET_HEALTH: usize = 7;
-pub const BUDGET_LINES: usize = 8;
+pub const BUDGET_BUSINESS_TAX: usize = 8;
+pub const BUDGET_LINES: usize = 9;
 
 /// Hasta dónde llegan a tiempo los bomberos (m).
 pub const FIRE_COVER_M: f32 = 1500.0;
@@ -169,6 +180,7 @@ pub const SCHOOL_UPKEEP_PER_STUDENT_DAY: i64 = 500;
 pub struct Budget {
     pub income_tax_pct: u8,
     pub sales_tax_pct: u8,
+    pub business_tax_pct: u8,
     pub today: [i64; BUDGET_LINES],
     pub yesterday: [i64; BUDGET_LINES],
     /// Ratos de ocio que no se pudieron hacer (tienda llena, ninguna tienda o sin dinero).
@@ -180,6 +192,7 @@ impl Default for Budget {
         Budget {
             income_tax_pct: INCOME_TAX_PCT,
             sales_tax_pct: SALES_TAX_PCT,
+            business_tax_pct: BUSINESS_TAX_PCT,
             today: [0; BUDGET_LINES],
             yesterday: [0; BUDGET_LINES],
             unmet_leisure: [0; 2],
@@ -194,7 +207,10 @@ impl Budget {
         self.unmet_leisure = [0, self.unmet_leisure[0]];
     }
     pub fn to_vec(&self) -> Vec<i64> {
-        let mut v = vec![self.income_tax_pct as i64, self.sales_tax_pct as i64];
+        // El impuesto a empresas va en el segundo byte del primer valor (+1, para que un
+        // snapshot antiguo, con 0, use el de por defecto).
+        let first = self.income_tax_pct as i64 | (self.business_tax_pct as i64 + 1) << 8;
+        let mut v = vec![first, self.sales_tax_pct as i64];
         v.extend_from_slice(&self.today);
         v.extend_from_slice(&self.yesterday);
         v.extend(self.unmet_leisure.iter().map(|&x| x as i64));
@@ -206,6 +222,10 @@ impl Budget {
             sales_tax_pct: v[1] as u8,
             ..Budget::default()
         };
+        let business = (v[0] >> 8) & 0xFF;
+        if business > 0 {
+            b.business_tax_pct = (business - 1) as u8;
+        }
         // `v` lleva detrás lo que deben las tiendas (ver snapshot): las partidas que haya
         // (los snapshots antiguos tienen menos) se leen y el resto queda a cero.
         let n = (v.len() - 5) / 2;
@@ -341,6 +361,18 @@ pub struct City {
     /// Centros de salud y comisarías construidos (derivado, no se guarda).
     pub clinics: Vec<u32>,
     pub police_stations: Vec<u32>,
+    /// Comercio con productos: existencias, fábricas y camiones (ver `goods`).
+    pub goods: crate::goods::Goods,
+    /// Hora de juego a la que se abandonó la ciudad (`NONE` si no): ver `abandon`.
+    pub abandoned_at: u32,
+    /// Ciudad vecina con más viviendas libres y cuántas (según el último mercado): adonde
+    /// se mudan las familias que se van.
+    pub homes_nearby: (u32, u32),
+    /// Viviendas libres en cada ciudad vecina (según el último mercado).
+    pub homes_in: Vec<(u32, u32)>,
+    /// Familias que llegan mudándose de otra ciudad: (hexágono de origen, hogar allí,
+    /// vivienda aquí, hogar aquí, hora). Los que llegan después van a la misma casa.
+    pub arrivals: Vec<[u32; 5]>,
 }
 
 /// Registro completo de un ciudadano mientras viaja entre ciudades.
@@ -554,7 +586,9 @@ impl City {
             "Moreno",
             "Álvarez",
         ];
-        let h = hash3(self.seed, c as u64, 1);
+        // El nombre sale del id global (igual en cualquier ciudad) y va con el sexo
+        // (`life::is_female`): los nombres pares son de mujer.
+        let h = hash3(0x5E_C5, self.c_gid[c as usize], 1);
         // El apellido sale del hogar, así la familia comparte apellido.
         let hh = hash3(self.seed, self.c_household[c as usize] as u64, 2);
         format!("{} {}", FIRST[(h % 16) as usize], LAST[(hh % 16) as usize])
@@ -853,6 +887,7 @@ impl City {
             fire_stations: Vec::new(),
             clinics: Vec::new(),
             police_stations: Vec::new(),
+            goods: Default::default(),
             c_next_action: vec![0; n_cit],
             c_next_time: vec![0; n_cit],
             c_last_update: vec![0; n_cit],
@@ -875,6 +910,10 @@ impl City {
             closing: Vec::new(),
             fires: Vec::new(),
             jobs_nearby: 0,
+            abandoned_at: NONE,
+            homes_nearby: (NONE, 0),
+            homes_in: Vec::new(),
+            arrivals: Vec::new(),
             budget: Budget::default(),
             services_owed: 0,
         };
@@ -921,9 +960,12 @@ impl City {
             built(BuildingKind::Clinic),
             built(BuildingKind::PoliceStation),
         );
+        let fac = built(BuildingKind::Factory);
         self.fire_stations = f;
         self.clinics = h;
         self.police_stations = p;
+        self.goods.factories = fac;
+        self.goods.fit(self.num_buildings());
         self.parks = (0..self.num_buildings() as u32)
             .filter(|&b| {
                 self.b_kind[b as usize] == BuildingKind::Park as u8
@@ -1089,6 +1131,10 @@ impl City {
             closing: Vec::new(),
             fires: Vec::new(),
             jobs_nearby: 0,
+            abandoned_at: NONE,
+            homes_nearby: (NONE, 0),
+            homes_in: Vec::new(),
+            arrivals: Vec::new(),
             budget: Budget::default(),
             services_owed: 0,
             shops: Vec::new(),
@@ -1096,6 +1142,7 @@ impl City {
             fire_stations: Vec::new(),
             clinics: Vec::new(),
             police_stations: Vec::new(),
+            goods: Default::default(),
         };
         c.gateway = c.push_building(BuildingKind::Gateway, 0, gw, 0.0, NONE, gw, 0.0);
         c
@@ -1114,6 +1161,17 @@ impl City {
                 self.b_price[i] = rng.range(500, 3000);
                 self.b_wage[i] = rng.range(7000, 12000);
                 self.shops.push(n);
+                self.goods.fit(i + 1);
+                self.goods.product[i] = rng.below(crate::goods::PRODUCTS.len() as u32) as u8;
+                self.goods.stock[i] = crate::goods::SHOP_OPENING_STOCK;
+            }
+            BuildingKind::Factory => {
+                self.b_capacity[i] = rng.range(10, 40);
+                self.b_wage[i] = rng.range(9000, 15000);
+                self.goods.fit(i + 1);
+                self.goods.product[i] = rng.below(crate::goods::PRODUCTS.len() as u32) as u8;
+                self.goods.stock[i] = 0;
+                self.goods.factories.push(n);
             }
             BuildingKind::Office => {
                 self.b_capacity[i] = rng.range(8, 30);
@@ -1145,7 +1203,7 @@ impl City {
         }
         if matches!(
             BuildingKind::from_u8(self.b_kind[i]),
-            BuildingKind::Shop | BuildingKind::Office
+            BuildingKind::Shop | BuildingKind::Office | BuildingKind::Factory
         ) {
             let capital = self.b_capacity[i] as i64 * self.b_wage[i] as i64 * 60;
             self.b_cash[i] += capital;
@@ -1514,6 +1572,10 @@ impl City {
                 self.fire_stations.retain(|&x| x as usize != b);
                 self.clinics.retain(|&x| x as usize != b);
                 self.police_stations.retain(|&x| x as usize != b);
+                self.goods.factories.retain(|&x| x as usize != b);
+                if b < self.goods.stock.len() {
+                    self.goods.stock[b] = 0;
+                }
                 self.b_kind[b] = BuildingKind::Empty as u8;
                 self.b_price[b] = 0;
                 self.b_wage[b] = 0;

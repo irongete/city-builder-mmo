@@ -116,6 +116,23 @@ desactiva el enganche.
   llevan antes que nadie a quien busca trabajo, porque sin plantilla no sirven de nada.
 - Las familias que llegan prefieren casas con comisaría y centro de salud cerca, como con
   parques y bomberos. Demanda: vecinos sin comisaría / sin centro de salud a su alcance.
+- **Comercio con productos** (`sim-core/src/goods.rs`, un módulo que se engancha a la
+  simulación de la ciudad). Zona nueva, «Industria» (tecla I): cada fábrica produce un tipo
+  de producto (alimentación, ropa u hogar), 6 unidades por hora por cada trabajador que está
+  dentro, y lo guarda en su almacén (hasta 3.000). Cada tienda vende un producto y tiene
+  existencias reales: cada compra gasta unidades y sin existencias no vende. Cada hora, la
+  tienda con menos de 150 unidades pide hasta llenar (300), pagando por adelantado:
+  - a la fábrica de su producto más cercana de la ciudad (al 45 % del precio de venta): sale
+    un camión de la fábrica que llega por la calle a la puerta de la tienda;
+  - si no hay, a la ciudad vecina con más existencias de ese producto: el pedido viaja como
+    mensaje con el dinero, la vecina lo sirve de sus fábricas, el camión sale por su
+    carretera, llega por la de la tienda y cruza la ciudad; lo que no pueda servir lo devuelve;
+  - si tampoco, a un mayorista de fuera del mapa (al 65 %): el dinero sale del mundo y el
+    camión entra por la carretera. Esas unidades son la demanda de industria del panel.
+  Como la tienda ya paga la mercancía, ahora da a las oficinas el 20 % de cada venta en vez
+  del 40 %. Las ciudades grandes de prueba (`--big`) siguen vendiendo sin existencias.
+  En el test, el pueblo con industria fabricó 56.000 unidades, abasteció sus tiendas y vendió
+  15.000 a las tiendas de su vecina, que solo trajo de fuera lo que nadie fabricaba cerca.
 - **Carretera entre ciudades.** Desde la entrada sale una carretera hacia las vecinas, con un
   cartel que dice a cuáles lleva y cuánta gente sale y llega. Los viajes a otra ciudad se ven
   saliendo por esa carretera y llegando por la de la otra.
@@ -209,5 +226,90 @@ en la dirección fija la cámara (por ejemplo `http://localhost:8080/#cam=1700,1
 ## Pendiente
 
 - Otros servicios que pidan los vecinos (transporte público, residuos...).
+- Comercio: materias primas para las fábricas, más productos y precios que cambien con la
+  oferta y la demanda.
 - Productos concretos y cadenas de suministro entre empresas (módulo de comercio).
 - Relieve: allanar o excavar terreno a mano, túneles y puentes con arco o colgantes.
+
+## Familia y ciclo de vida
+
+Módulo `sim-core/src/life.rs`, solo en las ciudades que crecen. La vida va acelerada como
+las obras: `DAYS_PER_YEAR = 1` (un año de vida por día real; una vida dura unos 3 meses).
+
+- Cumpleaños y muertes al acostarse, en casa: a los 18 deja el colegio y busca trabajo, a
+  los 67 se jubila. La probabilidad de morir sube con la edad (esperanza de vida ≈ 85).
+  Su dinero pasa a la familia o, si no queda nadie, a la ciudad; si era el último de la
+  casa, la vivienda queda libre.
+- A medianoche: parejas con mujer en edad fértil tienen hijos en su propia vivienda (hasta
+  6 por hogar); jóvenes de 20-35 se independizan solo si hay una vivienda libre real; los
+  adultos sin pareja se emparejan y uno de los dos hogares deja su casa libre.
+- El sexo y el nombre salen del id global, así que son iguales en cualquier ciudad; el
+  apellido es el del hogar.
+- Sin columnas nuevas: los mundos guardados antes cargan igual.
+- Test `citizens_are_born_pair_up_move_out_and_die`: en 40 días, 708 nacimientos,
+  636 muertes, 123 parejas, 72 independizados, 569 jubilaciones; población estable
+  (≈1.750) y todas las viviendas cuadran cada día.
+
+## Impuesto a empresas
+
+Al cerrar cada día, cada tienda, oficina y fábrica que ha ganado dinero (su caja ha
+crecido en el día, después de sueldos y compras) paga a su ciudad un porcentaje de ese
+beneficio (`BUSINESS_TAX_PCT`, 10 % por defecto, ajustable de 0 a 30 % desde el panel de
+presupuesto). Las que pierden no pagan. Al cobrarse al cierre, sale en la columna "Ayer".
+Menos caja para la empresa también la hace subir menos los sueldos (`review_wages`).
+El tipo se guarda en el snapshot sin cambiar el formato (segundo byte del primer valor del
+presupuesto); las ciudades guardadas antes empiezan con el 10 %.
+Test (`taxes_pay_for_roads_and_schools`): con el 10 % se cobraron 5.317 € sobre 475.967 €
+de ventas; con el 25 %, 9.173 € sobre 549.280 €.
+
+## Abandono de ciudades
+
+Si el dueño de una ciudad pasa `--abandono-dias` días de juego (7 por defecto) sin entrar
+ni dar órdenes, la ciudad se abandona (`World::abandon`, módulo `sim-core/src/abandon.rs`):
+- Se queda sin dueño (el jugador puede fundar otra) y ya no admite órdenes.
+- Cierran a la vez empresas, colegios y servicios; quien trabajaba allí, aunque viniera
+  de otra ciudad, se queda sin puesto.
+- Cada medianoche cierra un tercio de las viviendas que quedan. Cada familia sin casa se
+  muda junta a la ciudad vecina con más viviendas libres (según el mercado de cada hora) y
+  ocupa allí una vivienda libre real, con id nuevo; si ya no queda ninguna, se va del
+  mundo. Esto vale también para las casas derribadas en cualquier ciudad sin otra libre.
+- Ya no llegan inmigrantes ni nace nadie. Las demás ciudades dejan de contarla como vecina
+  (turismo, trabajo, productos, servicios).
+- Cuando no queda nadie (ni vecinos, ni visitantes, ni nadie de camino con dinero), el
+  mundo la borra: lo que quedaba en caja sale del mundo, su hexágono queda libre para
+  fundar otra ciudad y a los clientes les llega `CityGone`.
+Test `abandoned_city_empties_into_its_neighbors_and_frees_the_hex`: de 1.180 vecinos,
+933 se mudan a las vecinas (904 consiguen casa) y 222 se van del mundo; la ciudad se borra
+el día 12 (8 días después) y el hexágono se vuelve a fundar. Dinero y personas cuadran.
+
+## Mudanzas por trabajo
+
+Cada medianoche, una familia cuyos adultos con trabajo lo tienen todos en la misma ciudad
+vecina se muda allí (probabilidad 0,2 al día) si esa ciudad tiene viviendas libres según
+el mercado de cada hora (`CityMsg::HomesIn`). Se van juntos cuando están todos en casa,
+conservan el puesto en la ciudad de destino y los niños buscan colegio allí. Como el
+mercado de trabajo ya coloca a los parados en puestos de las vecinas, un parado que
+encuentra trabajo fuera acaba viviendo donde trabaja. Las mudanzas por abandono o derribo
+también conservan ahora un puesto en la ciudad de destino.
+Test `families_move_to_the_city_where_they_work`: un pueblo con casas y sin trabajo junto
+a otro con oficinas; cuando el segundo construye viviendas, 340 personas se mudan a él en
+5 días (336 consiguen casa; 4 llegan cuando un inmigrante ya la había ocupado y se van del
+mundo).
+
+## Decisiones por necesidades
+
+Módulo `sim-core/src/needs.rs`. En su tiempo libre (al salir del trabajo o del colegio, o
+en un día libre) cada vecino puntúa las opciones reales que tiene a mano y elige la de
+más utilidad:
+- Casa: cansancio, y más de noche (antes de las 7 o desde las 21).
+- Comer: hambre; solo una tienda de alimentación con género y aforo libre.
+- Compras (ropa, hogar): falta de diversión; con dinero para pagarlo.
+- Parque: falta de diversión, gratis; peor con mucha hambre. También niños desde 6 años.
+- Turismo en una vecina: falta de diversión, con ahorros; se le ocurre con la
+  probabilidad de turismo de la ciudad y compite con lo demás.
+La distancia (0,25 por km) y no poder gastar mucho restan; cada rasgo de personalidad
+(`c_traits`) multiplica el gusto por cada opción entre 0,7 y 1,3; un poco de azar evita que
+todos elijan igual. Lo que se compra tiene efecto: comer quita mucha hambre, ropa y hogar
+divierten más. En el trabajo ya solo se toma un bocadillo, así que al salir hay hambre de
+verdad. El panel muestra el reparto de lo que eligen.
+Pendiente: una necesidad de salud continua (hoy se enferma al azar al despertar).

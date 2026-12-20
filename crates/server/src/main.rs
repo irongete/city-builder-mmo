@@ -4,6 +4,7 @@
 //! Uso: cargo run --release -p server -- [--cities 3] [--citizens 30000] [--workers 2]
 //!                                       [--speed 60] [--start 6.5] [--port 8080] [--web web]
 //!                                       [--big] [--mundo mundo.bin] [--nuevo]
+//!                                       [--abandono-dias 7]
 //!
 //! Por defecto cada ciudad empieza como un pueblo de unos 10 vecinos y crece con lo que
 //! se construye desde el navegador. `--citizens` es entonces el tamaño máximo del terreno.
@@ -30,7 +31,7 @@ use protocol::{decode, encode, CityInfo, CityStats, ClientMsg, Edge, Lot, Order,
 use sim_core::build;
 use sim_core::city::BuildingKind;
 use sim_core::roads::P;
-use sim_core::time::{fmt, HOUR, MINUTE};
+use sim_core::time::{fmt, DAY, HOUR, MINUTE};
 use sim_core::world::{CityLayout, World, WorldParams};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -206,9 +207,17 @@ fn to_core(o: &Order) -> Option<build::Order> {
         }
         Order::DemolishLot { lot } => build::Order::DemolishLot { lot },
         Order::DemolishRoad { edge } => build::Order::DemolishRoad { edge },
-        Order::SetTaxes { income, sales } => build::Order::SetTaxes { income, sales },
+        Order::SetTaxes {
+            income,
+            sales,
+            business,
+        } => build::Order::SetTaxes {
+            income,
+            sales,
+            business,
+        },
         Order::Zone { lot, kind } => {
-            if kind > 3 && !matches!(kind, 7..=10) {
+            if kind > 3 && !matches!(kind, 7..=11) {
                 return None;
             }
             build::Order::Zone {
@@ -231,6 +240,8 @@ struct Args {
     big: bool,
     save: Option<String>,
     fresh: bool,
+    /// Días de juego sin entrar tras los que una ciudad se abandona.
+    abandon_days: f32,
 }
 
 fn args() -> Args {
@@ -245,6 +256,7 @@ fn args() -> Args {
         big: false,
         save: None,
         fresh: false,
+        abandon_days: 7.0,
     };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -268,6 +280,7 @@ fn args() -> Args {
             "--port" => a.port = val.parse().expect("--port"),
             "--web" => a.web = val.clone(),
             "--mundo" => a.save = Some(val.clone()),
+            "--abandono-dias" => a.abandon_days = val.parse().expect("--abandono-dias"),
             other => panic!("opción desconocida: {other}"),
         }
         i += 2;
@@ -366,14 +379,19 @@ fn main() {
     let mut cities = Vec::new();
     let rep = world.report();
     for hex in 0..world.cells.len() as u32 {
+        let Some(cell) = world.cell_of(hex) else {
+            continue; // ciudad abandonada que ya desapareció
+        };
         let l = world.layout(hex);
-        let cell = world.cells[hex as usize];
         cities.push(CityInfo {
             hex,
             cell,
             name: world.planet.city_name(cell),
             size: l.size,
-            population: rep[hex as usize].residents as u32,
+            population: rep
+                .iter()
+                .find(|r| r.hex == hex)
+                .map_or(0, |r| r.residents as u32),
             owner: acc.owner_name(hex),
         });
         let land = l.terrain.land;
@@ -408,7 +426,8 @@ fn main() {
     let sh = shared.clone();
     let speed = a.speed;
     let save_path = a.save.clone();
-    std::thread::spawn(move || simulate(world, acc, sh, speed, orx, sent, save_path));
+    let abandon_s = (a.abandon_days * DAY as f32) as u32;
+    std::thread::spawn(move || simulate(world, acc, sh, speed, orx, sent, save_path, abandon_s));
 
     let rt = tokio::runtime::Runtime::new().unwrap();
     // Ctrl+C: guardar el mundo antes de salir.
@@ -442,6 +461,7 @@ fn simulate(
     orders: mpsc::Receiver<PendingOrder>,
     mut sent: HashMap<u32, SentLayout>,
     save_path: Option<String>,
+    abandon_s: u32,
 ) {
     let step_real = Duration::from_secs_f32(world.params.step_s as f32 / speed);
     let mut next = Instant::now();
@@ -454,6 +474,9 @@ fn simulate(
         dirty.sort_unstable();
         dirty.dedup();
         for hex in dirty {
+            if !world.directory.contains_key(&hex) {
+                continue; // ya desapareció
+            }
             // A quien ya mira la ciudad solo se le mandan los cambios; el plano entero
             // queda guardado para quien llegue después.
             let old = &sent[&hex];
@@ -475,6 +498,7 @@ fn simulate(
                 to_lot: t.to,
                 highway: t.highway,
                 other_hex: t.other_hex,
+                vehicle: t.vehicle,
             });
         }
         {
@@ -523,6 +547,7 @@ fn simulate(
                     hired_elsewhere: r.stats.hired_elsewhere as u32,
                     income_tax_pct: r.budget.income_tax_pct,
                     sales_tax_pct: r.budget.sales_tax_pct,
+                    business_tax_pct: r.budget.business_tax_pct,
                     budget_today: r.budget.today,
                     budget_yesterday: r.budget.yesterday,
                     demand_homes: r.demand_homes,
@@ -539,11 +564,51 @@ fn simulate(
                     crimes_stopped: r.stats.crimes_stopped as u32,
                     sick_treated: r.stats.sick_treated as u32,
                     sick_untreated: r.stats.sick_untreated as u32,
+                    demand_industry: r.demand_industry,
+                    goods_produced: r.stats.goods_produced,
+                    goods_sold: r.stats.goods_sold,
+                    goods_from_neighbors: r.stats.goods_from_neighbors,
+                    goods_exported: r.stats.goods_exported,
+                    goods_imported: r.stats.goods_imported,
+                    births: r.stats.births as u32,
+                    deaths: r.stats.deaths as u32,
+                    couples: r.stats.couples as u32,
+                    moved_out: r.stats.moved_out as u32,
+                    ages: r.ages,
+                    abandoned: r.abandoned,
+                    moved_in: r.stats.moved_in as u32,
+                    moved_away: r.stats.moved_away as u32,
+                    choices: r.stats.choices.map(|n| n as u32),
                 })
                 .collect();
             let bytes = encode(&ServerMsg::Stats { cities: stats });
             *sh.last_stats.lock().unwrap() = Some(bytes.clone());
             let _ = sh.tx.send(Arc::new((None, bytes)));
+        }
+        // Ciudades cuyo dueño lleva días sin entrar: se abandonan.
+        if now % HOUR == 0 {
+            for hex in acc.inactive(now, abandon_s) {
+                let name = world.planet.city_name(world.cells[hex as usize]);
+                acc.take_away(hex);
+                match world.abandon(hex) {
+                    Ok(_) => println!("{name} se ha abandonado: sus vecinos se van"),
+                    Err(e) => eprintln!("No se pudo abandonar {name}: {e}"),
+                }
+                set_owner(&sh, hex, String::new());
+            }
+        }
+        // Ciudades abandonadas que ya se han vaciado: desaparecen.
+        for hex in std::mem::take(&mut world.destroyed) {
+            sent.remove(&hex);
+            sh.layouts.lock().unwrap().remove(&hex);
+            sh.active.lock().unwrap().remove(&hex);
+            if let ServerMsg::Hello { cities, .. } = &mut *sh.hello.lock().unwrap() {
+                cities.retain(|c| c.hex != hex);
+            }
+            let _ = sh
+                .tx
+                .send(Arc::new((None, encode(&ServerMsg::CityGone { hex }))));
+            println!("Una ciudad abandonada se ha vaciado y ha desaparecido (hexágono libre)");
         }
         // Guardar cada hora de juego.
         if now % HOUR == 0 {
@@ -575,6 +640,7 @@ fn simulate(
                     let r = match o.req {
                         Request::Order { hex, order, player } => Answer::result(
                             acc.check_owner(player, hex)
+                                .inspect(|_| acc.touch(player.unwrap(), world.now))
                                 .and_then(|_| match to_core(&order) {
                                     Some(core) => world.order(hex, core),
                                     None => Err("Orden no válida".into()),
@@ -640,8 +706,11 @@ fn claim(
     player: Option<usize>,
 ) -> Result<String, String> {
     let id = player.ok_or("Entra con tu nombre para quedarte una ciudad")?;
-    if hex as usize >= world.cells.len() {
+    if world.cell_of(hex).is_none() {
         return Err("Esa ciudad no existe".into());
+    }
+    if world.abandoned.contains(&hex) {
+        return Err("Esta ciudad está abandonada: sus vecinos se están yendo".into());
     }
     if let Some(o) = acc.owner(hex) {
         return Err(format!("Esta ciudad ya es de {}", acc.player(o).name));
@@ -649,6 +718,14 @@ fn claim(
     acc.can_take(id)?;
     acc.give(id, hex);
     let owner = acc.player(id).name.clone();
+    set_owner(sh, hex, owner.clone());
+    let name = world.planet.city_name(world.cells[hex as usize]);
+    println!("{owner} gobierna ahora {name}");
+    Ok(format!("{name} es tuya"))
+}
+
+/// Cambia el dueño de una ciudad en el saludo y se lo dice a todos.
+fn set_owner(sh: &Shared, hex: u32, owner: String) {
     if let ServerMsg::Hello { cities, .. } = &mut *sh.hello.lock().unwrap() {
         if let Some(c) = cities.iter_mut().find(|c| c.hex == hex) {
             c.owner = owner.clone();
@@ -656,14 +733,8 @@ fn claim(
     }
     let _ = sh.tx.send(Arc::new((
         None,
-        encode(&ServerMsg::CityOwner {
-            hex,
-            owner: owner.clone(),
-        }),
+        encode(&ServerMsg::CityOwner { hex, owner }),
     )));
-    let name = world.planet.city_name(world.cells[hex as usize]);
-    println!("{owner} gobierna ahora {name}");
-    Ok(format!("{name} es tuya"))
 }
 
 /// Funda una ciudad y la anuncia a todos.

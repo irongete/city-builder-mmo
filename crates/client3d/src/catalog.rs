@@ -23,6 +23,10 @@ pub struct Catalog {
     pub fire: Visual,
     pub roads: HashMap<String, RoadStyle>,
     pub vehicles: Vec<Visual>,
+    /// Camiones que llevan productos de las fábricas a las tiendas (si no hay, se usan
+    /// los coches).
+    #[serde(default)]
+    pub trucks: Vec<Visual>,
     /// Decoración que se coloca sola a lo largo de las calles (farolas, papeleras...).
     #[serde(default)]
     pub street_props: Vec<StreetProp>,

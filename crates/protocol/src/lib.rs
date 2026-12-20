@@ -40,6 +40,8 @@ pub struct Trip {
     pub highway: i8,
     /// Ciudad de destino (saliendo) o de origen (llegando).
     pub other_hex: u32,
+    /// 0 = coche de un vecino, 1 = camión con productos.
+    pub vehicle: u8,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -63,10 +65,11 @@ pub struct CityStats {
     pub hired_elsewhere: u32,
     pub income_tax_pct: u8,
     pub sales_tax_pct: u8,
+    pub business_tax_pct: u8,
     /// Presupuesto en céntimos: renta, ventas, calles, colegios, parques, bomberos,
-    /// policía, sanidad (gastos en negativo).
-    pub budget_today: [i64; 8],
-    pub budget_yesterday: [i64; 8],
+    /// policía, sanidad, empresas (gastos en negativo).
+    pub budget_today: [i64; 9],
+    pub budget_yesterday: [i64; 9],
     /// Demanda, en personas reales: puestos que esperan vecino porque no hay casa libre,
     /// ratos de ocio sin tienda (ayer) y parados sin ningún puesto libre.
     pub demand_homes: u32,
@@ -88,6 +91,31 @@ pub struct CityStats {
     /// Vecinos que enfermaron y fueron atendidos / se quedaron en casa sin médico.
     pub sick_treated: u32,
     pub sick_untreated: u32,
+    /// Comercio: unidades que las tiendas trajeron de fuera del mapa (hoy o ayer).
+    pub demand_industry: u32,
+    /// Unidades fabricadas, vendidas a los vecinos, recibidas de ciudades vecinas,
+    /// enviadas a ellas y traídas de fuera del mapa (desde que empezó la ciudad).
+    pub goods_produced: u64,
+    pub goods_sold: u64,
+    pub goods_from_neighbors: u64,
+    pub goods_exported: u64,
+    pub goods_imported: u64,
+    /// Ciclo de vida (desde que empezó la ciudad): nacimientos, muertes, parejas nuevas y
+    /// jóvenes que se han independizado.
+    pub births: u32,
+    pub deaths: u32,
+    pub couples: u32,
+    pub moved_out: u32,
+    /// Residentes por edad: niños, en edad de trabajar y jubilados.
+    pub ages: [u32; 3],
+    /// La ciudad está abandonada (su dueño dejó de jugar) y se está vaciando.
+    pub abandoned: bool,
+    /// Personas que han llegado mudándose de otra ciudad / que se han ido a vivir a otra.
+    pub moved_in: u32,
+    pub moved_away: u32,
+    /// Qué eligen los vecinos en su tiempo libre (desde que empezó la ciudad): casa,
+    /// comer, compras, parque, turismo.
+    pub choices: [u32; 5],
 }
 
 /// Tipos de edificio en `Lot::kind` (bit 0x80 = en obras).
@@ -105,6 +133,8 @@ pub mod kind {
     pub const FIRE_STATION: u8 = 8;
     pub const CLINIC: u8 = 9;
     pub const POLICE: u8 = 10;
+    /// Fábrica (zona de industria).
+    pub const INDUSTRY: u8 = 11;
     /// Ardiendo ahora mismo.
     pub const FIRE: u8 = 0x20;
     /// Bits de estado (no forman parte del tipo).
@@ -155,7 +185,7 @@ pub enum Order {
     /// Demoler un tramo de calle (índice de `Layout::edges`).
     DemolishRoad { edge: u32 },
     /// Fijar los impuestos de la ciudad, en porcentaje (0-30).
-    SetTaxes { income: u8, sales: u8 },
+    SetTaxes { income: u8, sales: u8, business: u8 },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -232,6 +262,11 @@ pub enum ServerMsg {
         hex: u32,
         owner: String,
     },
+    /// Una ciudad abandonada se ha quedado vacía y ha desaparecido: su hexágono vuelve a
+    /// estar libre.
+    CityGone {
+        hex: u32,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -287,6 +322,7 @@ mod tests {
                 to_lot: 5,
                 highway: 1,
                 other_hex: 2,
+                vehicle: 1,
             }],
         };
         assert_eq!(decode::<ServerMsg>(&encode(&m)), Some(m));
