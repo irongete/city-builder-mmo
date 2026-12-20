@@ -1,7 +1,8 @@
 //! Bucle de simulación por eventos y rutinas diarias de los ciudadanos.
 
 use crate::city::{
-    CitizenRecord, City, ADULT_AGE, INCOME_TAX_PCT, NONE, RETIRE_AGE, SALES_TAX_PCT,
+    CitizenRecord, City, ADULT_AGE, FLAG_FREE, FLAG_VISITOR, INCOME_TAX_PCT, NONE, RETIRE_AGE,
+    SALES_TAX_PCT,
 };
 use crate::rng::{hash3, Rng};
 use crate::time::{GameTime, DAY, HOUR, MINUTE};
@@ -48,6 +49,60 @@ pub enum Purpose {
     Work = 0,
     Leisure = 1,
     Home = 2,
+    /// Se va del mundo (su casa se ha derribado y no hay otra libre).
+    Emigrate = 3,
+}
+
+/// Mensajes entre ciudades que no son personas: el mercado de trabajo y los puestos
+/// que se liberan. Viajan por el coordinador como los traspasos y se aplican al
+/// principio del paso siguiente, así que el resultado sigue siendo determinista.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CityMsg {
+    /// Alguien de otra ciudad deja su puesto aquí.
+    ReleaseSeat { to_hex: u32, building: u32 },
+    /// El mercado pide reservar aquí un puesto para un vecino de `home_hex`.
+    ReserveSeat {
+        to_hex: u32,
+        building: u32,
+        gid: u64,
+        home_hex: u32,
+    },
+    /// Puesto reservado en `job_hex`: el vecino `gid` ya tiene trabajo allí.
+    SeatReserved {
+        to_hex: u32,
+        gid: u64,
+        job_hex: u32,
+        building: u32,
+    },
+    /// Puestos libres que quedan en las ciudades vecinas.
+    JobsNearby { to_hex: u32, free: u32 },
+}
+
+impl CityMsg {
+    pub fn to_hex(&self) -> u32 {
+        match *self {
+            CityMsg::ReleaseSeat { to_hex, .. }
+            | CityMsg::ReserveSeat { to_hex, .. }
+            | CityMsg::SeatReserved { to_hex, .. }
+            | CityMsg::JobsNearby { to_hex, .. } => to_hex,
+        }
+    }
+    fn order_key(&self) -> (u8, u64, u32) {
+        match *self {
+            CityMsg::ReleaseSeat { building, .. } => (0, 0, building),
+            CityMsg::ReserveSeat { building, gid, .. } => (1, gid, building),
+            CityMsg::SeatReserved { gid, building, .. } => (2, gid, building),
+            CityMsg::JobsNearby { free, .. } => (3, 0, free),
+        }
+    }
+}
+
+/// Lo que una ciudad ofrece al mercado de trabajo: parados y puestos libres.
+#[derive(Clone, Debug, Default)]
+pub struct MarketOffer {
+    pub hex: u32,
+    pub unemployed: Vec<u64>,
+    pub seats: Vec<(u32, u32)>,
 }
 
 /// Tiempo por carretera entre dos ciudades vecinas, de punto de paso a punto de paso.
@@ -118,6 +173,11 @@ pub struct SimStats {
     pub entries: u64,
     pub duplicates_ignored: u64,
     pub immigrants: u64,
+    pub emigrants: u64,
+    pub relocations: u64,
+    pub layoffs: u64,
+    /// Vecinos de esta ciudad contratados en otra por el mercado de trabajo.
+    pub hired_elsewhere: u64,
     pub tourist_trips: u64,
     pub sales: i64,
     pub taxes: i64,
@@ -141,6 +201,8 @@ pub struct Sim {
     pub trips_out: Vec<TripOut>,
     /// La ciudad ha cambiado (obras, calles): hay que volver a mandar el plano.
     pub layout_dirty: bool,
+    /// Mensajes para otras ciudades desde la última recogida.
+    pub msg_out: Vec<CityMsg>,
     buf: Vec<u32>,
 }
 
@@ -182,6 +244,7 @@ impl Sim {
             record_trips: false,
             trips_out: Vec::new(),
             layout_dirty: false,
+            msg_out: Vec::new(),
             buf: Vec::new(),
         }
     }
@@ -216,6 +279,154 @@ impl Sim {
         }
     }
 
+    /// Aplica mensajes de otras ciudades, en orden determinista.
+    pub fn deliver_msgs(&mut self, mut msgs: Vec<CityMsg>) {
+        msgs.sort_by_key(|m| m.order_key());
+        let hex = self.city.hex;
+        for m in msgs {
+            match m {
+                CityMsg::ReleaseSeat { building, .. } => {
+                    let b = building as usize;
+                    self.city.b_used[b] = self.city.b_used[b].saturating_sub(1);
+                }
+                CityMsg::ReserveSeat {
+                    building,
+                    gid,
+                    home_hex,
+                    ..
+                } => {
+                    let b = building as usize;
+                    if self.city.b_used[b] < self.city.b_capacity[b] {
+                        self.city.b_used[b] += 1;
+                        self.msg_out.push(CityMsg::SeatReserved {
+                            to_hex: home_hex,
+                            gid,
+                            job_hex: hex,
+                            building,
+                        });
+                    }
+                }
+                CityMsg::SeatReserved {
+                    gid,
+                    job_hex,
+                    building,
+                    ..
+                } => {
+                    let i = crate::city::gid_slot(gid) as usize;
+                    let c = &mut self.city;
+                    let ok = i < c.num_citizens()
+                        && c.c_gid[i] == gid
+                        && c.c_flags[i] == 0
+                        && c.c_job[i] == NONE
+                        && (ADULT_AGE..RETIRE_AGE).contains(&c.c_age[i]);
+                    if ok {
+                        c.c_job[i] = building;
+                        c.c_job_hex[i] = job_hex;
+                        self.stats.hired_elsewhere += 1;
+                    } else {
+                        // Ya no lo necesita: el puesto vuelve a quedar libre.
+                        self.msg_out.push(CityMsg::ReleaseSeat {
+                            to_hex: job_hex,
+                            building,
+                        });
+                    }
+                }
+                CityMsg::JobsNearby { free, .. } => self.city.jobs_nearby = free,
+            }
+        }
+    }
+
+    /// Parados presentes y puestos libres, para el mercado de trabajo entre ciudades.
+    pub fn market_offer(&self) -> MarketOffer {
+        let c = &self.city;
+        let unemployed = (0..c.num_citizens())
+            .filter(|&i| {
+                c.c_flags[i] == 0
+                    && c.c_job[i] == NONE
+                    && c.c_home_hex[i] == c.hex
+                    && (ADULT_AGE..RETIRE_AGE).contains(&c.c_age[i])
+            })
+            .take(500)
+            .map(|i| c.c_gid[i])
+            .collect();
+        let seats = (0..c.num_buildings())
+            .filter(|&b| {
+                matches!(
+                    crate::city::BuildingKind::from_u8(c.b_kind[b]),
+                    crate::city::BuildingKind::Shop | crate::city::BuildingKind::Office
+                ) && c.b_used[b] < c.b_capacity[b]
+            })
+            .map(|b| (b as u32, c.b_capacity[b] - c.b_used[b]))
+            .collect();
+        MarketOffer {
+            hex: c.hex,
+            unemployed,
+            seats,
+        }
+    }
+
+    /// Deja libre el puesto o la plaza de un ciudadano (aquí o en otra ciudad).
+    fn release_seat(&mut self, i: usize) {
+        let j = self.city.c_job[i];
+        if j == NONE {
+            return;
+        }
+        if self.city.c_job_hex[i] == self.city.hex {
+            let b = j as usize;
+            self.city.b_used[b] = self.city.b_used[b].saturating_sub(1);
+        } else {
+            self.msg_out.push(CityMsg::ReleaseSeat {
+                to_hex: self.city.c_job_hex[i],
+                building: j,
+            });
+        }
+        self.city.c_job[i] = NONE;
+        self.city.c_job_hex[i] = self.city.hex;
+    }
+
+    fn is_closing(&self, b: u32) -> bool {
+        b != NONE && self.city.b_capacity[b as usize] == 0 && self.city.closing.contains(&b)
+    }
+
+    /// Su casa se derriba: el hogar se muda a otra vivienda libre o, si no hay, se va
+    /// del mundo cuando estén todos en casa. Devuelve si este ciudadano ya se va.
+    fn rehome(&mut self, c: u32, t: GameTime) -> bool {
+        let i = c as usize;
+        let (hh, old, hex) = (self.city.c_household[i], self.city.c_home[i], self.city.hex);
+        let members: Vec<usize> = (0..self.city.num_citizens())
+            .filter(|&j| {
+                self.city.c_household[j] == hh
+                    && self.city.c_home[j] == old
+                    && self.city.c_home_hex[j] == hex
+                    && self.city.c_flags[j] & (FLAG_FREE | FLAG_VISITOR) == 0
+            })
+            .collect();
+        let new = self.city.find_free_home();
+        if new != NONE {
+            for &j in &members {
+                self.city.c_home[j] = new;
+            }
+            self.city.b_used[old as usize] -= 1;
+            self.city.b_used[new as usize] += 1;
+            self.stats.relocations += 1;
+            return false;
+        }
+        let all_home = members.iter().all(|&j| {
+            self.city.c_flags[j] == 0
+                && (self.city.c_state[j] == State::AtHome as u8
+                    || self.city.c_state[j] == State::Sleeping as u8)
+        });
+        if !all_home {
+            return false;
+        }
+        self.city.b_used[old as usize] -= 1;
+        for &j in &members {
+            self.release_seat(j);
+            self.leave_city(j as u32, t, old, NONE, Purpose::Emigrate);
+        }
+        true
+    }
+
     pub fn now(&self) -> GameTime {
         self.wheel.now()
     }
@@ -229,11 +440,20 @@ impl Sim {
             // Orden fijo dentro de cada segundo: el resultado no depende de cómo se
             // reconstruyó la cola (por ejemplo, tras mover la ciudad de worker).
             buf.sort_unstable();
+            buf.dedup();
             for &c in &buf {
+                // Citas viejas: el ciudadano cambió de plan (por ejemplo, se va de la
+                // ciudad) y su cita anterior sigue en la rueda. Se ignoran.
+                if self.city.c_next_time[c as usize] != t || !self.city.is_active(c as usize) {
+                    continue;
+                }
                 self.handle(c, t);
             }
             if self.congestion_refresh > 0 && t > 0 && t % self.congestion_refresh == 0 {
                 self.city.roads.refresh_congestion(self.congestion_refresh);
+            }
+            if t % MINUTE == 0 && !self.city.closing.is_empty() && self.city.finish_closings() {
+                self.layout_dirty = true;
             }
             if self.city.growth {
                 if t % MINUTE == 0 && !self.city.pending_builds.is_empty() {
@@ -392,6 +612,12 @@ impl Sim {
         match action {
             Action::WakeUp => {
                 self.city.c_state[i] = State::AtHome as u8;
+                if self.city.c_home_hex[i] == self.city.hex
+                    && self.is_closing(self.city.c_home[i])
+                    && self.rehome(c, t)
+                {
+                    return;
+                }
                 self.city.c_energy[i] = 255;
                 self.city.c_hunger[i] = self.city.c_hunger[i].saturating_sub(120); // desayuno
                 if self.city.c_job[i] != NONE {
@@ -413,6 +639,14 @@ impl Sim {
                 }
             }
             Action::ArriveWork => {
+                let job = self.city.c_job[i];
+                if self.is_closing(job) {
+                    // Lo han cerrado: se queda sin puesto y vuelve a casa.
+                    self.release_seat(i);
+                    self.stats.layoffs += 1;
+                    self.go_home(c, t, job);
+                    return;
+                }
                 self.city.c_state[i] = State::AtWork as u8;
                 let shift = if age >= ADULT_AGE {
                     9 * HOUR
@@ -468,6 +702,19 @@ impl Sim {
                 self.go_home(c, t, v);
             }
             Action::ExitCity => {
+                if self.city.c_purpose[i] == Purpose::Emigrate as u8 {
+                    // Se va del mundo con su dinero.
+                    let city = &mut self.city;
+                    city.external_net -= city.c_money[i];
+                    city.c_money[i] = 0;
+                    city.c_flags[i] = FLAG_FREE;
+                    city.c_home[i] = NONE;
+                    city.c_job[i] = NONE;
+                    city.c_next_time[i] = u32::MAX;
+                    city.free_slots.push(c);
+                    self.stats.emigrants += 1;
+                    return;
+                }
                 let record = self.city.export(i);
                 self.stats.exits += 1;
                 self.outbox.push(Transfer {

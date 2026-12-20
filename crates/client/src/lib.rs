@@ -249,7 +249,7 @@ impl App {
         // Solares y edificios, girados hacia su calle.
         let half = 8.0 * s;
         for lot in &l.lots {
-            let k = lot.kind & !kind::UNDER_CONSTRUCTION;
+            let k = lot.kind & !(kind::UNDER_CONSTRUCTION | kind::CLOSING);
             if k == kind::VOID || k == kind::GATEWAY {
                 continue;
             }
@@ -261,7 +261,7 @@ impl App {
                 ctx.set_stroke_style_str("#26303b");
                 ctx.set_line_width(1.0);
                 ctx.stroke_rect(-half, -half, 2.0 * half, 2.0 * half);
-            } else if lot.kind & kind::UNDER_CONSTRUCTION != 0 {
+            } else if lot.kind & (kind::UNDER_CONSTRUCTION | kind::CLOSING) != 0 {
                 ctx.set_stroke_style_str(KIND_COLORS[k as usize]);
                 ctx.set_line_width((2.0 * s).max(1.0));
                 ctx.stroke_rect(-half, -half, 2.0 * half, 2.0 * half);

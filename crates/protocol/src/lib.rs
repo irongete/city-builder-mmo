@@ -46,6 +46,9 @@ pub struct CityStats {
     pub free_school_seats: u32,
     pub unemployed: u32,
     pub immigrants: u32,
+    pub emigrants: u32,
+    /// Vecinos que trabajan en otra ciudad gracias al mercado de trabajo.
+    pub hired_elsewhere: u32,
 }
 
 /// Tipos de edificio en `Lot::kind` (bit 0x80 = en obras).
@@ -60,6 +63,10 @@ pub mod kind {
     /// Solar anulado (no se dibuja).
     pub const VOID: u8 = 6;
     pub const UNDER_CONSTRUCTION: u8 = 0x80;
+    /// En demolición: se derriba cuando se vacía.
+    pub const CLOSING: u8 = 0x40;
+    /// `Edge::kind` de un tramo demolido (no se dibuja).
+    pub const DEAD_ROAD: u8 = 255;
 }
 
 /// Tramo de calle: curva Bézier cuadrática de `a` a `b` con punto de control `ctrl`.
@@ -96,6 +103,10 @@ pub enum Order {
     },
     /// Zonificar un solar (índice de `Layout::lots`) con un tipo de `kind`.
     Zone { lot: u32, kind: u8 },
+    /// Demoler un edificio (o cancelar su obra).
+    DemolishLot { lot: u32 },
+    /// Demoler un tramo de calle (índice de `Layout::edges`).
+    DemolishRoad { edge: u32 },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

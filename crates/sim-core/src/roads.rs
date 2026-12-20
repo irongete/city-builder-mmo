@@ -39,6 +39,8 @@ pub const MAX_ROAD_M: f32 = 3000.0;
 
 pub const KIND_LOCAL: u8 = 0;
 pub const KIND_AVENUE: u8 = 1;
+/// Tramo demolido. Se queda en las listas para no cambiar los ids de los demás.
+pub const KIND_DEAD: u8 = 255;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Default, bytemuck::Pod, bytemuck::Zeroable)]
@@ -291,6 +293,9 @@ impl Roads {
         let n = self.node_pos.len();
         self.adj = vec![Vec::new(); n];
         for e in 0..self.edge_a.len() {
+            if self.edge_kind[e] == KIND_DEAD {
+                continue;
+            }
             let (a, b) = (self.edge_a[e], self.edge_b[e]);
             self.adj[a as usize].push((b, e as u32));
             self.adj[b as usize].push((a, e as u32));
@@ -324,6 +329,34 @@ impl Roads {
     #[inline]
     pub fn node(&self, x: u32, y: u32) -> u32 {
         y * self.w + x
+    }
+
+    pub fn is_dead(&self, e: usize) -> bool {
+        self.edge_kind[e] == KIND_DEAD
+    }
+
+    /// Cruces a los que se llega desde `from` sin pasar por el tramo `skip`.
+    pub fn reached_without(&self, from: u32, skip: u32) -> Vec<bool> {
+        let mut seen = vec![false; self.node_pos.len()];
+        let mut stack = vec![from];
+        seen[from as usize] = true;
+        while let Some(v) = stack.pop() {
+            for &(u, e) in &self.adj[v as usize] {
+                if e != skip && !seen[u as usize] {
+                    seen[u as usize] = true;
+                    stack.push(u);
+                }
+            }
+        }
+        seen
+    }
+
+    /// Demuele un tramo: deja de existir para las rutas y para el dibujo.
+    pub fn remove_edge(&mut self, e: usize) {
+        self.edge_kind[e] = KIND_DEAD;
+        self.weight[e] = cch::INF;
+        self.load[e] = 0;
+        self.rebuild(None);
     }
 
     pub fn pos(&self, n: u32) -> P {
@@ -466,6 +499,9 @@ impl Roads {
         let hours = window_secs as f32 / 3600.0;
         let mut max_f = 1.0f32;
         for e in 0..self.base.len() {
+            if self.edge_kind[e] == KIND_DEAD {
+                continue;
+            }
             let cap = self.cap_per_hour[e] as f32 * hours;
             let vc = self.load[e] as f32 / cap;
             let f = (1.0 + 0.15 * vc.powi(4)).min(10.0);
@@ -602,6 +638,9 @@ impl Roads {
             }
             let mut best = (SNAP_M, None);
             for e in 0..r.num_edges() {
+                if r.is_dead(e) {
+                    continue;
+                }
                 let (d, t) = r.dist_to_edge(p, e);
                 if d < best.0 {
                     best = (d, Some((e as u32, t)));
@@ -618,6 +657,9 @@ impl Roads {
             .map(|i| bezier(p0, ctrl, p1, i as f32 / k as f32))
             .collect();
         for e in 0..self.num_edges() {
+            if self.is_dead(e) {
+                continue;
+            }
             let other = self.edge_points(e);
             let ko = (other.len() - 1) as f32;
             for (i, s) in pts.windows(2).enumerate() {

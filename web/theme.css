@@ -28,10 +28,10 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color:
 .city.on { border-color: var(--accent); background: #0d2a4a; }
 #toolbar { bottom: 16px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; padding: 8px; }
 #toolbar button { background: #1b222b; color: var(--text); border: 1px solid var(--panel-border);
-  border-radius: 8px; padding: 8px 12px; font: inherit; cursor: pointer; min-width: 84px; }
+  border-radius: 8px; padding: 8px 10px; font: inherit; cursor: pointer; min-width: 72px; }
 #toolbar button img { display: block; width: 28px; height: 28px; margin: 0 auto 4px; }
 #toolbar button img[src=""] { display: none; }
-#toolbar button small { display: block; color: var(--muted); font-size: 11px; }
+#toolbar button small { display: block; color: var(--muted); font-size: 11px; white-space: nowrap; }
 #toolbar button.on { border-color: var(--accent); background: #0d2a4a; }
 #toolbar .sep { width: 1px; background: var(--panel-border); margin: 2px 4px; }
 #tip { position: fixed; pointer-events: none; background: rgba(0,0,0,0.75); color: #fff; padding: 4px 8px;
@@ -40,5 +40,5 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color:
 #toast div { padding: 8px 14px; }
 #toast .ok { border-left: 4px solid var(--ok); }
 #toast .err { border-left: 4px solid var(--err); }
-#help { bottom: 16px; left: 16px; color: var(--muted); font-size: 12px; padding: 8px 12px; max-width: 260px; }
+#help { bottom: 96px; left: 16px; color: var(--muted); font-size: 12px; padding: 8px 12px; max-width: 260px; }
 #status { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); font-size: 18px; }

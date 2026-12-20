@@ -14,9 +14,9 @@ use crate::build::Order;
 use crate::city::{BuildingKind, City, CityParams, ADULT_AGE, NONE, RETIRE_AGE};
 use crate::rng::{hash3, Rng};
 use crate::roads::P;
-use crate::sim::{Sim, SimStats, Transfer, TripOut, INTERCITY_TRAVEL_S};
+use crate::sim::{CityMsg, MarketOffer, Sim, SimStats, Transfer, TripOut, INTERCITY_TRAVEL_S};
 use crate::snapshot;
-use crate::time::GameTime;
+use crate::time::{GameTime, HOUR};
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread::JoinHandle;
@@ -63,6 +63,8 @@ pub struct CityLayout {
 }
 
 pub const KIND_UNDER_CONSTRUCTION: u8 = 0x80;
+/// Bit de `CityLayout::lots`: en demolición (esperando a que se vacíe).
+pub const KIND_CLOSING: u8 = 0x40;
 
 impl WorldParams {
     pub fn city_size(&self, hex: u32) -> u32 {
@@ -96,7 +98,9 @@ enum Cmd {
     Step {
         until: GameTime,
         inbox: Vec<Transfer>,
+        msgs: Vec<CityMsg>,
     },
+    Market,
     Release {
         hex: u32,
     },
@@ -141,7 +145,9 @@ enum Reply {
         trips: Vec<(u32, TripOut)>,
         /// Ciudades cuyo plano ha cambiado.
         dirty: Vec<u32>,
+        msgs: Vec<CityMsg>,
     },
+    Market(Vec<MarketOffer>),
     Layout(CityLayout),
     OrderResult(Result<String, String>),
     Released {
@@ -184,12 +190,17 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                 sims.insert(hex, sim);
                 tx.send(Reply::Adopted { load }).unwrap();
             }
-            Cmd::Step { until, inbox } => {
+            Cmd::Step { until, inbox, msgs } => {
                 let t0 = Instant::now();
                 let mut by_hex: HashMap<u32, Vec<Transfer>> = HashMap::new();
                 for tr in inbox {
                     by_hex.entry(tr.to_hex).or_default().push(tr);
                 }
+                let mut msgs_by_hex: HashMap<u32, Vec<CityMsg>> = HashMap::new();
+                for m in msgs {
+                    msgs_by_hex.entry(m.to_hex()).or_default().push(m);
+                }
+                let mut msgs_out = Vec::new();
                 let mut outbox = Vec::new();
                 let mut hexes: Vec<u32> = sims.keys().copied().collect();
                 hexes.sort_unstable();
@@ -199,11 +210,15 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                 for hex in hexes {
                     let tc = Instant::now();
                     let sim = sims.get_mut(&hex).unwrap();
+                    if let Some(v) = msgs_by_hex.remove(&hex) {
+                        sim.deliver_msgs(v);
+                    }
                     if let Some(v) = by_hex.remove(&hex) {
                         sim.deliver(v);
                     }
                     sim.run_until(until);
                     outbox.append(&mut sim.outbox);
+                    msgs_out.append(&mut sim.msg_out);
                     trips.extend(sim.trips_out.drain(..).map(|t| (hex, t)));
                     if std::mem::take(&mut sim.layout_dirty) {
                         dirty.push(hex);
@@ -220,8 +235,14 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                     city_busy,
                     trips,
                     dirty,
+                    msgs: msgs_out,
                 })
                 .unwrap();
+            }
+            Cmd::Market => {
+                let mut v: Vec<MarketOffer> = sims.values().map(|s| s.market_offer()).collect();
+                v.sort_by_key(|o| o.hex);
+                tx.send(Reply::Market(v)).unwrap();
             }
             Cmd::Release { hex } => {
                 let sim = sims.remove(&hex).expect("ciudad no está en este worker");
@@ -239,6 +260,9 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                 let mut kinds = c.b_kind.clone();
                 for &(_, b) in &c.pending_builds {
                     kinds[b as usize] |= KIND_UNDER_CONSTRUCTION;
+                }
+                for &b in &c.closing {
+                    kinds[b as usize] |= KIND_CLOSING;
                 }
                 tx.send(Reply::Layout(CityLayout {
                     hex,
@@ -331,6 +355,10 @@ pub struct World {
     pub directory: HashMap<u32, (u32, u64)>,
     /// Traspasos pendientes de entregar en el próximo paso.
     in_flight: Vec<Transfer>,
+    /// Mensajes entre ciudades pendientes de entregar en el próximo paso.
+    msgs_in_flight: Vec<CityMsg>,
+    /// Contrataciones propuestas por el mercado de trabajo entre ciudades.
+    pub market_proposals: u64,
     pub now: GameTime,
     pub initial_money: i64,
     pub total_population: usize,
@@ -456,6 +484,8 @@ impl World {
             workers,
             directory,
             in_flight: Vec::new(),
+            msgs_in_flight: Vec::new(),
+            market_proposals: 0,
             now: 0,
             initial_money,
             total_population,
@@ -484,8 +514,18 @@ impl World {
             let (w, _) = self.directory[&tr.to_hex];
             inboxes[w as usize].push(tr);
         }
-        for (w, inbox) in inboxes.into_iter().enumerate() {
-            self.workers[w].tx.send(Cmd::Step { until, inbox }).unwrap();
+        let mut msg_boxes: Vec<Vec<CityMsg>> =
+            (0..self.workers.len()).map(|_| Vec::new()).collect();
+        for m in self.msgs_in_flight.drain(..) {
+            if let Some(&(w, _)) = self.directory.get(&m.to_hex()) {
+                msg_boxes[w as usize].push(m);
+            }
+        }
+        for ((w, inbox), msgs) in inboxes.into_iter().enumerate().zip(msg_boxes) {
+            self.workers[w]
+                .tx
+                .send(Cmd::Step { until, inbox, msgs })
+                .unwrap();
         }
         let mut busy_max = Duration::ZERO;
         let mut out = Vec::new();
@@ -497,7 +537,9 @@ impl World {
                     city_busy,
                     trips,
                     dirty,
+                    msgs,
                 } => {
+                    self.msgs_in_flight.extend(msgs);
                     self.trips.extend(trips);
                     self.dirty_layouts.extend(dirty);
                     busy_max = busy_max.max(busy);
@@ -530,11 +572,81 @@ impl World {
         self.steps += 1;
         self.step_busy_max.push(busy_max);
         self.wall += t0.elapsed();
+        if self.now % HOUR == 0 && self.params.cities > 1 {
+            self.job_market();
+        }
         let every = self.params.rebalance_every_s;
         if every > 0 && self.now - self.last_rebalance >= every {
             self.rebalance();
             self.last_rebalance = self.now;
             self.city_cost.clear();
+        }
+    }
+
+    /// Mercado de trabajo entre ciudades vecinas, cada hora de juego: a cada parado se le
+    /// propone un puesto libre real de una vecina. La ciudad del puesto lo reserva si sigue
+    /// libre y avisa a la del parado, que lo contrata (o lo devuelve si ya no le hace falta).
+    fn job_market(&mut self) {
+        for w in &self.workers {
+            w.tx.send(Cmd::Market).unwrap();
+        }
+        let mut offers: Vec<MarketOffer> = Vec::new();
+        for w in &self.workers {
+            match w.rx.recv().unwrap() {
+                Reply::Market(v) => offers.extend(v),
+                _ => unreachable!(),
+            }
+        }
+        offers.sort_by_key(|o| o.hex);
+        let idx: HashMap<u32, usize> = offers.iter().enumerate().map(|(i, o)| (o.hex, i)).collect();
+        // Puestos que quedan en cada ciudad, en orden.
+        let mut seats: Vec<Vec<(u32, u32)>> = offers.iter().map(|o| o.seats.clone()).collect();
+        for a in 0..offers.len() {
+            let hex = offers[a].hex;
+            let nbs: Vec<usize> = neighbors(hex, self.params.cities)
+                .iter()
+                .filter_map(|h| idx.get(h).copied())
+                .collect();
+            if nbs.is_empty() {
+                continue;
+            }
+            let mut k = 0;
+            for &gid in &offers[a].unemployed {
+                // Por turnos entre las vecinas que aún tienen puestos.
+                let mut placed = false;
+                for step in 0..nbs.len() {
+                    let b = nbs[(k + step) % nbs.len()];
+                    if let Some(seat) = seats[b].iter_mut().find(|s| s.1 > 0) {
+                        seat.1 -= 1;
+                        self.msgs_in_flight.push(CityMsg::ReserveSeat {
+                            to_hex: offers[b].hex,
+                            building: seat.0,
+                            gid,
+                            home_hex: hex,
+                        });
+                        self.market_proposals += 1;
+                        placed = true;
+                        k += step + 1;
+                        break;
+                    }
+                }
+                if !placed {
+                    break;
+                }
+            }
+        }
+        // Cuántos puestos quedan cerca de cada ciudad: sirve para dejar venir inmigrantes
+        // aunque en su ciudad no haya trabajo.
+        for o in &offers {
+            let free: u32 = neighbors(o.hex, self.params.cities)
+                .iter()
+                .filter_map(|h| idx.get(h))
+                .map(|&b| seats[b].iter().map(|s| s.1).sum::<u32>())
+                .sum();
+            self.msgs_in_flight.push(CityMsg::JobsNearby {
+                to_hex: o.hex,
+                free,
+            });
         }
     }
 
@@ -949,5 +1061,137 @@ mod tests {
         c.migrate(0, 1);
         c.run_until(DAY);
         assert_eq!(check(&c), check(&w));
+    }
+
+    #[test]
+    fn demolish_and_work_in_the_neighbor_city() {
+        let params = WorldParams {
+            cities: 2,
+            citizens_per_city: 20_000,
+            small_start: true,
+            ..p(2, 0)
+        };
+        let lots_near = |w: &World, hex: u32, x: f32| -> Vec<u32> {
+            let l = w.layout(hex);
+            (0..l.lots.len() as u32)
+                .filter(|&b| {
+                    l.lots[b as usize].2 == BuildingKind::Empty as u8
+                        && (l.lots[b as usize].0.x - x).abs() < 30.0
+                })
+                .collect()
+        };
+        let script = |w: &mut World| {
+            let y0 = w.layout(0).size / 2.0;
+            for hex in 0..2 {
+                w.order(
+                    hex,
+                    Order::Road {
+                        from: P::new(450.0, y0 - 400.0),
+                        ctrl: None,
+                        to: P::new(450.0, y0 + 400.0),
+                        avenue: false,
+                    },
+                )
+                .unwrap();
+            }
+            // Ciudad 0: solo oficinas. Ciudad 1: solo viviendas. La gente de la 1 tendrá
+            // que trabajar en la 0.
+            for b in lots_near(w, 0, 450.0) {
+                w.order(
+                    0,
+                    Order::Zone {
+                        lot: b,
+                        kind: BuildingKind::Office,
+                    },
+                )
+                .unwrap();
+            }
+            for b in lots_near(w, 1, 450.0) {
+                w.order(
+                    1,
+                    Order::Zone {
+                        lot: b,
+                        kind: BuildingKind::Residential,
+                    },
+                )
+                .unwrap();
+            }
+            w.run_until(DAY);
+            // Demoler las viviendas iniciales de la ciudad 0 (con gente dentro).
+            let l = w.layout(0);
+            let homes: Vec<u32> = (0..l.lots.len() as u32)
+                .filter(|&b| l.lots[b as usize].2 == BuildingKind::Residential as u8)
+                .collect();
+            for &b in &homes {
+                let r = w.order(0, Order::DemolishLot { lot: b });
+                assert!(r.is_ok(), "{r:?}");
+            }
+            assert!(w.order(0, Order::DemolishLot { lot: homes[0] }).is_err());
+            let l = w.layout(0);
+            assert!(l.lots[homes[0] as usize].2 & KIND_CLOSING != 0);
+            w.run_until(3 * DAY);
+            homes
+        };
+        let mut w = World::new(params.clone());
+        let homes = script(&mut w);
+        let rep = w.report();
+        check(&w);
+        let l = w.layout(0);
+        let left = homes
+            .iter()
+            .filter(|&&b| l.lots[b as usize].2 != BuildingKind::Empty as u8)
+            .count();
+        eprintln!(
+            "contratados en la vecina: {}; ciudad 0: emigrados {}, mudanzas {}, despidos {}, edificios sin derribar {left}; propuestas {}",
+            rep[1].stats.hired_elsewhere, rep[0].stats.emigrants, rep[0].stats.relocations, rep[0].stats.layoffs, w.market_proposals
+        );
+        assert!(
+            rep[1].stats.hired_elsewhere > 0,
+            "nadie de la ciudad 1 trabaja en la 0"
+        );
+        assert!(rep[0].stats.emigrants + rep[0].stats.relocations > 0);
+        assert_eq!(left, 0, "las viviendas vacías se derriban");
+
+        // Calles: no se puede quitar una con edificios; una suelta sí, con reembolso.
+        let l = w.layout(0);
+        let busy = l
+            .lots
+            .iter()
+            .find(|x| x.2 == BuildingKind::Office as u8)
+            .unwrap()
+            .3;
+        assert!(w.order(0, Order::DemolishRoad { edge: busy }).is_err());
+        w.order(
+            0,
+            Order::Road {
+                from: P::new(1500.0, 300.0),
+                ctrl: None,
+                to: P::new(1700.0, 300.0),
+                avenue: false,
+            },
+        )
+        .unwrap();
+        let lone = w.layout(0).edges.len() as u32 - 1;
+        let r = w.order(0, Order::DemolishRoad { edge: lone });
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(w.layout(0).edges[lone as usize].3, crate::roads::KIND_DEAD);
+        check(&w);
+
+        // Determinista con otro reparto de workers.
+        let mut b = World::new(WorldParams {
+            workers: 1,
+            ..params
+        });
+        script(&mut b);
+        let fw: Vec<u64> = World::report(&b).iter().map(|r| r.fingerprint).collect();
+        let mut a = World::new(WorldParams {
+            workers: 2,
+            ..w.params.clone()
+        });
+        script(&mut a);
+        assert_eq!(
+            fw,
+            a.report().iter().map(|r| r.fingerprint).collect::<Vec<_>>()
+        );
     }
 }

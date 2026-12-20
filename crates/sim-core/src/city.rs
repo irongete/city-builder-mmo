@@ -162,6 +162,10 @@ pub struct City {
     /// `total_money() - external_net` es constante: el libro sigue cerrado.
     pub external_net: i64,
     pub next_household: u32,
+    /// Edificios en demolición: no admiten a nadie nuevo y se derriban cuando se vacían.
+    pub closing: Vec<u32>,
+    /// Puestos libres en las ciudades vecinas, según el último mercado de trabajo.
+    pub jobs_nearby: u32,
     /// Comercios (derivado de `b_kind`, no se guarda).
     pub shops: Vec<u32>,
 }
@@ -297,8 +301,12 @@ impl City {
         self.c_gid[i] = r.gid;
         self.c_seq[i] = r.seq;
         self.c_home_hex[i] = r.home_hex;
-        self.c_home[i] = r.home;
-        self.c_household[i] = r.household;
+        // La casa de un residente la decide su ciudad (puede haberse mudado mientras
+        // estaba fuera); la de un visitante viene en su registro.
+        if gid_hex(r.gid) != self.hex {
+            self.c_home[i] = r.home;
+            self.c_household[i] = r.household;
+        }
         self.c_job_hex[i] = r.job_hex;
         self.c_job[i] = r.job;
         self.c_age[i] = r.age;
@@ -682,6 +690,8 @@ impl City {
             pending_builds: Vec::new(),
             external_net: 0,
             next_household: household,
+            closing: Vec::new(),
+            jobs_nearby: 0,
         };
         city.derive_caches();
         (city, report)
@@ -800,6 +810,8 @@ impl City {
             pending_builds: Vec::new(),
             external_net: 0,
             next_household: 0,
+            closing: Vec::new(),
+            jobs_nearby: 0,
             shops: Vec::new(),
         };
         c.gateway = c.push_building(BuildingKind::Gateway, 0, gw, 0.0, NONE, gw, 0.0);
@@ -919,7 +931,12 @@ impl City {
         };
         let elderly = rng.chance(0.15);
         if need_job && !elderly && self.find_free_seat(home, false) == NONE {
-            return Vec::new();
+            // Sin puesto aquí: vienen solo si hay trabajo en una ciudad vecina (lo
+            // conseguirán en el próximo mercado de trabajo).
+            if self.jobs_nearby == 0 {
+                return Vec::new();
+            }
+            self.jobs_nearby -= 1;
         }
         let household = self.next_household;
         self.next_household += 1;
@@ -1060,7 +1077,7 @@ impl City {
                     continue;
                 }
                 let clear_roads = (0..self.roads.num_edges())
-                    .filter(|&o| o != ei)
+                    .filter(|&o| o != ei && !self.roads.is_dead(o))
                     .all(|o| self.roads.dist_to_edge(c, o).0 >= LOT_CLEAR_M);
                 let clear_lots = (0..self.num_buildings()).all(|o| {
                     self.b_kind[o] == BuildingKind::Void as u8 || self.b_pos[o].dist(c) >= LOT_SEP_M
@@ -1096,6 +1113,116 @@ impl City {
         let r = self.roads.build_road(p0, ctrl, p1, kind)?;
         self.on_road_built(&r);
         Ok(r)
+    }
+
+    /// Demoler un edificio. Si hay gente dentro, deja de admitir a nadie y se derriba cuando
+    /// se vacía: los vecinos se mudan o se van, y los empleados se quedan sin trabajo.
+    pub fn demolish_lot(&mut self, b: u32) -> Result<String, String> {
+        let i = b as usize;
+        if i >= self.num_buildings() {
+            return Err("Edificio no válido".into());
+        }
+        match BuildingKind::from_u8(self.b_kind[i]) {
+            BuildingKind::Empty | BuildingKind::Void => {
+                return Err("Ahí no hay nada que demoler".into())
+            }
+            BuildingKind::Gateway => {
+                return Err("La entrada de la ciudad no se puede demoler".into())
+            }
+            _ => {}
+        }
+        if let Some(k) = self.pending_builds.iter().position(|&(_, x)| x == b) {
+            self.pending_builds.remove(k);
+            self.b_kind[i] = BuildingKind::Empty as u8;
+            return Ok("Obra cancelada".into());
+        }
+        if self.closing.contains(&b) {
+            return Err("Ya se está demoliendo".into());
+        }
+        let users = self.b_used[i];
+        self.b_capacity[i] = 0;
+        self.b_leisure_cap[i] = 0;
+        self.closing.push(b);
+        self.finish_closings();
+        Ok(if users == 0 {
+            "Edificio demolido".into()
+        } else if self.b_kind[i] == BuildingKind::Residential as u8 {
+            format!("Demolición en marcha: {users} hogares se mudarán o se irán de la ciudad")
+        } else {
+            format!("Demolición en marcha: {users} personas pierden su plaza")
+        })
+    }
+
+    /// Derriba los edificios en demolición que ya se han quedado vacíos. Devuelve si alguno.
+    pub fn finish_closings(&mut self) -> bool {
+        let mut any = false;
+        let mut k = 0;
+        while k < self.closing.len() {
+            let b = self.closing[k] as usize;
+            if self.b_used[b] == 0 && self.b_visitors[b] == 0 {
+                // Lo que quede en caja se lo llevan los dueños, que son de fuera.
+                self.external_net -= self.b_cash[b];
+                self.b_cash[b] = 0;
+                if self.b_kind[b] == BuildingKind::Shop as u8 {
+                    self.shops.retain(|&x| x as usize != b);
+                }
+                self.b_kind[b] = BuildingKind::Empty as u8;
+                self.b_price[b] = 0;
+                self.b_wage[b] = 0;
+                self.closing.swap_remove(k);
+                any = true;
+            } else {
+                k += 1;
+            }
+        }
+        any
+    }
+
+    /// Demoler un tramo de calle, si ningún edificio da a él y nadie se queda aislado.
+    /// Devuelve la longitud demolida.
+    pub fn demolish_road(&mut self, e: u32) -> Result<f32, String> {
+        let ei = e as usize;
+        if ei >= self.roads.num_edges() || self.roads.is_dead(ei) {
+            return Err("Ahí no hay calle".into());
+        }
+        let blocked = (0..self.num_buildings()).any(|b| {
+            self.b_edge[b] == e
+                && !matches!(
+                    BuildingKind::from_u8(self.b_kind[b]),
+                    BuildingKind::Empty | BuildingKind::Void
+                )
+        });
+        if blocked {
+            return Err("Hay edificios que dan a esta calle: demuélelos antes".into());
+        }
+        // Cada edificio debe seguir llegando a la entrada por algún extremo de su calle.
+        let seen = self.roads.reached_without(self.bnode(self.gateway), e);
+        let ok = (0..self.num_buildings()).all(|b| {
+            if matches!(
+                BuildingKind::from_u8(self.b_kind[b]),
+                BuildingKind::Empty | BuildingKind::Void | BuildingKind::Gateway
+            ) {
+                return true;
+            }
+            match self.access(b as u32) {
+                crate::roads::Access::Node(n) => seen[n as usize],
+                crate::roads::Access::Edge(x, _) => {
+                    seen[self.roads.edge_a[x as usize] as usize]
+                        || seen[self.roads.edge_b[x as usize] as usize]
+                }
+            }
+        });
+        if !ok {
+            return Err("Dejaría edificios sin acceso a la entrada de la ciudad".into());
+        }
+        let len = self.roads.edge_len[ei];
+        for b in 0..self.num_buildings() {
+            if self.b_edge[b] == e && self.b_kind[b] == BuildingKind::Empty as u8 {
+                self.b_kind[b] = BuildingKind::Void as u8;
+            }
+        }
+        self.roads.remove_edge(ei);
+        Ok(len)
     }
 
     /// Un pueblo: una avenida desde el punto de entrada y una calle que la cruza, unas

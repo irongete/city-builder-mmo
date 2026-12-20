@@ -22,9 +22,11 @@ cargo run --release -p server      # y abrir http://localhost:8080
 La vista 2D anterior sigue en http://localhost:8080/2d.html (útil para depurar).
 
 **Controles:** botón derecho o Q/E para girar, rueda para acercar, WASD o arrastrar (en modo
-Mirar) para moverse. Herramientas con la barra de abajo o las teclas 1-8: Mirar, Calle (10 €/m),
-Avenida (20 €/m), Curva (clic inicio, clic punto de curva, clic final), Viviendas, Comercio,
-Oficinas (arrastrar para pintar solares) y Colegio (50.000 €, un clic). Las calles se
+Mirar) para moverse. Herramientas con la barra de abajo o las teclas 0-9: Mirar (1), Calle (2,
+10 €/m), Avenida (3, 20 €/m), Curva (4: clic inicio, clic punto de curva, clic final), Rejilla
+(5: clic esquina, clic largo, clic fondo; manzanas de 96 m), Viviendas, Comercio, Oficinas
+(6-8, arrastrar para pintar solares), Colegio (9, 50.000 €, un clic) y Derribar (0: apunta a un
+edificio o, si no hay ninguno, a una calle). Las calles se
 encadenan como en Skylines: la siguiente empieza donde acabó la anterior. Esc cancela, Ctrl
 desactiva el enganche.
 
@@ -53,6 +55,19 @@ desactiva el enganche.
 - **Determinismo.** Las órdenes se aplican entre pasos. El test
   `small_cities_grow_with_what_is_built` construye calles, curvas y zonas, simula un día y
   comprueba que da el mismo mundo con 1 o 2 workers y tras mover la ciudad de worker.
+
+- **Derribar.** Un edificio derribado cierra (capacidad 0): sus vecinos se mudan a otra
+  vivienda libre al levantarse o, si no la hay, la familia entera se va de la ciudad por la
+  entrada (emigra de verdad, con su dinero); sus trabajadores quedan despedidos al llegar al
+  trabajo. Cuando se vacía, se tira y el solar queda libre. Una calle solo se puede quitar si
+  ningún edificio da a ella y si todo sigue conectado con la entrada; devuelve el 25 %.
+- **Trabajo entre ciudades vecinas.** Cada hora de juego el coordinador junta los parados y
+  los puestos libres de todas las ciudades y empareja por distancia: la ciudad del puesto
+  reserva la plaza y responde; si el vecino ya la había dado, se libera. Es determinista con
+  cualquier reparto de workers (los mensajes se entregan entre pasos, ordenados). Además, una
+  ciudad con viviendas libres pero sin puestos acepta inmigrantes si una vecina tiene trabajo.
+  Test `demolish_and_work_in_the_neighbor_city`: 341 vecinos contratados en la ciudad de al
+  lado, 76 emigrados al derribar sus casas, ningún edificio a medio derribar al final.
 
 ## Qué hay en el cliente (`crates/client3d`)
 
@@ -95,12 +110,13 @@ están en `web/theme.css`.
 
 ![Pintar zonas](captura-3d-zonas.png)
 
+![Rejilla de 2×2 manzanas cruzando la avenida](captura-3d-rejilla.png)
+
 ![Ciudad grande en 3D](captura-3d-ciudad-grande.png)
 
 ## Pendiente
 
-- Herramienta de rejilla (varias calles paralelas de una vez) y demoler.
 - Calles con desnivel y puentes; terreno con relieve.
 - Malla de calle a partir de un modelo del catálogo (ahora el perfil son colores).
-- Mercado de trabajo entre ciudades vecinas para los inmigrantes (ahora solo buscan en su ciudad).
+- Ver en el mapa la carretera entre ciudades por la que van y vuelven quienes trabajan en otra.
 - Mandar solo los cambios del plano en vez del plano entero.

@@ -9,7 +9,7 @@ use crate::roads::Roads;
 use bytemuck::Pod;
 use std::time::{Duration, Instant};
 
-const MAGIC: &[u8; 8] = b"CBMMO\0v5";
+const MAGIC: &[u8; 8] = b"CBMMO\0v6";
 
 fn put<T: Pod>(out: &mut Vec<u8>, col: &[T]) {
     out.extend_from_slice(&(col.len() as u64).to_le_bytes());
@@ -48,6 +48,7 @@ pub fn save(city: &City, now: u32) -> (Vec<u8>, SnapshotReport) {
             city.growth as u64,
             city.next_household as u64,
             city.size.to_bits() as u64,
+            city.jobs_nearby as u64,
         ],
     );
     put(&mut raw, &[city.treasury, city.external_net]);
@@ -57,6 +58,7 @@ pub fn save(city: &City, now: u32) -> (Vec<u8>, SnapshotReport) {
         .flat_map(|&(t, b)| [t, b])
         .collect();
     put(&mut raw, &pending);
+    put(&mut raw, &city.closing);
     let r = &city.roads;
     put(&mut raw, &r.node_pos);
     put(&mut raw, &r.edge_a);
@@ -144,6 +146,8 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
     let treasury: Vec<i64> = take(&raw, &mut p);
     let pending: Vec<u32> = take(&raw, &mut p);
     let pending_builds = pending.chunks(2).map(|c| (c[0], c[1])).collect();
+    let closing = take(&raw, &mut p);
+    let jobs_nearby = hdr[9] as u32;
     let size = f32::from_bits(hdr[8] as u32);
     let node_pos = take(&raw, &mut p);
     let edge_a = take(&raw, &mut p);
@@ -257,6 +261,8 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
         pending_builds,
         external_net: treasury[1],
         next_household,
+        closing,
+        jobs_nearby,
         shops: Vec::new(),
     };
     city.derive_caches();

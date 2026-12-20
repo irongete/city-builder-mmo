@@ -27,7 +27,14 @@ pub enum Order {
     },
     /// Zonificar un solar (viviendas, comercio, oficinas) o construir un colegio en él.
     Zone { lot: u32, kind: BuildingKind },
+    /// Demoler un edificio (o cancelar su obra).
+    DemolishLot { lot: u32 },
+    /// Demoler un tramo de calle. Se devuelve una parte de lo que costó.
+    DemolishRoad { edge: u32 },
 }
+
+/// Parte del coste de una calle que se recupera al demolerla.
+pub const ROAD_REFUND_PCT: i64 = 25;
 
 /// Duración de cada obra (acelerada respecto al tiempo real del juego).
 pub fn build_time(kind: BuildingKind) -> u32 {
@@ -89,6 +96,26 @@ impl Sim {
                     r.length_m.round(),
                     eur(cost)
                 ))
+            }
+            Order::DemolishLot { lot } => {
+                let r = c.demolish_lot(lot)?;
+                self.layout_dirty = true;
+                Ok(r)
+            }
+            Order::DemolishRoad { edge } => {
+                let avenue = (edge as usize) < c.roads.num_edges()
+                    && c.roads.edge_kind[edge as usize] == KIND_AVENUE;
+                let len = c.demolish_road(edge)?;
+                let per_m = if avenue {
+                    2 * ROAD_COST_PER_M
+                } else {
+                    ROAD_COST_PER_M
+                };
+                let refund = len as i64 * per_m * ROAD_REFUND_PCT / 100;
+                c.treasury += refund;
+                c.external_net += refund;
+                self.layout_dirty = true;
+                Ok(format!("Calle demolida: se recuperan {}", eur(refund)))
             }
             Order::Zone { lot, kind } => {
                 if lot as usize >= c.num_buildings()

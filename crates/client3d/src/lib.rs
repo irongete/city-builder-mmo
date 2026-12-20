@@ -126,8 +126,13 @@ enum Tool {
     Road,
     Avenue,
     Curve,
+    Grid,
     Zone(u8),
+    Demolish,
 }
+
+/// Lado de manzana de la herramienta de rejilla (m).
+const GRID_STEP: f32 = 96.0;
 
 impl Tool {
     fn from_name(s: &str) -> Tool {
@@ -135,6 +140,8 @@ impl Tool {
             "road" => Tool::Road,
             "avenue" => Tool::Avenue,
             "curve" => Tool::Curve,
+            "grid" => Tool::Grid,
+            "demolish" => Tool::Demolish,
             "residential" => Tool::Zone(kind::RESIDENTIAL),
             "shop" => Tool::Zone(kind::SHOP),
             "office" => Tool::Zone(kind::OFFICE),
@@ -148,6 +155,8 @@ impl Tool {
             Tool::Road => "road",
             Tool::Avenue => "avenue",
             Tool::Curve => "curve",
+            Tool::Grid => "grid",
+            Tool::Demolish => "demolish",
             Tool::Zone(kind::RESIDENTIAL) => "residential",
             Tool::Zone(kind::SHOP) => "shop",
             Tool::Zone(kind::OFFICE) => "office",
@@ -557,7 +566,7 @@ fn rebuild_city(
     }
     // Cruces: un disco para tapar la unión de los tramos.
     let mut joint_w: HashMap<u32, f32> = HashMap::new();
-    for e in &l.edges {
+    for e in l.edges.iter().filter(|e| e.kind != kind::DEAD_ROAD) {
         let w = cat
             .roads
             .get(if e.kind == 1 { "avenue" } else { "local" })
@@ -604,7 +613,7 @@ fn rebuild_city(
     let empty = shape(&cat.empty_lot, &assets, &mut meshes, &mut mats);
     let show_empty = matches!(tool.tool, Tool::Zone(_));
     for (i, lot) in l.lots.iter().enumerate() {
-        let k = lot.kind & !kind::UNDER_CONSTRUCTION;
+        let k = lot.kind & !(kind::UNDER_CONSTRUCTION | kind::CLOSING);
         let p = V2::new(lot.pos[0], lot.pos[1]);
         if k == kind::VOID {
             continue;
@@ -618,7 +627,7 @@ fn rebuild_city(
             place(&mut commands, &empty, p, lot.rot, (EmptyLotMark, vis));
             continue;
         }
-        if lot.kind & kind::UNDER_CONSTRUCTION != 0 {
+        if lot.kind & (kind::UNDER_CONSTRUCTION | kind::CLOSING) != 0 {
             place(&mut commands, &construction, p, lot.rot, ());
             continue;
         }
@@ -743,14 +752,17 @@ fn snap(l: &LayoutData, p: V2, from: Option<V2>, free: bool) -> (V2, bool) {
         .iter()
         .enumerate()
         .filter(|(i, q)| {
-            q.distance(p) < r && l.edges.iter().any(|e| e.a == *i as u32 || e.b == *i as u32)
+            q.distance(p) < r
+                && l.edges
+                    .iter()
+                    .any(|e| e.kind != kind::DEAD_ROAD && (e.a == *i as u32 || e.b == *i as u32))
         })
         .min_by(|a, b| a.1.distance(p).total_cmp(&b.1.distance(p)))
     {
         return (*n.1, true);
     }
     let mut best = (r * 0.7, None);
-    for e in &l.edges {
+    for e in l.edges.iter().filter(|e| e.kind != kind::DEAD_ROAD) {
         let (a, c, b) = (
             l.nodes[e.a as usize],
             V2::new(e.ctrl[0], e.ctrl[1]),
@@ -807,10 +819,12 @@ fn tools(
         (KeyCode::Digit2, Tool::Road),
         (KeyCode::Digit3, Tool::Avenue),
         (KeyCode::Digit4, Tool::Curve),
-        (KeyCode::Digit5, Tool::Zone(kind::RESIDENTIAL)),
-        (KeyCode::Digit6, Tool::Zone(kind::SHOP)),
-        (KeyCode::Digit7, Tool::Zone(kind::OFFICE)),
-        (KeyCode::Digit8, Tool::Zone(kind::SCHOOL)),
+        (KeyCode::Digit5, Tool::Grid),
+        (KeyCode::Digit6, Tool::Zone(kind::RESIDENTIAL)),
+        (KeyCode::Digit7, Tool::Zone(kind::SHOP)),
+        (KeyCode::Digit8, Tool::Zone(kind::OFFICE)),
+        (KeyCode::Digit9, Tool::Zone(kind::SCHOOL)),
+        (KeyCode::Digit0, Tool::Demolish),
     ];
     for (k, t) in shortcuts {
         if keys.just_pressed(k) {
@@ -925,6 +939,140 @@ fn tools(
                     tool.points.push(p);
                 }
             }
+        }
+        Tool::Grid => {
+            // Tres clics: esquina, largo (fija la dirección) y fondo.
+            let (p, _) = snap(l, raw, tool.points.last().copied(), free);
+            gizmos.circle(
+                Isometry3d::new(g(p), Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
+                5.0,
+                Color::WHITE,
+            );
+            let segs = match tool.points.len() {
+                0 => Vec::new(),
+                1 => grid_roads(tool.points[0], p, None),
+                _ => grid_roads(tool.points[0], tool.points[1], Some(p)),
+            };
+            let len: f32 = segs.iter().map(|(a, b)| a.distance(*b)).sum();
+            let cost = len as i64 * 1000;
+            let col = if cost <= treasury {
+                Color::srgb(0.3, 0.95, 0.4)
+            } else {
+                Color::srgb(1.0, 0.3, 0.3)
+            };
+            for (a, b) in &segs {
+                gizmos.line(g(*a), g(*b), col);
+            }
+            let tip = match tool.points.len() {
+                0 => "Rejilla · clic: primera esquina".to_string(),
+                1 => format!("Clic: largo · {} m", len.round()),
+                _ => format!(
+                    "{} calles · {} m · {} € · clic: construir",
+                    segs.len(),
+                    len.round(),
+                    thousands(cost / 100)
+                ),
+            };
+            web::set_html("tip", &tip);
+            web::place("tip", cursor_px.x, cursor_px.y);
+            web::set_visible("tip", true);
+            if buttons.just_pressed(MouseButton::Right) {
+                tool.points.clear();
+            }
+            if buttons.just_pressed(MouseButton::Left) {
+                if tool.points.len() < 2 {
+                    if tool.points.len() == 1 && tool.points[0].distance(p) < GRID_STEP * 0.5 {
+                        return;
+                    }
+                    tool.points.push(p);
+                } else {
+                    for (a, b) in segs {
+                        web::send(&ClientMsg::Order {
+                            hex,
+                            order: Order::Road {
+                                from: [a.x, a.y],
+                                ctrl: None,
+                                to: [b.x, b.y],
+                                avenue: false,
+                            },
+                        });
+                    }
+                    tool.points.clear();
+                }
+            }
+        }
+        Tool::Demolish => {
+            let red = Color::srgb(1.0, 0.25, 0.2);
+            // Primero edificios (más concretos); si no hay ninguno cerca, calles.
+            let lot = pick_building(l, window, cam);
+            if let Some((i, _)) = lot {
+                let x = &l.lots[i];
+                gizmos.rect(
+                    Isometry3d::new(
+                        Vec3::new(x.pos[0], 0.6, x.pos[1]),
+                        Quat::from_rotation_y(-x.rot)
+                            * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+                    ),
+                    Vec2::splat(18.0),
+                    red,
+                );
+                web::set_html("tip", "Derribar edificio · sus vecinos se mudan o se van");
+                if buttons.just_pressed(MouseButton::Left) {
+                    web::send(&ClientMsg::Order {
+                        hex,
+                        order: Order::DemolishLot { lot: i as u32 },
+                    });
+                }
+            } else {
+                let mut best: Option<(usize, f32)> = None;
+                for (i, e) in l.edges.iter().enumerate() {
+                    if e.kind == kind::DEAD_ROAD {
+                        continue;
+                    }
+                    let (a, c, b) = (
+                        l.nodes[e.a as usize],
+                        V2::new(e.ctrl[0], e.ctrl[1]),
+                        l.nodes[e.b as usize],
+                    );
+                    let (d, _) = geom::closest_on_curve(a, c, b, raw);
+                    if d < 8.0 && best.is_none_or(|(_, bd)| d < bd) {
+                        best = Some((i, d));
+                    }
+                }
+                if let Some((i, _)) = best {
+                    let e = &l.edges[i];
+                    let (a, c, b) = (
+                        l.nodes[e.a as usize],
+                        V2::new(e.ctrl[0], e.ctrl[1]),
+                        l.nodes[e.b as usize],
+                    );
+                    let pts: Vec<Vec3> = (0..=32)
+                        .map(|k| g(bezier(a, c, b, k as f32 / 32.0)))
+                        .collect();
+                    gizmos.linestrip(pts, red);
+                    let len = geom::curve_len(a, c, b);
+                    let per_m = if e.kind == 1 { 2000 } else { 1000 };
+                    let refund = len as i64 * per_m * 25 / 100;
+                    web::set_html(
+                        "tip",
+                        &format!(
+                            "Quitar calle · {} m · devuelve {} €",
+                            len.round(),
+                            thousands(refund / 100)
+                        ),
+                    );
+                    if buttons.just_pressed(MouseButton::Left) {
+                        web::send(&ClientMsg::Order {
+                            hex,
+                            order: Order::DemolishRoad { edge: i as u32 },
+                        });
+                    }
+                } else {
+                    web::set_html("tip", "Derribar · apunta a un edificio o a una calle");
+                }
+            }
+            web::place("tip", cursor_px.x, cursor_px.y);
+            web::set_visible("tip", true);
         }
         Tool::Zone(k) => {
             let r = 14.0;
@@ -1090,6 +1238,77 @@ fn cars(
     }
 }
 
+/// Edificio bajo el cursor: recorre el rayo de la cámara de arriba abajo y devuelve el
+/// primer solar construido cuya caja aproximada atraviesa.
+fn pick_building(
+    l: &LayoutData,
+    window: &Window,
+    cam: (&Camera, &GlobalTransform),
+) -> Option<(usize, f32)> {
+    let c = window.cursor_position()?;
+    let ray = cam.0.viewport_to_world(cam.1, c).ok()?;
+    if ray.direction.y > -1e-3 {
+        return None;
+    }
+    let mut best: Option<(usize, f32)> = None;
+    for h in (0..=30).rev().step_by(2) {
+        let t = (h as f32 - ray.origin.y) / ray.direction.y;
+        let p = ray.origin + *ray.direction * t;
+        for (i, x) in l.lots.iter().enumerate() {
+            let k = x.kind & !(kind::UNDER_CONSTRUCTION | kind::CLOSING);
+            if k == kind::EMPTY
+                || k == kind::VOID
+                || k == kind::GATEWAY
+                || x.kind & kind::CLOSING != 0
+            {
+                continue;
+            }
+            // Altura aproximada por tipo: las oficinas son torres.
+            if h as f32 > if k == kind::OFFICE { 30.0 } else { 10.0 } {
+                continue;
+            }
+            let d = V2::new(p.x - x.pos[0], p.z - x.pos[1]);
+            let (sn, cs) = x.rot.sin_cos();
+            let local = V2::new(d.x * cs - d.y * sn, d.x * sn + d.y * cs);
+            if local.x.abs() < 9.0 && local.y.abs() < 9.0 {
+                let dist = d.length();
+                if best.is_none_or(|(_, b)| dist < b) {
+                    best = Some((i, dist));
+                }
+            }
+        }
+        if best.is_some() {
+            return best;
+        }
+    }
+    None
+}
+
+/// Calles de una rejilla: `a` esquina, `b` marca el largo (y la dirección) y `depth`
+/// el fondo hacia un lado. Los lados se redondean a manzanas de GRID_STEP.
+fn grid_roads(a: V2, b: V2, depth: Option<V2>) -> Vec<(V2, V2)> {
+    let d = b - a;
+    let n_u = ((d.length() / GRID_STEP).round() as i32).clamp(1, 20);
+    let u = d.normalize_or(V2::X) * GRID_STEP;
+    let Some(c) = depth else {
+        return vec![(a, a + u * n_u as f32)];
+    };
+    let perp = V2::new(-u.y, u.x);
+    let h = (c - a).dot(perp) / GRID_STEP;
+    let n_v = ((h.abs() / GRID_STEP).round() as i32).clamp(1, 20);
+    let v = perp * h.signum();
+    let mut out = Vec::new();
+    for j in 0..=n_v {
+        let o = a + v * j as f32;
+        out.push((o, o + u * n_u as f32));
+    }
+    for i in 0..=n_u {
+        let o = a + u * i as f32;
+        out.push((o, o + v * n_v as f32));
+    }
+    out
+}
+
 /// Trozos de curva que recorre un viaje: (tramo, t inicial, t final, longitud). Empieza
 /// en la puerta del edificio de salida y acaba en la del de llegada.
 fn pieces(l: &LayoutData, tr: &Trip) -> Vec<(usize, f32, f32, f32)> {
@@ -1199,6 +1418,14 @@ fn hud(mut view: ResMut<View>) {
         html.push_str(&row(
             "Inmigrantes llegados",
             thousands(st.immigrants as i64),
+        ));
+        html.push_str(&row(
+            "Se han ido de la ciudad",
+            thousands(st.emigrants as i64),
+        ));
+        html.push_str(&row(
+            "Trabajan en otra ciudad",
+            thousands(st.hired_elsewhere as i64),
         ));
         html.push_str(&row(
             "Visitantes de otras ciudades",
