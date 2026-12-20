@@ -83,7 +83,7 @@ desactiva el enganche.
   determinista (el dinero en camino cuenta en el libro).
 - **El gasto sigue a los ingresos.** En cada visita a una tienda se compran más o menos cosas
   según los ahorros (1 a 20 unidades). Del día 10 al 20 del test los vecinos gastan en tiendas
-  el 94 % de lo que cobran (antes, un 6 %).
+  prácticamente todo lo que cobran (antes, un 6 %).
 - **Sueldos que se ajustan solos.** Cada noche cada empresa compara su caja con la del día
   anterior: si pierde baja sueldos un 3 %, si gana y tiene 30 días de nómina de colchón los
   sube un 3 % (entre 30 y 400 € al día). En una ciudad con muchas oficinas y pocas tiendas los
