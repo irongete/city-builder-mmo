@@ -230,3 +230,22 @@ en la dirección fija la cámara (por ejemplo `http://localhost:8080/#cam=1700,1
   oferta y la demanda.
 - Productos concretos y cadenas de suministro entre empresas (módulo de comercio).
 - Relieve: allanar o excavar terreno a mano, túneles y puentes con arco o colgantes.
+
+## Familia y ciclo de vida
+
+Módulo `sim-core/src/life.rs`, solo en las ciudades que crecen. La vida va acelerada como
+las obras: `DAYS_PER_YEAR = 1` (un año de vida por día real; una vida dura unos 3 meses).
+
+- Cumpleaños y muertes al acostarse, en casa: a los 18 deja el colegio y busca trabajo, a
+  los 67 se jubila. La probabilidad de morir sube con la edad (esperanza de vida ≈ 85).
+  Su dinero pasa a la familia o, si no queda nadie, a la ciudad; si era el último de la
+  casa, la vivienda queda libre.
+- A medianoche: parejas con mujer en edad fértil tienen hijos en su propia vivienda (hasta
+  6 por hogar); jóvenes de 20-35 se independizan solo si hay una vivienda libre real; los
+  adultos sin pareja se emparejan y uno de los dos hogares deja su casa libre.
+- El sexo y el nombre salen del id global, así que son iguales en cualquier ciudad; el
+  apellido es el del hogar.
+- Sin columnas nuevas: los mundos guardados antes cargan igual.
+- Test `citizens_are_born_pair_up_move_out_and_die`: en 40 días, 708 nacimientos,
+  636 muertes, 123 parejas, 72 independizados, 569 jubilaciones; población estable
+  (≈1.750) y todas las viviendas cuadran cada día.

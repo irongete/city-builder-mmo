@@ -564,7 +564,9 @@ impl City {
             "Moreno",
             "Álvarez",
         ];
-        let h = hash3(self.seed, c as u64, 1);
+        // El nombre sale del id global (igual en cualquier ciudad) y va con el sexo
+        // (`life::is_female`): los nombres pares son de mujer.
+        let h = hash3(0x5E_C5, self.c_gid[c as usize], 1);
         // El apellido sale del hogar, así la familia comparte apellido.
         let hh = hash3(self.seed, self.c_household[c as usize] as u64, 2);
         format!("{} {}", FIRST[(h % 16) as usize], LAST[(hh % 16) as usize])

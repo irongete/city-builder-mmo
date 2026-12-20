@@ -546,6 +546,11 @@ fn simulate(
                     goods_from_neighbors: r.stats.goods_from_neighbors,
                     goods_exported: r.stats.goods_exported,
                     goods_imported: r.stats.goods_imported,
+                    births: r.stats.births as u32,
+                    deaths: r.stats.deaths as u32,
+                    couples: r.stats.couples as u32,
+                    moved_out: r.stats.moved_out as u32,
+                    ages: r.ages,
                 })
                 .collect();
             let bytes = encode(&ServerMsg::Stats { cities: stats });

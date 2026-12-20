@@ -99,6 +99,14 @@ pub struct CityStats {
     pub goods_from_neighbors: u64,
     pub goods_exported: u64,
     pub goods_imported: u64,
+    /// Ciclo de vida (desde que empezó la ciudad): nacimientos, muertes, parejas nuevas y
+    /// jóvenes que se han independizado.
+    pub births: u32,
+    pub deaths: u32,
+    pub couples: u32,
+    pub moved_out: u32,
+    /// Residentes por edad: niños, en edad de trabajar y jubilados.
+    pub ages: [u32; 3],
 }
 
 /// Tipos de edificio en `Lot::kind` (bit 0x80 = en obras).

@@ -267,6 +267,13 @@ pub struct SimStats {
     pub goods_exported: u64,
     /// Visitas a una tienda sin existencias.
     pub out_of_stock: u64,
+    /// Ciclo de vida: nacimientos, muertes, parejas nuevas, jóvenes que se independizan
+    /// y jubilaciones.
+    pub births: u64,
+    pub deaths: u64,
+    pub couples: u64,
+    pub moved_out: u64,
+    pub retirements: u64,
     pub sales: i64,
     pub taxes: i64,
     pub sim_wall: Duration,
@@ -494,7 +501,7 @@ impl Sim {
     }
 
     /// Deja libre el puesto o la plaza de un ciudadano (aquí o en otra ciudad).
-    fn release_seat(&mut self, i: usize) {
+    pub(crate) fn release_seat(&mut self, i: usize) {
         let j = self.city.c_job[i];
         if j == NONE {
             return;
@@ -607,6 +614,9 @@ impl Sim {
                 }
                 if t % MINUTE == 0 && !self.city.pending_builds.is_empty() {
                     self.finish_builds(t);
+                }
+                if t > 0 && t % DAY == 0 {
+                    self.life_day(t);
                 }
                 if t > 0 && t % crate::build::GROWTH_TICK_S == 0 {
                     self.growth_tick(t);
@@ -885,7 +895,7 @@ impl Sim {
     }
 
     #[inline]
-    fn schedule(&mut self, c: u32, at: GameTime, action: Action) {
+    pub(crate) fn schedule(&mut self, c: u32, at: GameTime, action: Action) {
         let i = c as usize;
         self.city.c_next_action[i] = action as u8;
         self.city.c_next_time[i] = at;
@@ -1241,6 +1251,12 @@ impl Sim {
             Action::ArriveHome => self.arrive_home(c, t),
             Action::Sleep => {
                 self.city.c_state[i] = State::Sleeping as u8;
+                if self.city.growth
+                    && self.city.c_home_hex[i] == self.city.hex
+                    && self.life_night(c, t)
+                {
+                    return;
+                }
                 let mut wake = day_start(t) + self.city.c_wake_min[i] as u32 * MINUTE;
                 while wake < t + 5 * HOUR {
                     wake += DAY;

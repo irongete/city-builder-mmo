@@ -2291,6 +2291,27 @@ fn hud(mut view: ResMut<View>) {
             format!("{} €", thousands(st.treasury_cents / 100)),
         ));
         html.push_str(&row("Habitantes", thousands(st.residents as i64)));
+        html.push_str(&row(
+            "Niños / adultos / jubilados",
+            format!(
+                "{} / {} / {}",
+                thousands(st.ages[0] as i64),
+                thousands(st.ages[1] as i64),
+                thousands(st.ages[2] as i64)
+            ),
+        ));
+        html.push_str(&row(
+            "Nacimientos / defunciones",
+            format!(
+                "{} / {}",
+                thousands(st.births as i64),
+                thousands(st.deaths as i64)
+            ),
+        ));
+        html.push_str(&row(
+            "Parejas nuevas / se independizan",
+            format!("{} / {}", st.couples, st.moved_out),
+        ));
         html.push_str(&row("Viviendas libres", thousands(st.free_homes as i64)));
         html.push_str(&row(
             "Puestos de trabajo libres",

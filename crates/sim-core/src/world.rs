@@ -161,6 +161,11 @@ pub struct CityReport {
     /// Unidades que las tiendas han tenido que traer de fuera del mapa (hoy o ayer, la
     /// mayor): lo que podría producir la industria de la ciudad.
     pub demand_industry: u32,
+    /// Residentes por edad: niños (< 18), en edad de trabajar y jubilados.
+    pub ages: [u32; 3],
+    /// Viviendas cuyo contador de hogares no cuadra con las familias que viven en ellas
+    /// (debe ser 0; ver `life::home_mismatches`).
+    pub home_mismatch: u32,
 }
 
 enum Reply {
@@ -395,6 +400,25 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                             demand_police: uncovered(c, |b| c.police_near(b) != NONE),
                             demand_health: uncovered(c, |b| c.clinic_near(b, true) != NONE),
                             demand_industry: c.goods.imported[0].max(c.goods.imported[1]),
+                            home_mismatch: crate::life::home_mismatches(c),
+                            ages: {
+                                let mut a = [0u32; 3];
+                                for i in 0..c.num_citizens() {
+                                    let f = c.c_flags[i];
+                                    if f & (crate::city::FLAG_VISITOR | crate::city::FLAG_FREE) == 0
+                                    {
+                                        let age = c.c_age[i];
+                                        a[if age < ADULT_AGE {
+                                            0
+                                        } else if age < RETIRE_AGE {
+                                            1
+                                        } else {
+                                            2
+                                        }] += 1;
+                                    }
+                                }
+                                a
+                            },
                             demand_parks: {
                                 let near: Vec<bool> = (0..c.num_buildings() as u32)
                                     .map(|b| {
@@ -1685,6 +1709,82 @@ mod tests {
         assert!(rep[0].stats.crimes_stopped > 0, "la policía no para nada");
         assert!(rep[0].stats.crimes < rep[0].stats.crimes_stopped);
         assert!(rep[0].budget.yesterday[crate::city::BUDGET_POLICE] < 0);
+    }
+
+    #[test]
+    fn citizens_are_born_pair_up_move_out_and_die() {
+        // Un pueblo con casas, oficinas, tiendas, colegio y centro de salud. En 40 días
+        // (40 años de vida) tiene que haber nacimientos, parejas, jóvenes que se van de
+        // casa de sus padres, jubilaciones y muertes, sin que se pierda dinero ni casas.
+        let params = WorldParams {
+            cities: 1,
+            citizens_per_city: 20_000,
+            small_start: true,
+            ..p(1, 0)
+        };
+        let mut w = World::new(params);
+        let y0 = w.layout(0).size / 2.0;
+        for x in [450.0, 650.0] {
+            w.order(
+                0,
+                Order::Road {
+                    from: P::new(x, y0 - 400.0),
+                    ctrl: None,
+                    to: P::new(x, y0 + 400.0),
+                    avenue: false,
+                },
+            )
+            .unwrap();
+        }
+        let l = w.layout(0);
+        let lots: Vec<u32> = (0..l.lots.len() as u32)
+            .filter(|&b| l.lots[b as usize].2 == BuildingKind::Empty as u8)
+            .collect();
+        for (k, &b) in lots.iter().enumerate() {
+            let kind = match k {
+                0 => BuildingKind::School,
+                1 => BuildingKind::Clinic,
+                _ => match k % 4 {
+                    0 | 1 => BuildingKind::Residential,
+                    2 => BuildingKind::Office,
+                    _ => BuildingKind::Shop,
+                },
+            };
+            let _ = w.order(0, Order::Zone { lot: b, kind });
+        }
+        let mut last = 0;
+        for day in 1..=40 {
+            w.run_until(day * DAY + HOUR);
+            let r = &w.report()[0];
+            assert_eq!(r.home_mismatch, 0, "día {day}: viviendas que no cuadran");
+            if day % 10 == 0 {
+                eprintln!(
+                    "  día {day}: residentes {} (niños {}, adultos {}, jubilados {}), \
+                     nacidos {}, muertos {}, parejas {}, se independizan {}, jubilados {}, \
+                     inmigrantes {}, viviendas libres {}",
+                    r.residents,
+                    r.ages[0],
+                    r.ages[1],
+                    r.ages[2],
+                    r.stats.births,
+                    r.stats.deaths,
+                    r.stats.couples,
+                    r.stats.moved_out,
+                    r.stats.retirements,
+                    r.stats.immigrants,
+                    r.free_homes
+                );
+                assert!(r.residents > last / 2, "la ciudad se ha despoblado");
+                last = r.residents;
+            }
+        }
+        check(&w);
+        let r = &w.report()[0];
+        assert!(r.stats.births > 0, "no nace nadie");
+        assert!(r.stats.deaths > 0, "no muere nadie");
+        assert!(r.stats.couples > 0, "nadie se empareja");
+        assert!(r.stats.moved_out > 0, "nadie se independiza");
+        assert!(r.stats.retirements > 0, "nadie se jubila");
     }
 
     #[test]
