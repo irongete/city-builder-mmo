@@ -63,6 +63,7 @@ impl Sim {
     /// muerto (no hay que programarle nada más).
     pub(crate) fn life_night(&mut self, c: u32, t: GameTime) -> bool {
         let i = c as usize;
+        self.health_night(i);
         let city = &mut self.city;
         let day = t / DAY;
         let birthday = (day as u64 + hash3(0xB1_27, city.c_gid[i], 0)) % DAYS_PER_YEAR as u64 == 0;
@@ -83,11 +84,41 @@ impl Sim {
             }
         }
         let mut rng = Rng::new(hash3(self.city.seed, self.city.c_gid[i], t as u64 ^ 0xDEAD));
-        if rng.chance(death_chance(age)) {
+        // Con mala salud se muere antes (hasta el triple de probable).
+        let frail = 1.0 + 2.0 * (1.0 - self.city.health(i) as f32 / 255.0);
+        if rng.chance(death_chance(age) * frail) {
             self.die(i);
             return true;
         }
         false
+    }
+
+    /// Cada noche la salud cambia según la vida que lleva: la edad la desgasta, el hambre
+    /// y el aburrimiento también; dormir, divertirse y vivir cerca de un parque la cuidan.
+    fn health_night(&mut self, i: usize) {
+        let c = &self.city;
+        let age = c.c_age[i];
+        let mut d: i32 = match age {
+            0..=12 => -2,
+            13..=59 => -3,
+            60..=74 => -6,
+            _ => -10,
+        };
+        d += 4; // dormir
+        if c.c_fun[i] < 60 {
+            d -= 4;
+        } else if c.c_fun[i] > 170 {
+            d += 3;
+        }
+        if c.c_hunger[i] > 200 {
+            d -= 4;
+        }
+        let home = c.c_home[i];
+        if home != NONE && c.has_park_near(home) {
+            d += 3;
+        }
+        let h = (c.health(i) as i32 + d).clamp(0, 255) as u8;
+        self.city.set_health(i, h);
     }
 
     fn die(&mut self, i: usize) {
@@ -241,7 +272,7 @@ impl Sim {
         city.c_loc[i] = home;
         city.c_state[i] = State::Sleeping as u8;
         city.c_wake_min[i] = rng.range(6 * 60 + 30, 8 * 60 + 30) as u16;
-        city.c_traits[i] = rng.next_u64() as u32;
+        city.c_traits[i] = crate::city::with_health(rng.next_u64() as u32, 240);
         city.c_last_update[i] = t;
         let wake = t - t % DAY + city.c_wake_min[i] as u32 * MINUTE;
         let wake = if wake <= t { wake + DAY } else { wake };

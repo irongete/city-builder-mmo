@@ -70,8 +70,8 @@ impl<'a> R<'a> {
 
 /// Contadores de `SimStats` en el orden en que se guardan. Los nuevos van al final:
 /// un fichero antiguo trae menos y los que faltan quedan a cero.
-fn counters(s: &mut SimStats) -> [&mut u64; 48] {
-    let [c0, c1, c2, c3, c4] = &mut s.choices;
+fn counters(s: &mut SimStats) -> [&mut u64; 49] {
+    let [c0, c1, c2, c3, c4, c5] = &mut s.choices;
     [
         &mut s.events,
         &mut s.trips,
@@ -121,6 +121,7 @@ fn counters(s: &mut SimStats) -> [&mut u64; 48] {
         c2,
         c3,
         c4,
+        c5,
     ]
 }
 

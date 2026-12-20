@@ -167,6 +167,8 @@ pub struct CityReport {
     /// (debe ser 0; ver `life::home_mismatches`).
     pub home_mismatch: u32,
     pub abandoned: bool,
+    /// Salud media de los vecinos presentes (0-100).
+    pub health: u8,
 }
 
 enum Reply {
@@ -403,6 +405,16 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                             demand_industry: c.goods.imported[0].max(c.goods.imported[1]),
                             home_mismatch: crate::life::home_mismatches(c),
                             abandoned: c.abandoned_at != NONE,
+                            health: {
+                                let (mut sum, mut n) = (0u64, 0u64);
+                                for i in 0..c.num_citizens() {
+                                    if c.c_flags[i] == 0 {
+                                        sum += c.health(i) as u64;
+                                        n += 1;
+                                    }
+                                }
+                                (sum * 100 / (255 * n.max(1))) as u8
+                            },
                             ages: {
                                 let mut a = [0u32; 3];
                                 for i in 0..c.num_citizens() {
@@ -1838,10 +1850,16 @@ mod tests {
                 r.stats.choices
             );
             assert!(
-                r.stats.choices.iter().all(|&n| n > 0),
+                r.stats.choices[..5].iter().all(|&n| n > 0),
                 "alguna opción nunca se elige"
             );
         }
+        // Salud: con centro de salud (ciudad 0) se va al médico al encontrarse mal; sin él
+        // (ciudad 1), no, y la salud media acaba siendo peor.
+        eprintln!("  salud media: {} % / {} %", rep[0].health, rep[1].health);
+        assert!(rep[0].stats.choices[5] > 0, "nadie va al médico");
+        assert_eq!(rep[1].stats.choices[5], 0);
+        assert!(rep[0].health > rep[1].health);
         let per_sale = |r: &CityReport| r.stats.business_tax as f64 / r.stats.sales.max(1) as f64;
         assert!(per_sale(&rep[1]) > per_sale(&rep[0]));
     }

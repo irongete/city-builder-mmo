@@ -5,6 +5,7 @@
 //! - Ir de compras (ropa, hogar): falta de diversión y dinero para gastar.
 //! - Pasear por un parque: falta de diversión; gratis, pero no quita el hambre.
 //! - Hacer turismo en una ciudad vecina: falta de diversión, si tiene ahorros.
+//! - Ir al médico: si se encuentra mal (salud baja) y hay un centro de salud con sitio.
 //!
 //! La distancia y el precio restan. La personalidad (`c_traits`) cambia cuánto le gusta
 //! cada cosa, y un poco de azar hace que no todos elijan igual. Gana la puntuación más
@@ -17,12 +18,13 @@ use crate::sim::{Action, Purpose, Sim};
 use crate::time::{GameTime, DAY, HOUR};
 
 /// Opciones de tiempo libre, en el orden de `SimStats::choices`.
-pub const CHOICE_NAMES: [&str; 5] = ["casa", "comer", "compras", "parque", "turismo"];
+pub const CHOICE_NAMES: [&str; 6] = ["casa", "comer", "compras", "parque", "turismo", "médico"];
 const HOME: usize = 0;
 const FOOD: usize = 1;
 const SHOP: usize = 2;
 const PARK: usize = 3;
 const TRIP: usize = 4;
+const DOCTOR: usize = 5;
 
 /// Producto de las tiendas de comida (ver `goods::PRODUCTS`).
 pub const FOOD_PRODUCT: u8 = 0;
@@ -135,6 +137,16 @@ impl Sim {
                 consider(PARK, p, u, &mut best);
             }
         }
+        // Médico: cuanto peor salud, más ganas; solo si hay un centro de salud con sitio.
+        let health = self.city.health(i) as f32 / 255.0;
+        if health < 0.55 {
+            let cl = self.city.clinic_near(from, false);
+            if cl != NONE {
+                let u =
+                    1.6 * (1.0 - health) - 0.25 * self.city.bdist(from, cl) / 1000.0 + noise(rng);
+                consider(DOCTOR, cl, u, &mut best);
+            }
+        }
         if wanted_shop {
             self.stats.leisure_no_venue += 1;
             self.city.budget.unmet_leisure[0] += 1;
@@ -142,6 +154,11 @@ impl Sim {
         self.stats.choices[best.0] += 1;
         match best.0 {
             FOOD | SHOP | PARK => self.travel(c, t, from, best.1, Action::ArriveLeisure),
+            DOCTOR => {
+                // Reserva su sitio en la consulta, como quien va enfermo.
+                self.city.b_visitors[best.1 as usize] += 1;
+                self.travel(c, t, from, best.1, Action::ArriveClinic);
+            }
             TRIP => {
                 let dest = self.neighbors[rng.below(self.neighbors.len() as u32) as usize];
                 self.stats.tourist_trips += 1;

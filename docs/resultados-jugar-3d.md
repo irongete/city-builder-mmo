@@ -313,3 +313,18 @@ todos elijan igual. Lo que se compra tiene efecto: comer quita mucha hambre, rop
 divierten más. En el trabajo ya solo se toma un bocadillo, así que al salir hay hambre de
 verdad. El panel muestra el reparto de lo que eligen.
 Pendiente: una necesidad de salud continua (hoy se enferma al azar al despertar).
+
+## Salud como necesidad
+
+Cada vecino tiene una salud de 0 a 255, guardada en el byte alto de `c_traits` (viaja con
+él entre ciudades y se guarda sin columnas nuevas; los mundos antiguos empiezan con una
+salud al azar que se va ajustando). Cada noche cambia: la edad la desgasta (−2 niños,
+−3 adultos, −6 desde 60, −10 desde 75), dormir suma 4, divertirse mucho suma 3 y aburrirse
+resta 4, el hambre fuerte resta 4 y vivir a menos de 600 m de un parque suma 3.
+- Enfermar al despertar depende de la salud (1 de cada 150 días con buena salud, casi la
+  mitad con muy mala), ya no solo de la edad.
+- El médico sube la salud 100; un día de reposo en casa sin médico, 25.
+- Con mala salud se muere antes (hasta el triple de probable).
+- En el tiempo libre, quien se encuentra mal (salud < 55 %) puede elegir ir al médico si
+  hay un centro de salud con sitio (opción "médico" de `needs`).
+- El panel muestra la salud media de los vecinos.

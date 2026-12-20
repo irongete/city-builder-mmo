@@ -304,7 +304,7 @@ pub struct SimStats {
     pub moved_for_work: u64,
     /// Qué eligen en su tiempo libre: casa, comer, compras, parque, turismo
     /// (ver `needs::CHOICE_NAMES`).
-    pub choices: [u64; 5],
+    pub choices: [u64; 6],
     pub sim_wall: Duration,
 }
 
@@ -818,6 +818,9 @@ impl Sim {
         let cl = self.city.clinic_near(home, false);
         if cl == NONE {
             self.stats.sick_untreated += 1;
+            // Un día de reposo en casa ayuda algo.
+            let h = self.city.health(i).saturating_add(25);
+            self.city.set_health(i, h);
             self.arrive_home(c, t);
             return;
         }
@@ -1104,7 +1107,7 @@ impl Sim {
                                                                                    // Algunos días se levanta enfermo: no va a trabajar ni al colegio.
                 if self.city.growth
                     && self.city.c_home_hex[i] == self.city.hex
-                    && rng.chance(crate::city::sick_chance(age))
+                    && rng.chance(crate::city::sick_chance(self.city.health(i)))
                 {
                     self.fall_sick(c, t);
                     return;
@@ -1234,6 +1237,9 @@ impl Sim {
                 // El sitio ya lo tenía reservado desde que salió de casa.
                 self.city.c_state[i] = State::AtLeisure as u8;
                 self.stats.sick_treated += 1;
+                // El médico le cura (o le pone en tratamiento).
+                let h = self.city.health(i).saturating_add(100);
+                self.city.set_health(i, h);
                 self.schedule(c, t + rng.range(45, 120) * MINUTE, Action::EndClinic);
             }
             Action::EndClinic => {
