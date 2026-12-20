@@ -64,6 +64,7 @@ impl Sim {
     /// vivienda libre (la misma para todos los que llegan del mismo hogar) y pasa a ser
     /// vecina de esta ciudad, con un id nuevo. Si no queda ninguna casa, se va del mundo.
     pub(crate) fn settle(&mut self, i: usize, t: GameTime) {
+        let _m = crate::metrics::medir(crate::metrics::Medida::CiudadInstalarse);
         let gw = self.city.gateway;
         let c = &mut self.city;
         let key = (c.c_home_hex[i], c.c_household[i]);

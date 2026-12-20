@@ -29,6 +29,13 @@ Y abrir http://localhost:8080. Cada ciudad empieza como un pueblo y crece con lo
 calles rectas y curvas, zonas y colegios. Todo el arte se cambia en `web/assets/catalog.json`.
 Más en [docs/resultados-jugar-3d.md](docs/resultados-jugar-3d.md).
 
+## Medir el rendimiento
+
+Las builds de desarrollo miden cada bloque de la simulación y lo exponen en
+http://localhost:8080/metrics. Con Docker, `docker compose up -d` en `observabilidad/` arranca
+Prometheus y Grafana (http://localhost:3000) con el panel ya hecho. Producción, sin medidas:
+`npm run start -- --produccion`. Más en [observabilidad/README.md](observabilidad/README.md).
+
 ## Estado
 
 - Paso 2: **prototipo de un worker** que simula una ciudad (un hexágono).
@@ -50,6 +57,7 @@ Más en [docs/resultados-jugar-3d.md](docs/resultados-jugar-3d.md).
 | `crates/server` | Servidor de juego: mundo en tiempo real + WebSocket + ficheros del cliente |
 | `crates/client3d` | Cliente 3D (Bevy → wasm); se compila en `web/pkg3d` con `scripts/build-client3d.sh` |
 | `crates/client` | Vista 2D de depuración (Rust → wasm); compilada en `web/pkg`, en `/2d.html` |
+| `observabilidad/` | Prometheus + Grafana (Docker) con el panel de rendimiento de la simulación |
 | `web/` | Páginas del cliente, tema (`theme.css`) y catálogo de arte (`assets/catalog.json`) |
 
 ## Uso

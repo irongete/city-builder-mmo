@@ -5,6 +5,7 @@ use crate::city::{
     BUDGET_SALES_TAX, BUDGET_SCHOOLS, FLAG_AWAY, FLAG_FREE, FLAG_VISITOR, NONE, RETIRE_AGE,
     ROAD_UPKEEP_PER_M_DAY, SCHOOL_UPKEEP_DAY, SCHOOL_UPKEEP_PER_STUDENT_DAY,
 };
+use crate::metrics::{medir, Medida as M};
 use crate::rng::{hash3, Rng};
 use crate::time::{GameTime, DAY, HOUR, MINUTE};
 use crate::wheel::EventWheel;
@@ -304,7 +305,7 @@ pub struct SimStats {
     pub moved_for_work: u64,
     /// Qué eligen en su tiempo libre: casa, comer, compras, parque, turismo
     /// (ver `needs::CHOICE_NAMES`).
-    pub choices: [u64; 5],
+    pub choices: [u64; 6],
     pub sim_wall: Duration,
 }
 
@@ -328,6 +329,13 @@ pub struct Sim {
     /// Mensajes para otras ciudades desde la última recogida.
     pub msg_out: Vec<CityMsg>,
     buf: Vec<u32>,
+}
+
+/// Ejecuta `f` midiendo su tiempo como `m`.
+#[inline(always)]
+fn medido<R>(m: M, f: impl FnOnce() -> R) -> R {
+    let _g = medir(m);
+    f()
 }
 
 #[inline]
@@ -386,6 +394,7 @@ impl Sim {
 
     /// Recibe ciudadanos que llegan de otras ciudades. Se aplican en orden determinista.
     pub fn deliver(&mut self, mut incoming: Vec<Transfer>) {
+        let _m = medir(M::CiudadEntregar);
         incoming.sort_by_key(|tr| (tr.arrive_at, tr.record.gid, tr.record.seq));
         for tr in incoming {
             debug_assert_eq!(tr.to_hex, self.city.hex);
@@ -427,6 +436,7 @@ impl Sim {
 
     /// Aplica mensajes de otras ciudades, en orden determinista.
     pub fn deliver_msgs(&mut self, mut msgs: Vec<CityMsg>) {
+        let _m = medir(M::CiudadEntregar);
         msgs.sort_by_key(|m| m.order_key());
         let hex = self.city.hex;
         for m in msgs {
@@ -631,61 +641,73 @@ impl Sim {
     pub fn run_until(&mut self, end: GameTime) {
         let t0 = Instant::now();
         let mut buf = std::mem::take(&mut self.buf);
+        let _m = medir(M::CiudadSimular);
         while self.wheel.now() < end {
+            let m = medir(M::CiudadRueda);
             let t = self.wheel.pop_second(&mut buf);
             // Orden fijo dentro de cada segundo: el resultado no depende de cómo se
             // reconstruyó la cola (por ejemplo, tras mover la ciudad de worker).
             buf.sort_unstable();
             buf.dedup();
-            for &c in &buf {
-                // Citas viejas: el ciudadano cambió de plan (por ejemplo, se va de la
-                // ciudad) y su cita anterior sigue en la rueda. Se ignoran.
-                if self.city.c_next_time[c as usize] != t || !self.city.is_active(c as usize) {
-                    continue;
+            drop(m);
+            if !buf.is_empty() {
+                let _m = medir(M::CiudadEventos);
+                for &c in &buf {
+                    // Citas viejas: el ciudadano cambió de plan (por ejemplo, se va de la
+                    // ciudad) y su cita anterior sigue en la rueda. Se ignoran.
+                    if self.city.c_next_time[c as usize] != t || !self.city.is_active(c as usize) {
+                        continue;
+                    }
+                    self.handle(c, t);
                 }
-                self.handle(c, t);
             }
             if self.congestion_refresh > 0 && t > 0 && t % self.congestion_refresh == 0 {
+                let _m = medir(M::CiudadCongestion);
                 self.city.roads.refresh_congestion(self.congestion_refresh);
             }
-            if t % MINUTE == 0 && !self.city.closing.is_empty() && self.city.finish_closings() {
-                self.layout_dirty = true;
+            if t % MINUTE == 0 && !self.city.closing.is_empty() {
+                let _m = medir(M::CiudadCierres);
+                if self.city.finish_closings() {
+                    self.layout_dirty = true;
+                }
             }
             if t > 0 && t % DAY == 0 {
-                self.business_tax();
-                self.city.budget.roll_day();
-                self.city.goods.roll_day();
-                self.review_wages();
+                medido(M::CiudadDiaImpuestoEmpresas, || self.business_tax());
+                medido(M::CiudadDiaCierre, || {
+                    self.city.budget.roll_day();
+                    self.city.goods.roll_day();
+                });
+                medido(M::CiudadDiaSalarios, || self.review_wages());
             }
             if t % HOUR == 0 {
-                self.pay_services();
+                medido(M::CiudadHoraServicios, || self.pay_services());
             }
             if self.city.growth {
                 if t % HOUR == 0 {
-                    self.pay_upkeep();
-                    self.start_fires(t);
-                    self.crimes(t);
-                    self.produce_goods();
-                    self.restock_shops(t);
+                    medido(M::CiudadHoraMantenimiento, || self.pay_upkeep());
+                    medido(M::CiudadHoraIncendios, || self.start_fires(t));
+                    medido(M::CiudadHoraDelitos, || self.crimes(t));
+                    medido(M::CiudadHoraProduccion, || self.produce_goods());
+                    medido(M::CiudadHoraReponer, || self.restock_shops(t));
                 }
                 if t % MINUTE == 0 && !self.city.goods.deliveries.is_empty() {
-                    self.finish_deliveries(t);
+                    medido(M::CiudadMinutoEntregas, || self.finish_deliveries(t));
                 }
                 if t % MINUTE == 0 && !self.city.fires.is_empty() {
-                    self.finish_fires(t);
+                    medido(M::CiudadMinutoIncendios, || self.finish_fires(t));
                 }
                 if t % MINUTE == 0 && !self.city.pending_builds.is_empty() {
-                    self.finish_builds(t);
+                    medido(M::CiudadMinutoObras, || self.finish_builds(t));
                 }
                 if t > 0 && t % DAY == 0 {
-                    self.abandon_day(t);
+                    medido(M::CiudadDiaAbandono, || self.abandon_day(t));
                     if self.city.abandoned_at == NONE {
-                        self.life_day(t);
-                        self.move_for_work(t);
+                        medido(M::CiudadDiaVida, || self.life_day(t));
+                        medido(M::CiudadDiaMudanzas, || self.move_for_work(t));
                     }
                 }
                 if t > 0 && t % crate::build::GROWTH_TICK_S == 0 {
-                    self.growth_tick(t);
+                    medido(M::CiudadCrecimiento, || self.growth_tick(t));
                 }
             }
         }
@@ -818,6 +840,9 @@ impl Sim {
         let cl = self.city.clinic_near(home, false);
         if cl == NONE {
             self.stats.sick_untreated += 1;
+            // Un día de reposo en casa ayuda algo.
+            let h = self.city.health(i).saturating_add(25);
+            self.city.set_health(i, h);
             self.arrive_home(c, t);
             return;
         }
@@ -1010,6 +1035,7 @@ impl Sim {
         let secs = if from == to {
             crate::roads::TRIP_OVERHEAD_S
         } else {
+            let _m = medir(M::CiudadRutas);
             self.city.roads.route_access(fa, ta)
         };
         if self.record_trips && from != to {
@@ -1085,6 +1111,7 @@ impl Sim {
     fn handle(&mut self, c: u32, t: GameTime) {
         let i = c as usize;
         let action = Action::from_u8(self.city.c_next_action[i]);
+        let _m = medir(M::evento(action as u8));
         self.stats.events += 1;
         self.stats.events_by_action[action as usize] += 1;
         self.update_needs(i, t);
@@ -1104,7 +1131,7 @@ impl Sim {
                                                                                    // Algunos días se levanta enfermo: no va a trabajar ni al colegio.
                 if self.city.growth
                     && self.city.c_home_hex[i] == self.city.hex
-                    && rng.chance(crate::city::sick_chance(age))
+                    && rng.chance(crate::city::sick_chance(self.city.health(i)))
                 {
                     self.fall_sick(c, t);
                     return;
@@ -1234,6 +1261,9 @@ impl Sim {
                 // El sitio ya lo tenía reservado desde que salió de casa.
                 self.city.c_state[i] = State::AtLeisure as u8;
                 self.stats.sick_treated += 1;
+                // El médico le cura (o le pone en tratamiento).
+                let h = self.city.health(i).saturating_add(100);
+                self.city.set_health(i, h);
                 self.schedule(c, t + rng.range(45, 120) * MINUTE, Action::EndClinic);
             }
             Action::EndClinic => {

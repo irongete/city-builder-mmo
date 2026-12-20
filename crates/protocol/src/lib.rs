@@ -114,8 +114,10 @@ pub struct CityStats {
     pub moved_in: u32,
     pub moved_away: u32,
     /// Qué eligen los vecinos en su tiempo libre (desde que empezó la ciudad): casa,
-    /// comer, compras, parque, turismo.
-    pub choices: [u32; 5],
+    /// comer, compras, parque, turismo, médico.
+    pub choices: [u32; 6],
+    /// Salud media de los vecinos presentes (0-100).
+    pub health: u8,
 }
 
 /// Tipos de edificio en `Lot::kind` (bit 0x80 = en obras).

@@ -12,6 +12,7 @@
 
 use crate::build::Order;
 use crate::city::{BuildingKind, City, CityParams, ADULT_AGE, NONE, RETIRE_AGE};
+use crate::metrics::{self, medir, Medida as M};
 use crate::rng::{hash3, Rng};
 use crate::roads::P;
 use crate::sim::{CityMsg, MarketOffer, Sim, SimStats, Transfer, TripOut, INTERCITY_TRAVEL_S};
@@ -167,6 +168,8 @@ pub struct CityReport {
     /// (debe ser 0; ver `life::home_mismatches`).
     pub home_mismatch: u32,
     pub abandoned: bool,
+    /// Salud media de los vecinos presentes (0-100).
+    pub health: u8,
 }
 
 enum Reply {
@@ -205,6 +208,18 @@ fn seats(c: &City, kind: BuildingKind) -> u64 {
 fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
     let mut sims: HashMap<u32, Sim> = HashMap::new();
     for cmd in rx {
+        let medida = match &cmd {
+            Cmd::Step { .. } => Some(M::WorkerPaso),
+            Cmd::Market => Some(M::WorkerMercado),
+            Cmd::Report => Some(M::WorkerInforme),
+            Cmd::Layout { .. } => Some(M::WorkerPlano),
+            Cmd::Order { .. } => Some(M::WorkerOrden),
+            Cmd::Release { .. } => Some(M::WorkerSoltar),
+            Cmd::AdoptSnapshot { .. } => Some(M::WorkerAdoptar),
+            Cmd::Save => Some(M::WorkerGuardar),
+            _ => None,
+        };
+        let guarda = medida.map(medir);
         match cmd {
             Cmd::Adopt { sim } => {
                 sims.insert(sim.city.hex, *sim);
@@ -246,6 +261,7 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                 let mut dirty = Vec::new();
                 for hex in hexes {
                     let tc = Instant::now();
+                    let _m = medir(M::CiudadPaso);
                     let sim = sims.get_mut(&hex).unwrap();
                     if let Some(v) = msgs_by_hex.remove(&hex) {
                         sim.deliver_msgs(v);
@@ -403,6 +419,16 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                             demand_industry: c.goods.imported[0].max(c.goods.imported[1]),
                             home_mismatch: crate::life::home_mismatches(c),
                             abandoned: c.abandoned_at != NONE,
+                            health: {
+                                let (mut sum, mut n) = (0u64, 0u64);
+                                for i in 0..c.num_citizens() {
+                                    if c.c_flags[i] == 0 {
+                                        sum += c.health(i) as u64;
+                                        n += 1;
+                                    }
+                                }
+                                (sum * 100 / (255 * n.max(1))) as u8
+                            },
                             ages: {
                                 let mut a = [0u32; 3];
                                 for i in 0..c.num_citizens() {
@@ -454,6 +480,8 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
             }
             Cmd::Stop => break,
         }
+        drop(guarda);
+        metrics::volcar();
     }
 }
 
@@ -557,6 +585,7 @@ impl World {
     /// El mundo entero en binario (ver `save`). Se llama entre dos pasos.
     pub fn save(&self) -> Vec<u8> {
         use crate::save::*;
+        let _m = medir(M::MundoGuardar);
         let mut w = W::default();
         w.0.extend_from_slice(WORLD_MAGIC);
         w.u64(self.params.seed);
@@ -819,7 +848,15 @@ impl World {
 
     /// Avanza un paso: todos los workers en paralelo, y luego se encaminan los traspasos.
     pub fn step(&mut self) {
+        self.step_inner();
+        // Las medidas de este hilo pasan a la tabla global (los workers ya lo hacen).
+        metrics::volcar();
+    }
+
+    fn step_inner(&mut self) {
+        let _m = medir(M::MundoPaso);
         let t0 = Instant::now();
+        let reparto = medir(M::MundoReparto);
         let until = self.now + self.params.step_s;
         let mut inboxes: Vec<Vec<Transfer>> = (0..self.workers.len()).map(|_| Vec::new()).collect();
         for mut tr in std::mem::take(&mut self.in_flight) {
@@ -851,6 +888,8 @@ impl World {
                 self.initial_money -= m.money();
             }
         }
+        drop(reparto);
+        let espera = medir(M::MundoEsperarWorkers);
         for ((w, inbox), msgs) in inboxes.into_iter().enumerate().zip(msg_boxes) {
             self.workers[w]
                 .tx
@@ -859,7 +898,7 @@ impl World {
         }
         let mut busy_max = Duration::ZERO;
         let mut out = Vec::new();
-        for w in &self.workers {
+        for (wi, w) in self.workers.iter().enumerate() {
             match w.rx.recv().unwrap() {
                 Reply::Stepped {
                     mut outbox,
@@ -874,13 +913,31 @@ impl World {
                     self.dirty_layouts.extend(dirty);
                     busy_max = busy_max.max(busy);
                     out.append(&mut outbox);
+                    if metrics::ACTIVAS {
+                        metrics::sumar(
+                            "sim_worker_ocupado_segundos_total",
+                            "Tiempo de CPU que cada worker pasa simulando sus ciudades.",
+                            format!("worker=\"{wi}\""),
+                            busy.as_secs_f64(),
+                        );
+                    }
                     for (hex, d) in city_busy {
                         *self.city_cost.entry(hex).or_default() += d.as_secs_f64();
+                        if metrics::ACTIVAS {
+                            metrics::sumar(
+                                "sim_ciudad_segundos_total",
+                                "Tiempo de CPU que cuesta simular cada ciudad.",
+                                format!("hex=\"{hex}\""),
+                                d.as_secs_f64(),
+                            );
+                        }
                     }
                 }
                 _ => unreachable!(),
             }
         }
+        drop(espera);
+        let recoger = medir(M::MundoRecoger);
         // Prueba de robustez: algunos traspasos llegan dos veces, como en una red con
         // reintentos. El destino debe descartar el duplicado.
         if self.params.duplicate_every > 0 {
@@ -902,6 +959,7 @@ impl World {
         self.steps += 1;
         self.step_busy_max.push(busy_max);
         self.wall += t0.elapsed();
+        drop(recoger);
         if self.now % HOUR == 0 && self.params.cities > 1 {
             self.job_market();
         }
@@ -920,6 +978,7 @@ impl World {
     /// propone un puesto libre real de una vecina. La ciudad del puesto lo reserva si sigue
     /// libre y avisa a la del parado, que lo contrata (o lo devuelve si ya no le hace falta).
     fn job_market(&mut self) {
+        let _m = medir(M::MundoMercadoTrabajo);
         for w in &self.workers {
             w.tx.send(Cmd::Market).unwrap();
         }
@@ -1080,6 +1139,7 @@ impl World {
     /// Reparto por carga medida: mueve ciudades del worker más cargado al menos cargado
     /// mientras eso baje la carga máxima de forma apreciable.
     pub fn rebalance(&mut self) {
+        let _m = medir(M::MundoRebalanceo);
         let before = self.worker_loads();
         let total: f64 = before.iter().sum();
         if total <= 0.0 || self.workers.len() < 2 {
@@ -1143,6 +1203,7 @@ impl World {
 
     /// Mueve una ciudad a otro worker entre dos pasos.
     pub fn migrate(&mut self, hex: u32, to: u32) {
+        let _m = medir(M::MundoMigrar);
         let t0 = Instant::now();
         let (from, epoch) = self.directory[&hex];
         assert_ne!(from, to);
@@ -1282,6 +1343,7 @@ impl World {
     /// Borra las ciudades abandonadas que ya no tienen a nadie (ni vecinos, ni visitantes,
     /// ni nadie de camino) y deja libre su hexágono.
     fn destroy_empty(&mut self) {
+        let _m = medir(M::MundoDestruirVacias);
         let rep = self.report();
         let mut gone = Vec::new();
         for r in rep.iter().filter(|r| self.abandoned.contains(&r.hex)) {
@@ -1341,6 +1403,7 @@ impl World {
     }
 
     pub fn layout(&self, hex: u32) -> CityLayout {
+        let _m = medir(M::MundoPlano);
         let (w, _) = self.directory[&hex];
         self.workers[w as usize]
             .tx
@@ -1369,6 +1432,7 @@ impl World {
     }
 
     pub fn report(&self) -> Vec<CityReport> {
+        let _m = medir(M::MundoInforme);
         let mut all = Vec::new();
         for w in &self.workers {
             w.tx.send(Cmd::Report).unwrap();
@@ -1838,10 +1902,16 @@ mod tests {
                 r.stats.choices
             );
             assert!(
-                r.stats.choices.iter().all(|&n| n > 0),
+                r.stats.choices[..5].iter().all(|&n| n > 0),
                 "alguna opción nunca se elige"
             );
         }
+        // Salud: con centro de salud (ciudad 0) se va al médico al encontrarse mal; sin él
+        // (ciudad 1), no, y la salud media acaba siendo peor.
+        eprintln!("  salud media: {} % / {} %", rep[0].health, rep[1].health);
+        assert!(rep[0].stats.choices[5] > 0, "nadie va al médico");
+        assert_eq!(rep[1].stats.choices[5], 0);
+        assert!(rep[0].health > rep[1].health);
         let per_sale = |r: &CityReport| r.stats.business_tax as f64 / r.stats.sales.max(1) as f64;
         assert!(per_sale(&rep[1]) > per_sale(&rep[0]));
     }

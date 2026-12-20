@@ -2515,9 +2515,18 @@ fn hud(mut view: ResMut<View>) {
         let total = ch.iter().sum::<u32>().max(1) as f32;
         let pct = |k: usize| (ch[k] as f32 * 100.0 / total).round();
         html.push_str(&row(
-            "Ocio: casa/comer/compras/parque/viaje",
-            format!("{}/{}/{}/{}/{} %", pct(0), pct(1), pct(2), pct(3), pct(4)),
+            "Ocio: casa/comer/compras/parque/viaje/médico",
+            format!(
+                "{}/{}/{}/{}/{}/{} %",
+                pct(0),
+                pct(1),
+                pct(2),
+                pct(3),
+                pct(4),
+                pct(5)
+            ),
         ));
+        html.push_str(&row("Salud media", format!("{} %", st.health)));
         html.push_str(&row(
             "Llegados de otra ciudad / idos a otra",
             format!("{} / {}", st.moved_in, st.moved_away),

@@ -126,13 +126,23 @@ pub const CLINIC_COVER_M: f32 = 2000.0;
 pub const CLINIC_UPKEEP_DAY: i64 = 15_000;
 
 /// Probabilidad de levantarse enfermo un día según la edad.
-pub fn sick_chance(age: u8) -> f32 {
-    match age {
-        0..=12 => 1.0 / 40.0,
-        13..=59 => 1.0 / 70.0,
-        60..=74 => 1.0 / 30.0,
-        _ => 1.0 / 15.0,
-    }
+/// Probabilidad de levantarse enfermo según la salud (0-255): con buena salud casi
+/// nunca (1 de cada 150 días), con mala salud casi la mitad de los días.
+pub fn sick_chance(health: u8) -> f32 {
+    let bad = (220.0 - health as f32).max(0.0) / 220.0;
+    0.004 + 0.45 * bad * bad
+}
+
+/// Salud con la que llega alguien nuevo (inmigrante o recién nacido).
+pub fn initial_health(rng: &mut Rng) -> u8 {
+    rng.range(190, 250) as u8
+}
+
+/// Los rasgos (`c_traits`) guardan la personalidad en los 24 bits bajos y la salud
+/// (0-255) en el byte alto: así viaja con el ciudadano y se guarda sin columnas nuevas.
+#[inline]
+pub fn with_health(traits: u32, health: u8) -> u32 {
+    traits & 0x00FF_FFFF | (health as u32) << 24
 }
 
 /// Distancia que la gente está dispuesta a andar hasta un parque (m).
@@ -562,6 +572,17 @@ impl City {
             + self.services_owed
     }
 
+    /// Salud del ciudadano `i` (0-255; ver `with_health`).
+    #[inline]
+    pub fn health(&self, i: usize) -> u8 {
+        (self.c_traits[i] >> 24) as u8
+    }
+
+    #[inline]
+    pub fn set_health(&mut self, i: usize, h: u8) {
+        self.c_traits[i] = with_health(self.c_traits[i], h);
+    }
+
     /// Nombre determinista, sin guardar nada en memoria.
     pub fn citizen_name(&self, c: u32) -> String {
         const FIRST: [&str; 16] = [
@@ -833,7 +854,8 @@ impl City {
                 0
             });
             c_wake_min.push(rng.range(5 * 60 + 30, 9 * 60) as u16);
-            c_traits.push(rng.next_u64() as u32);
+            let tr = rng.next_u64() as u32;
+            c_traits.push(with_health(tr, initial_health(&mut rng)));
         }
 
         // Un edificio por cruce, y el punto de entrada como edificio aparte.
@@ -1337,7 +1359,8 @@ impl City {
             self.c_fun[i] = 128;
             self.c_loc[i] = home;
             self.c_wake_min[i] = rng.range(5 * 60 + 30, 9 * 60) as u16;
-            self.c_traits[i] = rng.next_u64() as u32;
+            let tr = rng.next_u64() as u32;
+            self.c_traits[i] = with_health(tr, initial_health(rng));
             if age >= ADULT_AGE {
                 let savings = rng.range(50_000, 500_000) as i64;
                 self.c_money[i] = savings;
