@@ -14,9 +14,10 @@ use axum::extract::State;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
-use protocol::{decode, encode, CityInfo, CityStats, ClientMsg, Order, ServerMsg, Trip};
+use protocol::{decode, encode, CityInfo, CityStats, ClientMsg, Edge, Lot, Order, ServerMsg, Trip};
 use sim_core::build;
 use sim_core::city::BuildingKind;
+use sim_core::roads::P;
 use sim_core::time::{fmt, HOUR, MINUTE};
 use sim_core::world::{CityLayout, World, WorldParams};
 use std::collections::HashMap;
@@ -50,23 +51,56 @@ struct PendingOrder {
 fn layout_msg(l: CityLayout) -> Vec<u8> {
     encode(&ServerMsg::Layout {
         hex: l.hex,
-        w: l.w,
-        h: l.h,
+        size: l.size,
         gateway: l.gateway,
-        kinds: l.kinds,
-        roads: l.roads,
+        nodes: l.nodes.iter().map(|p| [p.x, p.y]).collect(),
+        edges: l
+            .edges
+            .iter()
+            .map(|&(a, b, c, kind)| Edge {
+                a,
+                b,
+                ctrl: [c.x, c.y],
+                kind,
+            })
+            .collect(),
+        lots: l
+            .lots
+            .iter()
+            .map(|&(p, rot, kind)| Lot {
+                pos: [p.x, p.y],
+                rot,
+                kind,
+            })
+            .collect(),
     })
 }
 
 fn to_core(o: &Order) -> Option<build::Order> {
     Some(match *o {
-        Order::Road { from, to } => build::Order::Road { from, to },
-        Order::Zone { node, kind } => {
+        Order::Road {
+            from,
+            ctrl,
+            to,
+            avenue,
+        } => {
+            let ok = |p: [f32; 2]| p[0].is_finite() && p[1].is_finite();
+            if !ok(from) || !ok(to) || ctrl.is_some_and(|c| !ok(c)) {
+                return None;
+            }
+            build::Order::Road {
+                from: P::new(from[0], from[1]),
+                ctrl: ctrl.map(|c| P::new(c[0], c[1])),
+                to: P::new(to[0], to[1]),
+                avenue,
+            }
+        }
+        Order::Zone { lot, kind } => {
             if kind > 3 {
                 return None;
             }
             build::Order::Zone {
-                node,
+                lot,
                 kind: BuildingKind::from_u8(kind),
             }
         }
@@ -150,8 +184,7 @@ fn main() {
         let l = world.layout(hex);
         cities.push(CityInfo {
             hex,
-            w: l.w,
-            h: l.h,
+            size: l.size,
             population: rep[hex as usize].residents as u32,
         });
         layouts.insert(hex, layout_msg(l));

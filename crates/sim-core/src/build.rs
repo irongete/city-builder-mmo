@@ -6,23 +6,27 @@
 
 use crate::city::{BuildingKind, NONE};
 use crate::rng::{hash3, Rng};
+use crate::roads::{curve_len, KIND_AVENUE, KIND_LOCAL, P};
 use crate::sim::{Action, Sim, State};
 use crate::time::{GameTime, HOUR, MINUTE};
 
-/// Precio de 100 m de calle, en céntimos.
-pub const ROAD_COST: i64 = 1_000 * 100;
+/// Precio de un metro de calle, en céntimos (las avenidas cuestan el doble).
+pub const ROAD_COST_PER_M: i64 = 10 * 100;
 pub const SCHOOL_COST: i64 = 50_000 * 100;
-/// Tramo más largo que se puede pedir de una vez.
-pub const MAX_ROAD_LEN: u32 = 64;
 /// Cada cuánto llegan inmigrantes y se busca trabajo.
 pub const GROWTH_TICK_S: u32 = 15 * MINUTE;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Order {
-    /// Calle recta entre dos cruces de la misma fila o columna.
-    Road { from: u32, to: u32 },
-    /// Zonificar un solar (viviendas, comercio, oficinas) o construir un colegio.
-    Zone { node: u32, kind: BuildingKind },
+    /// Calle de `from` a `to` (en metros). Con `ctrl`, curva con ese punto de control.
+    Road {
+        from: P,
+        ctrl: Option<P>,
+        to: P,
+        avenue: bool,
+    },
+    /// Zonificar un solar (viviendas, comercio, oficinas) o construir un colegio en él.
+    Zone { lot: u32, kind: BuildingKind },
 }
 
 /// Duración de cada obra (acelerada respecto al tiempo real del juego).
@@ -31,7 +35,7 @@ pub fn build_time(kind: BuildingKind) -> u32 {
         BuildingKind::Residential => 30 * MINUTE,
         BuildingKind::Shop | BuildingKind::Office => 45 * MINUTE,
         BuildingKind::School => HOUR,
-        BuildingKind::Empty => 0,
+        _ => 0,
     }
 }
 
@@ -52,42 +56,21 @@ impl Sim {
     pub fn apply_order(&mut self, order: &Order) -> Result<String, String> {
         let now = self.now();
         let c = &mut self.city;
-        let n = c.roads.num_nodes();
         match *order {
-            Order::Road { from, to } => {
-                if from >= n || to >= n || from == to {
-                    return Err("Tramo no válido".into());
-                }
-                let (fx, fy) = c.roads.xy(from);
-                let (tx, ty) = c.roads.xy(to);
-                if fx != tx && fy != ty {
-                    return Err("Las calles van en línea recta (misma fila o columna)".into());
-                }
-                let len = fx.abs_diff(tx) + fy.abs_diff(ty);
-                if len > MAX_ROAD_LEN {
-                    return Err(format!("Como mucho {MAX_ROAD_LEN} tramos de una vez"));
-                }
-                let (dx, dy) = (
-                    (tx as i64 - fx as i64).signum(),
-                    (ty as i64 - fy as i64).signum(),
-                );
-                let mut edges = Vec::new();
-                let mut a = from;
-                for _ in 0..len {
-                    let (ax, ay) = c.roads.xy(a);
-                    let b = c
-                        .roads
-                        .node((ax as i64 + dx) as u32, (ay as i64 + dy) as u32);
-                    let e = c.roads.edge_between(a, b).expect("vecinos");
-                    if !c.roads.is_built(e) {
-                        edges.push(e);
-                    }
-                    a = b;
-                }
-                if edges.is_empty() {
-                    return Err("Esa calle ya existe".into());
-                }
-                let cost = edges.len() as i64 * ROAD_COST;
+            Order::Road {
+                from,
+                ctrl,
+                to,
+                avenue,
+            } => {
+                let cm = ctrl.unwrap_or(P::new((from.x + to.x) / 2.0, (from.y + to.y) / 2.0));
+                let len = curve_len(from, cm, to);
+                let per_m = if avenue {
+                    2 * ROAD_COST_PER_M
+                } else {
+                    ROAD_COST_PER_M
+                };
+                let cost = (len as i64) * per_m;
                 if c.treasury < cost {
                     return Err(format!(
                         "Faltan fondos: cuesta {} y hay {}",
@@ -95,27 +78,34 @@ impl Sim {
                         eur(c.treasury)
                     ));
                 }
+                let kind = if avenue { KIND_AVENUE } else { KIND_LOCAL };
+                let r = c.build_road(from, ctrl, to, kind)?;
                 c.treasury -= cost;
                 c.external_net -= cost; // se paga a constructoras de fuera del mundo
-                c.roads.build_edges(&edges);
                 self.layout_dirty = true;
                 Ok(format!(
-                    "Calle construida: {} m por {}",
-                    edges.len() * 100,
+                    "{} construida: {} m por {}",
+                    if avenue { "Avenida" } else { "Calle" },
+                    r.length_m.round(),
                     eur(cost)
                 ))
             }
-            Order::Zone { node, kind } => {
-                if node >= n || kind == BuildingKind::Empty {
+            Order::Zone { lot, kind } => {
+                if lot as usize >= c.num_buildings()
+                    || !matches!(
+                        kind,
+                        BuildingKind::Residential
+                            | BuildingKind::Shop
+                            | BuildingKind::Office
+                            | BuildingKind::School
+                    )
+                {
                     return Err("Solar no válido".into());
                 }
-                if c.b_kind[node as usize] != BuildingKind::Empty as u8 {
+                if c.b_kind[lot as usize] != BuildingKind::Empty as u8 {
                     return Err("Ese solar ya está ocupado".into());
                 }
-                if !c.roads.touches_road(node) {
-                    return Err("El solar tiene que dar a una calle".into());
-                }
-                let gw = c.gateway;
+                let (gw, node) = (c.bnode(c.gateway), c.bnode(lot));
                 if !c.roads.reachable(gw, node) {
                     return Err("Esa calle no está conectada con la entrada de la ciudad".into());
                 }
@@ -133,16 +123,15 @@ impl Sim {
                 }
                 c.treasury -= cost;
                 c.external_net -= cost;
-                c.b_kind[node as usize] = kind as u8;
+                c.b_kind[lot as usize] = kind as u8;
                 let ready = now + build_time(kind);
-                c.pending_builds.push((ready, node));
+                c.pending_builds.push((ready, lot));
                 self.layout_dirty = true;
                 let what = match kind {
                     BuildingKind::Residential => "Viviendas",
                     BuildingKind::Shop => "Comercio",
                     BuildingKind::Office => "Oficinas",
-                    BuildingKind::School => "Colegio",
-                    BuildingKind::Empty => unreachable!(),
+                    _ => "Colegio",
                 };
                 let paid = if cost > 0 {
                     format!(" por {}", eur(cost))

@@ -13,6 +13,7 @@
 use crate::build::Order;
 use crate::city::{BuildingKind, City, CityParams, ADULT_AGE, NONE, RETIRE_AGE};
 use crate::rng::{hash3, Rng};
+use crate::roads::P;
 use crate::sim::{Sim, SimStats, Transfer, TripOut, INTERCITY_TRAVEL_S};
 use crate::snapshot;
 use crate::time::GameTime;
@@ -48,13 +49,16 @@ pub struct WorldParams {
 #[derive(Clone, Debug)]
 pub struct CityLayout {
     pub hex: u32,
-    pub w: u32,
-    pub h: u32,
+    /// Lado del terreno, en metros.
+    pub size: f32,
+    /// Edificio que hace de punto de entrada.
     pub gateway: u32,
-    /// Tipo de edificio por cruce; con el bit 0x80 si está en obras.
-    pub kinds: Vec<u8>,
-    /// 1 por tramo construido (ver `Roads` para la numeración de tramos).
-    pub roads: Vec<u8>,
+    /// Posición de cada cruce (los viajes son listas de cruces).
+    pub nodes: Vec<P>,
+    /// Tramos: (cruce, cruce, punto de control de la curva, tipo de calle).
+    pub edges: Vec<(u32, u32, P, u8)>,
+    /// Edificios y solares, por id: (centro, orientación, tipo con 0x80 si está en obras).
+    pub lots: Vec<(P, f32, u8)>,
 }
 
 pub const KIND_UNDER_CONSTRUCTION: u8 = 0x80;
@@ -230,19 +234,22 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
             }
             Cmd::Layout { hex } => {
                 let c = &sims[&hex].city;
+                let r = &c.roads;
+                let mut kinds = c.b_kind.clone();
+                for &(_, b) in &c.pending_builds {
+                    kinds[b as usize] |= KIND_UNDER_CONSTRUCTION;
+                }
                 tx.send(Reply::Layout(CityLayout {
                     hex,
-                    w: c.roads.w,
-                    h: c.roads.h,
+                    size: c.size,
                     gateway: c.gateway,
-                    kinds: {
-                        let mut k = c.b_kind.clone();
-                        for &(_, b) in &c.pending_builds {
-                            k[b as usize] |= KIND_UNDER_CONSTRUCTION;
-                        }
-                        k
-                    },
-                    roads: c.roads.built().to_vec(),
+                    nodes: r.node_pos.clone(),
+                    edges: (0..r.num_edges())
+                        .map(|e| (r.edge_a[e], r.edge_b[e], r.edge_ctrl[e], r.edge_kind[e]))
+                        .collect(),
+                    lots: (0..c.num_buildings())
+                        .map(|b| (c.b_pos[b], c.b_rot[b], kinds[b]))
+                        .collect(),
                 }))
                 .unwrap();
             }
@@ -800,72 +807,116 @@ mod tests {
             small_start: true,
             ..p(2, 0)
         };
-        let mut w = World::new(params.clone());
-        let start = check(&w);
-        let pop0 = w.total_population;
-        assert!(pop0 >= 1 && pop0 <= 20, "pueblo inicial de {pop0}");
-        let l = w.layout(0);
-        let y0 = l.h / 2;
-        let node = |x: u32, y: u32| y * l.w + x;
-        // Una calle vertical en x=8 y viviendas, oficinas, comercio y colegio a lo largo.
-        let msg = w.order(
-            0,
-            Order::Road {
-                from: node(8, y0 - 6),
-                to: node(8, y0 + 6),
-            },
-        );
-        assert!(msg.is_ok(), "{msg:?}");
-        assert!(w
-            .order(
+        let orders = |w: &mut World| -> Vec<Result<String, String>> {
+            let l = w.layout(0);
+            let y0 = l.size / 2.0;
+            let mut out = vec![
+                // Calle norte-sur que cruza la avenida, y una curva.
+                w.order(
+                    0,
+                    Order::Road {
+                        from: P::new(500.0, y0 - 300.0),
+                        ctrl: None,
+                        to: P::new(500.0, y0 + 300.0),
+                        avenue: false,
+                    },
+                ),
+                w.order(
+                    0,
+                    Order::Road {
+                        from: P::new(500.0, y0 + 300.0),
+                        ctrl: Some(P::new(800.0, y0 + 300.0)),
+                        to: P::new(800.0, y0),
+                        avenue: false,
+                    },
+                ),
+                // Fuera del terreno: rechazada.
+                w.order(
+                    0,
+                    Order::Road {
+                        from: P::new(-50.0, 10.0),
+                        ctrl: None,
+                        to: P::new(100.0, 10.0),
+                        avenue: false,
+                    },
+                ),
+            ];
+            let l = w.layout(0);
+            // Calle suelta, sin conexión: su solar no se puede zonificar.
+            let lone = w.order(
                 0,
                 Order::Road {
-                    from: node(1, 1),
-                    to: node(3, 2)
-                }
-            )
-            .is_err());
-        assert!(w
-            .order(
+                    from: P::new(1500.0, 300.0),
+                    ctrl: None,
+                    to: P::new(1700.0, 300.0),
+                    avenue: false,
+                },
+            );
+            assert!(lone.is_ok(), "{lone:?}");
+            let l2 = w.layout(0);
+            let lone_lot = (l.lots.len()..l2.lots.len())
+                .find(|&b| l2.lots[b].2 == BuildingKind::Empty as u8)
+                .unwrap();
+            out.push(w.order(
                 0,
                 Order::Zone {
-                    node: node(20, 3),
-                    kind: BuildingKind::Residential
-                }
-            )
-            .is_err());
-        for k in 0..6 {
-            let kind = [BuildingKind::Residential, BuildingKind::Office][k % 2];
-            assert!(w
-                .order(
-                    0,
-                    Order::Zone {
-                        node: node(8, y0 - 6 + k as u32),
-                        kind
-                    }
-                )
-                .is_ok());
-        }
-        assert!(w
-            .order(
+                    lot: lone_lot as u32,
+                    kind: BuildingKind::Residential,
+                },
+            ));
+            // Zonificar los solares vacíos junto a la calle nueva.
+            let empty: Vec<u32> = (0..l.lots.len() as u32)
+                .filter(|&b| {
+                    l.lots[b as usize].2 == BuildingKind::Empty as u8
+                        && (l.lots[b as usize].0.x - 500.0).abs() < 30.0
+                })
+                .collect();
+            assert!(
+                empty.len() >= 10,
+                "solares junto a la calle: {}",
+                empty.len()
+            );
+            for (k, &b) in empty.iter().take(12).enumerate() {
+                let kind = [
+                    BuildingKind::Residential,
+                    BuildingKind::Office,
+                    BuildingKind::Shop,
+                ][k % 3];
+                out.push(w.order(0, Order::Zone { lot: b, kind }));
+            }
+            out.push(w.order(
                 0,
                 Order::Zone {
-                    node: node(8, y0 + 3),
-                    kind: BuildingKind::School
-                }
-            )
-            .is_ok());
-        assert!(w
-            .order(
+                    lot: empty[12],
+                    kind: BuildingKind::School,
+                },
+            ));
+            out.push(w.order(
                 0,
                 Order::Zone {
-                    node: node(8, y0 + 3),
-                    kind: BuildingKind::Shop
-                }
-            )
-            .is_err());
+                    lot: empty[12],
+                    kind: BuildingKind::Shop,
+                },
+            ));
+            out
+        };
+        let mut w = World::new(params.clone());
+        check(&w);
+        let pop0 = w.total_population;
+        assert!((1..=20).contains(&pop0), "pueblo inicial de {pop0}");
+        let res = orders(&mut w);
+        assert!(res[0].is_ok() && res[1].is_ok(), "{res:?}");
+        assert!(res[2].is_err());
+        assert!(res[3].is_err(), "solar sin conexión: {:?}", res[3]);
+        assert!(res[4..res.len() - 1].iter().all(|r| r.is_ok()), "{res:?}");
+        assert!(res.last().unwrap().is_err());
         let l = w.layout(0);
-        assert!(l.kinds[node(8, y0 + 3) as usize] & KIND_UNDER_CONSTRUCTION != 0);
+        assert!(l.lots.iter().any(|x| x.2 & KIND_UNDER_CONSTRUCTION != 0));
+        // La calle norte-sur parte la avenida: hay un cruce en (500, y0).
+        assert!(l
+            .nodes
+            .iter()
+            .any(|q| q.dist(P::new(500.0, l.size / 2.0)) < 1.0));
         w.run_until(DAY);
         let rep = w.report();
         check(&w);
@@ -879,44 +930,23 @@ mod tests {
         );
         assert!(rep[0].stats.immigrants > 0);
         let l = w.layout(0);
-        assert!(l.kinds.iter().all(|&k| k & KIND_UNDER_CONSTRUCTION == 0));
+        assert!(l.lots.iter().all(|x| x.2 & KIND_UNDER_CONSTRUCTION == 0));
         assert!(!w.dirty_layouts.is_empty());
-        let _ = start;
 
-        // Las órdenes son deterministas: repetirlas en otro reparto da el mismo mundo.
+        // Las órdenes son deterministas: repetirlas en otro reparto da el mismo mundo,
+        // también tras mover la ciudad de worker (snapshot con la red libre).
         let mut b = World::new(WorldParams {
             workers: 1,
-            ..params
+            ..params.clone()
         });
-        let y0 = l.h / 2;
-        b.order(
-            0,
-            Order::Road {
-                from: node(8, y0 - 6),
-                to: node(8, y0 + 6),
-            },
-        )
-        .unwrap();
-        for k in 0..6 {
-            let kind = [BuildingKind::Residential, BuildingKind::Office][k % 2];
-            b.order(
-                0,
-                Order::Zone {
-                    node: node(8, y0 - 6 + k as u32),
-                    kind,
-                },
-            )
-            .unwrap();
-        }
-        b.order(
-            0,
-            Order::Zone {
-                node: node(8, y0 + 3),
-                kind: BuildingKind::School,
-            },
-        )
-        .unwrap();
+        orders(&mut b);
         b.run_until(DAY);
         assert_eq!(check(&b), check(&w));
+        let mut c = World::new(params);
+        orders(&mut c);
+        c.run_until(8 * HOUR);
+        c.migrate(0, 1);
+        c.run_until(DAY);
+        assert_eq!(check(&c), check(&w));
     }
 }

@@ -1,7 +1,7 @@
 //! Bucle de simulación por eventos y rutinas diarias de los ciudadanos.
 
 use crate::city::{
-    BuildingKind, CitizenRecord, City, ADULT_AGE, INCOME_TAX_PCT, NONE, RETIRE_AGE, SALES_TAX_PCT,
+    CitizenRecord, City, ADULT_AGE, INCOME_TAX_PCT, NONE, RETIRE_AGE, SALES_TAX_PCT,
 };
 use crate::rng::{hash3, Rng};
 use crate::time::{GameTime, DAY, HOUR, MINUTE};
@@ -266,8 +266,9 @@ impl Sim {
     }
 
     pub(crate) fn travel(&mut self, c: u32, t: GameTime, from: u32, to: u32, arrive: Action) {
-        let secs = self.city.roads.route(from, to);
-        if self.record_trips && from != to {
+        let (fnode, tnode) = (self.city.bnode(from), self.city.bnode(to));
+        let secs = self.city.roads.route(fnode, tnode);
+        if self.record_trips && fnode != tnode {
             self.trips_out.push(TripOut {
                 gid: self.city.c_gid[c as usize],
                 depart: t,
@@ -308,22 +309,27 @@ impl Sim {
         }
     }
 
-    /// Busca un comercio real con aforo libre cerca de `near`.
+    /// Busca un comercio real con aforo libre cerca del edificio `near`: mira unos
+    /// cuantos al azar y se queda con el más cercano.
     fn find_venue(&self, rng: &mut Rng, near: u32) -> u32 {
-        let roads = &self.city.roads;
-        let (x, y) = roads.xy(near);
+        let c = &self.city;
+        if c.shops.is_empty() {
+            return NONE;
+        }
+        let mut best = NONE;
+        let mut best_d = f32::MAX;
         for _ in 0..16 {
-            let nx = (x as i64 + rng.range(0, 30) as i64 - 15).clamp(0, roads.w as i64 - 1) as u32;
-            let ny = (y as i64 + rng.range(0, 30) as i64 - 15).clamp(0, roads.h as i64 - 1) as u32;
-            let b = roads.node(nx, ny) as usize;
-            if self.city.b_kind[b] == BuildingKind::Shop as u8
-                && self.city.b_visitors[b] < self.city.b_leisure_cap[b]
-                && self.city.b_price[b] > 0
-            {
-                return b as u32;
+            let b = c.shops[rng.below(c.shops.len() as u32) as usize];
+            let i = b as usize;
+            if c.b_visitors[i] < c.b_leisure_cap[i] && c.b_price[i] > 0 {
+                let d = c.bdist(near, b);
+                if d < best_d {
+                    best = b;
+                    best_d = d;
+                }
             }
         }
-        NONE
+        best
     }
 
     /// Decide si va a hacer algo de ocio desde `from` o vuelve a casa.
@@ -469,10 +475,8 @@ impl Sim {
                         self.travel(c, t, gw, job, Action::ArriveWork);
                     }
                     p if p == Purpose::Leisure as u8 => {
-                        // Busca un comercio por el centro de la ciudad que visita.
-                        let (w, h) = (self.city.roads.w, self.city.roads.h);
-                        let centre = self.city.roads.node(w / 2, h / 2);
-                        let v = self.find_venue(&mut rng, centre);
+                        // Busca un comercio de la ciudad que visita.
+                        let v = self.find_venue(&mut rng, gw);
                         if v != NONE && self.city.c_money[i] >= self.city.b_price[v as usize] as i64
                         {
                             self.travel(c, t, gw, v, Action::ArriveLeisure);

@@ -11,8 +11,8 @@ pub type GameTime = u32;
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct CityInfo {
     pub hex: u32,
-    pub w: u32,
-    pub h: u32,
+    /// Lado del terreno, en metros.
+    pub size: f32,
     pub population: u32,
 }
 
@@ -21,7 +21,7 @@ pub struct Trip {
     pub gid: u64,
     pub depart: GameTime,
     pub arrive: GameTime,
-    /// Cruces por los que pasa (id de nodo = y * w + x).
+    /// Cruces por los que pasa (índices de `Layout::nodes`).
     pub path: Vec<u32>,
 }
 
@@ -43,23 +43,51 @@ pub struct CityStats {
     pub immigrants: u32,
 }
 
-/// Tipos de edificio en `Layout::kinds` (bit 0x80 = en obras).
+/// Tipos de edificio en `Lot::kind` (bit 0x80 = en obras).
 pub mod kind {
     pub const RESIDENTIAL: u8 = 0;
     pub const SHOP: u8 = 1;
     pub const OFFICE: u8 = 2;
     pub const SCHOOL: u8 = 3;
+    /// Solar libre junto a una calle.
     pub const EMPTY: u8 = 4;
+    pub const GATEWAY: u8 = 5;
+    /// Solar anulado (no se dibuja).
+    pub const VOID: u8 = 6;
     pub const UNDER_CONSTRUCTION: u8 = 0x80;
+}
+
+/// Tramo de calle: curva Bézier cuadrática de `a` a `b` con punto de control `ctrl`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Edge {
+    pub a: u32,
+    pub b: u32,
+    pub ctrl: [f32; 2],
+    /// 0 = calle, 1 = avenida.
+    pub kind: u8,
+}
+
+/// Edificio o solar.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Lot {
+    pub pos: [f32; 2],
+    /// Orientación de la fachada, en radianes.
+    pub rot: f32,
+    pub kind: u8,
 }
 
 /// Lo que un jugador pide construir. El servidor decide si se puede.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum Order {
-    /// Calle recta entre dos cruces de la misma fila o columna.
-    Road { from: u32, to: u32 },
-    /// Zonificar un solar con un tipo de `kind`.
-    Zone { node: u32, kind: u8 },
+    /// Calle de `from` a `to` (metros). Con `ctrl`, curva con ese punto de control.
+    Road {
+        from: [f32; 2],
+        ctrl: Option<[f32; 2]>,
+        to: [f32; 2],
+        avenue: bool,
+    },
+    /// Zonificar un solar (índice de `Layout::lots`) con un tipo de `kind`.
+    Zone { lot: u32, kind: u8 },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -71,16 +99,15 @@ pub enum ServerMsg {
         speed: f32,
         time: GameTime,
     },
-    /// Plano de una ciudad: tipo de edificio en cada cruce.
+    /// Plano de una ciudad: cruces, tramos de calle y solares.
     Layout {
         hex: u32,
-        w: u32,
-        h: u32,
+        size: f32,
+        /// Índice del solar que es el punto de entrada.
         gateway: u32,
-        kinds: Vec<u8>,
-        /// 1 por tramo construido: primero los horizontales (fila a fila, `w-1` por fila),
-        /// luego los verticales (`w` por fila, `h-1` filas).
-        roads: Vec<u8>,
+        nodes: Vec<[f32; 2]>,
+        edges: Vec<Edge>,
+        lots: Vec<Lot>,
     },
     /// Respuesta a una orden de este cliente.
     OrderResult {

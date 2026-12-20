@@ -4,7 +4,7 @@
 //! id de edificio coincide con el id de nodo de la red de calles.
 
 use crate::rng::{hash3, Rng};
-use crate::roads::Roads;
+use crate::roads::{bezier, curve_len, RoadBuilt, Roads, P};
 use std::collections::HashSet;
 
 pub const NONE: u32 = u32::MAX;
@@ -36,10 +36,14 @@ pub enum BuildingKind {
     /// Oficinas e industria: solo empleo.
     Office = 2,
     School = 3,
-    /// Solar vacío: aún no se ha construido nada.
+    /// Solar vacío junto a una calle: aún no se ha construido nada.
     Empty = 4,
+    /// Punto de entrada y salida de la ciudad (conexión con otros hexágonos).
+    Gateway = 5,
+    /// Solar que ha quedado anulado (por ejemplo, una calle nueva pasa por encima).
+    Void = 6,
 }
-pub const NUM_KINDS: usize = 5;
+pub const NUM_KINDS: usize = 7;
 
 impl BuildingKind {
     pub fn from_u8(v: u8) -> Self {
@@ -48,7 +52,9 @@ impl BuildingKind {
             1 => Self::Shop,
             2 => Self::Office,
             3 => Self::School,
-            _ => Self::Empty,
+            4 => Self::Empty,
+            5 => Self::Gateway,
+            _ => Self::Void,
         }
     }
 }
@@ -75,12 +81,24 @@ pub type PendingBuild = (u32, u32);
 pub struct City {
     pub seed: u64,
     pub hex: u32,
-    /// Cruce por el que se entra y se sale de la ciudad (conexión con otros hexágonos).
+    /// Edificio especial por el que se entra y se sale de la ciudad.
     pub gateway: u32,
+    /// Lado del terreno de la ciudad, en metros.
+    pub size: f32,
     pub roads: Roads,
 
-    // --- Edificios (uno por nodo) ---
+    // --- Edificios y solares ---
     pub b_kind: Vec<u8>,
+    /// Cruce por el que se llega al edificio (las rutas van de cruce a cruce).
+    pub b_node: Vec<u32>,
+    /// Centro del solar, en metros.
+    pub b_pos: Vec<P>,
+    /// Orientación (radianes): hacia dónde mira la fachada.
+    pub b_rot: Vec<f32>,
+    /// Tramo de calle al que da el solar (`NONE` en las ciudades en rejilla) y punto de
+    /// la calle frente a la fachada.
+    pub b_edge: Vec<u32>,
+    pub b_front: Vec<P>,
     /// Viviendas, puestos de trabajo o plazas escolares, según el tipo.
     pub b_capacity: Vec<u32>,
     /// Cuántas de esas plazas están ocupadas.
@@ -142,6 +160,8 @@ pub struct City {
     /// `total_money() - external_net` es constante: el libro sigue cerrado.
     pub external_net: i64,
     pub next_household: u32,
+    /// Comercios (derivado de `b_kind`, no se guarda).
+    pub shops: Vec<u32>,
 }
 
 /// Registro completo de un ciudadano mientras viaja entre ciudades.
@@ -385,7 +405,7 @@ impl City {
 
         let c = (side as f32 - 1.0) / 2.0;
         for n in 0..nb as u32 {
-            let (x, y) = roads.xy(n);
+            let (x, y) = (n % side, n / side);
             let d = (((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt()) / c;
             let r = rng.below(100);
             let kind = if d < 0.2 {
@@ -430,7 +450,7 @@ impl City {
                 BuildingKind::School => {
                     weight[i] = rng.range(200, 1000);
                 }
-                BuildingKind::Empty => {}
+                _ => {}
             }
         }
 
@@ -523,7 +543,7 @@ impl City {
                     b_capacity[i] =
                         ((weight[i] as u64 * seat_target).div_ceil(school_w.max(1))) as u32;
                 }
-                BuildingKind::Residential | BuildingKind::Empty => {}
+                _ => {}
             }
         }
 
@@ -596,11 +616,30 @@ impl City {
             c_traits.push(rng.next_u64() as u32);
         }
 
-        let gateway = roads.node(0, side / 2);
-        let city = City {
+        // Un edificio por cruce, y el punto de entrada como edificio aparte.
+        let gw_node = roads.node(0, side / 2);
+        let mut b_node: Vec<u32> = (0..nb as u32).collect();
+        let mut b_pos: Vec<P> = roads.node_pos.clone();
+        b_kind.push(BuildingKind::Gateway as u8);
+        b_node.push(gw_node);
+        b_pos.push(roads.pos(gw_node));
+        for v in [&mut b_capacity, &mut b_used, &mut b_price, &mut b_wage] {
+            v.push(0);
+        }
+        b_leisure_cap.push(0);
+        b_cash.push(0);
+        let gateway = nb as u32;
+        let nb = nb + 1;
+        let mut city = City {
             seed: p.seed,
             hex: p.hex,
             gateway,
+            size: side as f32 * 100.0,
+            b_rot: vec![0.0; nb],
+            b_edge: vec![NONE; nb],
+            b_front: b_pos.clone(),
+            b_node,
+            b_pos,
             roads,
             b_kind,
             b_capacity,
@@ -621,6 +660,7 @@ impl City {
             c_fun: vec![128; n_cit],
             c_state: vec![0; n_cit],
             c_loc: c_home,
+            shops: Vec::new(),
             c_next_action: vec![0; n_cit],
             c_next_time: vec![0; n_cit],
             c_last_update: vec![0; n_cit],
@@ -640,6 +680,7 @@ impl City {
             external_net: 0,
             next_household: household,
         };
+        city.derive_caches();
         (city, report)
     }
 
@@ -648,23 +689,70 @@ impl City {
         self.total_money() - self.external_net
     }
 
-    /// Ciudad vacía: toda la rejilla es terreno edificable, sin calles ni habitantes.
-    fn empty(seed: u64, hex: u32, side: u32) -> City {
-        let roads = Roads::grid_partial(side, side, &vec![0; ((side - 1) * side * 2) as usize]);
-        let nb = (side * side) as usize;
-        City {
+    /// Recalcula los datos derivados que no se guardan en el snapshot.
+    pub fn derive_caches(&mut self) {
+        self.shops = (0..self.num_buildings() as u32)
+            .filter(|&b| self.b_kind[b as usize] == BuildingKind::Shop as u8)
+            .collect();
+    }
+
+    #[inline]
+    pub fn bnode(&self, b: u32) -> u32 {
+        self.b_node[b as usize]
+    }
+
+    #[inline]
+    pub fn bdist(&self, a: u32, b: u32) -> f32 {
+        self.b_pos[a as usize].dist(self.b_pos[b as usize])
+    }
+
+    fn push_building(
+        &mut self,
+        kind: BuildingKind,
+        node: u32,
+        pos: P,
+        rot: f32,
+        edge: u32,
+        front: P,
+    ) -> u32 {
+        self.b_kind.push(kind as u8);
+        self.b_node.push(node);
+        self.b_pos.push(pos);
+        self.b_rot.push(rot);
+        self.b_edge.push(edge);
+        self.b_front.push(front);
+        self.b_capacity.push(0);
+        self.b_used.push(0);
+        self.b_leisure_cap.push(0);
+        self.b_visitors.push(0);
+        self.b_price.push(0);
+        self.b_wage.push(0);
+        self.b_cash.push(0);
+        (self.b_kind.len() - 1) as u32
+    }
+
+    /// Ciudad vacía: terreno de `size` metros con el punto de entrada en el borde oeste.
+    fn empty(seed: u64, hex: u32, size: f32) -> City {
+        let gw = P::new(0.0, size / 2.0);
+        let mut c = City {
             seed,
             hex,
-            gateway: roads.node(0, side / 2),
-            roads,
-            b_kind: vec![BuildingKind::Empty as u8; nb],
-            b_capacity: vec![0; nb],
-            b_used: vec![0; nb],
-            b_leisure_cap: vec![0; nb],
-            b_visitors: vec![0; nb],
-            b_price: vec![0; nb],
-            b_wage: vec![0; nb],
-            b_cash: vec![0; nb],
+            gateway: 0,
+            size,
+            roads: Roads::empty(&[gw]),
+            b_kind: Vec::new(),
+            b_node: Vec::new(),
+            b_pos: Vec::new(),
+            b_rot: Vec::new(),
+            b_edge: Vec::new(),
+            b_front: Vec::new(),
+            b_capacity: Vec::new(),
+            b_used: Vec::new(),
+            b_leisure_cap: Vec::new(),
+            b_visitors: Vec::new(),
+            b_price: Vec::new(),
+            b_wage: Vec::new(),
+            b_cash: Vec::new(),
             treasury: 0,
             c_home: Vec::new(),
             c_household: Vec::new(),
@@ -694,14 +782,17 @@ impl City {
             pending_builds: Vec::new(),
             external_net: 0,
             next_household: 0,
-        }
+            shops: Vec::new(),
+        };
+        c.gateway = c.push_building(BuildingKind::Gateway, 0, gw, 0.0, NONE, gw);
+        c
     }
 
     /// Termina un edificio: fija viviendas, puestos o plazas. El capital inicial de un
     /// negocio llega de inversores de fuera del mundo.
     pub fn finish_building(&mut self, n: u32) {
         let i = n as usize;
-        let mut rng = Rng::new(hash3(self.seed, (self.hex as u64) << 32 | n as u64, 7));
+        let mut rng = Rng::new(hash3(self.seed, ((self.hex as u64) << 32) | n as u64, 7));
         match BuildingKind::from_u8(self.b_kind[i]) {
             BuildingKind::Residential => self.b_capacity[i] = rng.range(4, 12),
             BuildingKind::Shop => {
@@ -709,13 +800,14 @@ impl City {
                 self.b_leisure_cap[i] = rng.range(20, 80) as u16;
                 self.b_price[i] = rng.range(500, 3000);
                 self.b_wage[i] = rng.range(7000, 12000);
+                self.shops.push(n);
             }
             BuildingKind::Office => {
                 self.b_capacity[i] = rng.range(8, 30);
                 self.b_wage[i] = rng.range(9000, 20000);
             }
             BuildingKind::School => self.b_capacity[i] = rng.range(150, 300),
-            BuildingKind::Empty => {}
+            _ => {}
         }
         if matches!(
             BuildingKind::from_u8(self.b_kind[i]),
@@ -731,12 +823,10 @@ impl City {
         self.pending_builds.iter().any(|&(_, b)| b == n)
     }
 
-    /// El puesto (o plaza escolar) libre más cercano a `near`, en esta ciudad.
+    /// El puesto (o plaza escolar) libre más cercano al edificio `near`, en esta ciudad.
     pub fn find_free_seat(&self, near: u32, school: bool) -> u32 {
-        let w = self.roads.w;
-        let (nx, ny) = (near % w, near / w);
         let mut best = NONE;
-        let mut best_d = u32::MAX;
+        let mut best_d = f32::MAX;
         for b in 0..self.num_buildings() {
             let ok = match BuildingKind::from_u8(self.b_kind[b]) {
                 BuildingKind::Shop | BuildingKind::Office => !school,
@@ -744,8 +834,7 @@ impl City {
                 _ => false,
             };
             if ok && self.b_used[b] < self.b_capacity[b] {
-                let (x, y) = (b as u32 % w, b as u32 / w);
-                let d = x.abs_diff(nx) + y.abs_diff(ny);
+                let d = self.bdist(near, b as u32);
                 if d < best_d {
                     best = b as u32;
                     best_d = d;
@@ -778,15 +867,13 @@ impl City {
 
     /// Vivienda libre más cercana al punto de entrada, si hay alguna.
     pub fn find_free_home(&self) -> u32 {
-        let w = self.roads.w;
-        let (gx, gy) = (self.gateway % w, self.gateway / w);
         let mut best = NONE;
-        let mut best_d = u32::MAX;
+        let mut best_d = f32::MAX;
         for b in 0..self.num_buildings() {
             if self.b_kind[b] == BuildingKind::Residential as u8
                 && self.b_used[b] < self.b_capacity[b]
             {
-                let d = (b as u32 % w).abs_diff(gx) + (b as u32 / w).abs_diff(gy);
+                let d = self.bdist(self.gateway, b as u32);
                 if d < best_d {
                     best = b as u32;
                     best_d = d;
@@ -870,38 +957,162 @@ impl City {
         n
     }
 
-    /// Un pueblo: una calle desde el punto de entrada, unas casas, un comercio y una
-    /// oficina, y unos pocos vecinos. El resto del hexágono es terreno por construir.
+    // --- Solares a lo largo de las calles, como las celdas de zona de Skylines ---
+
+    /// ¿Hay algún edificio (construido o en obras) en el camino de esta curva?
+    pub fn road_blocked_by_building(&self, p0: P, ctrl: P, p1: P) -> bool {
+        let k = ((curve_len(p0, ctrl, p1) / 5.0).ceil() as usize).clamp(2, 600);
+        let pts: Vec<P> = (0..=k)
+            .map(|i| bezier(p0, ctrl, p1, i as f32 / k as f32))
+            .collect();
+        (0..self.num_buildings()).any(|b| {
+            let kind = BuildingKind::from_u8(self.b_kind[b]);
+            !matches!(
+                kind,
+                BuildingKind::Empty | BuildingKind::Void | BuildingKind::Gateway
+            ) && pts.iter().any(|q| q.dist(self.b_pos[b]) < LOT_CLEAR_M)
+        })
+    }
+
+    /// Después de construir una calle: recoloca los solares de los tramos partidos, anula
+    /// los vacíos que han quedado debajo y crea solares nuevos a ambos lados.
+    pub fn on_road_built(&mut self, r: &RoadBuilt) {
+        for &(e1, e2) in &r.split {
+            for b in 0..self.num_buildings() {
+                if self.b_edge[b] == e1 {
+                    let f = self.b_front[b];
+                    let (d1, _) = self.roads.dist_to_edge(f, e1 as usize);
+                    let (d2, _) = self.roads.dist_to_edge(f, e2 as usize);
+                    let e = if d2 < d1 { e2 } else { e1 };
+                    self.b_edge[b] = e;
+                    self.b_node[b] = self.nearest_end(e, f);
+                }
+            }
+        }
+        for &e in &r.new_edges {
+            for b in 0..self.num_buildings() {
+                if self.b_kind[b] == BuildingKind::Empty as u8
+                    && self.roads.dist_to_edge(self.b_pos[b], e as usize).0 < LOT_CLEAR_M
+                {
+                    self.b_kind[b] = BuildingKind::Void as u8;
+                }
+            }
+        }
+        for &e in &r.new_edges {
+            self.add_lots(e);
+        }
+    }
+
+    fn nearest_end(&self, e: u32, p: P) -> u32 {
+        let (a, b) = (self.roads.edge_a[e as usize], self.roads.edge_b[e as usize]);
+        if self.roads.pos(a).dist(p) <= self.roads.pos(b).dist(p) {
+            a
+        } else {
+            b
+        }
+    }
+
+    fn add_lots(&mut self, e: u32) {
+        let ei = e as usize;
+        let (a, b) = (self.roads.edge_a[ei], self.roads.edge_b[ei]);
+        let (pa, pc, pb) = (
+            self.roads.pos(a),
+            self.roads.edge_ctrl[ei],
+            self.roads.pos(b),
+        );
+        let len = self.roads.edge_len[ei];
+        let n = ((len - 2.0 * LOT_END_GAP_M) / LOT_W_M).floor() as i32;
+        if n <= 0 {
+            return;
+        }
+        let used = n as f32 * LOT_W_M;
+        for side in [1.0f32, -1.0] {
+            for i in 0..n {
+                let d = (len - used) / 2.0 + LOT_W_M * (i as f32 + 0.5);
+                let t = d / len;
+                let p = bezier(pa, pc, pb, t);
+                let q = bezier(pa, pc, pb, (t + 0.01).min(1.0));
+                let q0 = bezier(pa, pc, pb, (t - 0.01).max(0.0));
+                let (tx, ty) = (q.x - q0.x, q.y - q0.y);
+                let tl = (tx * tx + ty * ty).sqrt().max(1e-6);
+                let (nx, ny) = (-ty / tl * side, tx / tl * side);
+                let c = P::new(p.x + nx * LOT_OFFSET_M, p.y + ny * LOT_OFFSET_M);
+                if c.x < 0.0 || c.y < 0.0 || c.x > self.size || c.y > self.size {
+                    continue;
+                }
+                let clear_roads = (0..self.roads.num_edges())
+                    .filter(|&o| o != ei)
+                    .all(|o| self.roads.dist_to_edge(c, o).0 >= LOT_CLEAR_M);
+                let clear_lots = (0..self.num_buildings()).all(|o| {
+                    self.b_kind[o] == BuildingKind::Void as u8 || self.b_pos[o].dist(c) >= LOT_SEP_M
+                });
+                if clear_roads && clear_lots {
+                    // La fachada mira a la calle.
+                    let rot = (-ny).atan2(-nx);
+                    let node = self.nearest_end(e, p);
+                    self.push_building(BuildingKind::Empty, node, c, rot, e, p);
+                }
+            }
+        }
+    }
+
+    /// Construye una calle (comprobando que no pasa por encima de edificios) y crea sus
+    /// solares. No cambia nada si devuelve error.
+    pub fn build_road(
+        &mut self,
+        p0: P,
+        ctrl: Option<P>,
+        p1: P,
+        kind: u8,
+    ) -> Result<RoadBuilt, String> {
+        for p in [p0, p1] {
+            if p.x < 0.0 || p.y < 0.0 || p.x > self.size || p.y > self.size {
+                return Err("Fuera del terreno de la ciudad".into());
+            }
+        }
+        let c = ctrl.unwrap_or(P::new((p0.x + p1.x) / 2.0, (p0.y + p1.y) / 2.0));
+        if self.road_blocked_by_building(p0, c, p1) {
+            return Err("Hay edificios en medio".into());
+        }
+        let r = self.roads.build_road(p0, ctrl, p1, kind)?;
+        self.on_road_built(&r);
+        Ok(r)
+    }
+
+    /// Un pueblo: una avenida desde el punto de entrada y una calle que la cruza, unas
+    /// casas, un comercio y una oficina, y unos pocos vecinos. El resto es terreno libre.
     fn generate_small(p: &CityParams) -> (City, GenReport) {
         let mut rng = Rng::new(hash3(p.seed, p.hex as u64, 0));
         let side = ((p.citizens as f64 / 30.0).sqrt().ceil() as u32).max(24);
-        let mut c = City::empty(p.seed, p.hex, side);
-        let y0 = side / 2;
-        // Calle principal desde el punto de entrada y una transversal.
-        let mut edges = Vec::new();
-        for x in 0..10 {
-            edges.push(
-                c.roads
-                    .edge_between(c.roads.node(x, y0), c.roads.node(x + 1, y0))
-                    .unwrap(),
-            );
-        }
-        for y in y0 - 2..y0 + 2 {
-            edges.push(
-                c.roads
-                    .edge_between(c.roads.node(5, y), c.roads.node(5, y + 1))
-                    .unwrap(),
-            );
-        }
-        c.roads.build_edges(&edges);
-        // En la rejilla cada edificio ocupa un cruce: estos están sobre la calle principal.
-        let start: [(u32, BuildingKind); 6] = [
-            (2, BuildingKind::Residential),
-            (3, BuildingKind::Residential),
-            (4, BuildingKind::Residential),
-            (6, BuildingKind::Shop),
-            (7, BuildingKind::Office),
-            (8, BuildingKind::Residential),
+        let size = side as f32 * 100.0;
+        let mut c = City::empty(p.seed, p.hex, size);
+        let y0 = size / 2.0;
+        c.build_road(
+            P::new(0.0, y0),
+            None,
+            P::new(600.0, y0),
+            crate::roads::KIND_AVENUE,
+        )
+        .expect("avenida inicial");
+        c.build_road(
+            P::new(300.0, y0 - 200.0),
+            None,
+            P::new(300.0, y0 + 200.0),
+            crate::roads::KIND_LOCAL,
+        )
+        .expect("calle inicial");
+        let mut lots: Vec<u32> = (0..c.num_buildings() as u32)
+            .filter(|&b| c.b_kind[b as usize] == BuildingKind::Empty as u8)
+            .collect();
+        let gw = c.gateway;
+        lots.sort_by(|&a, &b| c.bdist(gw, a).total_cmp(&c.bdist(gw, b)).then(a.cmp(&b)));
+        let start = [
+            BuildingKind::Residential,
+            BuildingKind::Residential,
+            BuildingKind::Shop,
+            BuildingKind::Residential,
+            BuildingKind::Office,
+            BuildingKind::Residential,
         ];
         let mut report = GenReport {
             buildings_by_kind: [0; NUM_KINDS],
@@ -914,16 +1125,16 @@ impl City {
             schooled: 0,
             retired: 0,
         };
-        for &(x, kind) in &start {
-            let n = c.roads.node(x, y0);
-            c.b_kind[n as usize] = kind as u8;
-            c.finish_building(n);
+        // Se salta uno de cada dos solares para que el pueblo no quede apelotonado.
+        for (k, &kind) in start.iter().enumerate() {
+            let b = lots[k * 2];
+            c.b_kind[b as usize] = kind as u8;
+            c.finish_building(b);
             report.buildings_by_kind[kind as usize] += 1;
         }
         // Subvención inicial del gobierno: viene de fuera del mundo.
-        const GRANT: i64 = 500_000 * 100;
-        c.treasury += GRANT;
-        c.external_net += GRANT;
+        c.treasury += START_GRANT;
+        c.external_net += START_GRANT;
         // Los primeros vecinos: inmigrantes llegados de fuera del mapa.
         for _ in 0..3 {
             let home = c.find_free_home();
@@ -953,3 +1164,16 @@ impl City {
         (c, report)
     }
 }
+
+/// Subvención inicial de una ciudad nueva, en céntimos.
+pub const START_GRANT: i64 = 500_000 * 100;
+/// Frente de cada solar a lo largo de la calle.
+pub const LOT_W_M: f32 = 20.0;
+/// Distancia del eje de la calle al centro del solar.
+pub const LOT_OFFSET_M: f32 = 18.0;
+/// Distancia mínima del centro de un solar a cualquier otra calle.
+pub const LOT_CLEAR_M: f32 = 16.0;
+/// Distancia mínima entre centros de solares.
+pub const LOT_SEP_M: f32 = 19.0;
+/// Hueco sin solares en cada extremo de un tramo (los cruces).
+pub const LOT_END_GAP_M: f32 = 8.0;
