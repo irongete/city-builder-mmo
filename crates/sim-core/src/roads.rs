@@ -33,6 +33,9 @@ pub struct Roads {
     /// Viajes que han pasado por cada tramo en la ventana actual.
     load: Vec<u32>,
     weight: Vec<u32>,
+    /// 1 si el tramo está construido. La estructura CCH cubre toda la rejilla posible, así
+    /// que construir una calle es solo cambiar un peso de "infinito" a su valor real.
+    built: Vec<u8>,
     cch: Cch,
     path: Vec<u32>,
     pub stats: RoadStats,
@@ -129,7 +132,9 @@ impl Roads {
         cch.customize(&weight);
         let initial_prepare = t1.elapsed();
         let cch_arcs = cch.num_arcs();
+        let built = weight.iter().map(|&w| (w < cch::INF) as u8).collect();
         Roads {
+            built,
             w,
             h,
             base,
@@ -210,7 +215,11 @@ impl Roads {
             let vc = self.load[e] as f32 / cap;
             let f = (1.0 + 0.15 * vc.powi(4)).min(10.0);
             max_f = max_f.max(f);
-            self.weight[e] = (self.base[e] as f32 * f) as u32;
+            self.weight[e] = if self.built[e] != 0 {
+                (self.base[e] as f32 * f) as u32
+            } else {
+                cch::INF
+            };
             self.load[e] = 0;
         }
         self.cch.customize(&self.weight);
@@ -223,6 +232,71 @@ impl Roads {
 
     pub fn weights(&self) -> &[u32] {
         &self.weight
+    }
+
+    /// Rejilla en la que solo están construidos los tramos marcados.
+    pub fn grid_partial(w: u32, h: u32, built: &[u8]) -> Self {
+        let (base, _) = Self::layout(w, h);
+        let weight = base
+            .iter()
+            .zip(built)
+            .map(|(&b, &k)| if k != 0 { b } else { cch::INF })
+            .collect();
+        let order = cch::grid_nested_dissection(w, h);
+        Self::from_parts(w, h, weight, vec![0; base.len()], order)
+    }
+
+    pub fn is_built(&self, e: usize) -> bool {
+        self.built[e] != 0
+    }
+
+    pub fn built(&self) -> &[u8] {
+        &self.built
+    }
+
+    /// Id del tramo entre dos cruces vecinos, si lo son.
+    pub fn edge_between(&self, a: u32, b: u32) -> Option<usize> {
+        let (ax, ay) = self.xy(a);
+        let (bx, by) = self.xy(b);
+        if a >= self.num_nodes() || b >= self.num_nodes() || ax.abs_diff(bx) + ay.abs_diff(by) != 1
+        {
+            return None;
+        }
+        Some(Self::edge_id(self.w, self.h, a, b))
+    }
+
+    /// Construye tramos y actualiza las rutas al momento: la estructura CCH no cambia,
+    /// basta con una personalización.
+    pub fn build_edges(&mut self, edges: &[usize]) {
+        for &e in edges {
+            self.built[e] = 1;
+            self.weight[e] = self.base[e];
+        }
+        self.cch.customize(&self.weight);
+    }
+
+    /// ¿Tiene el cruce algún tramo construido?
+    pub fn touches_road(&self, n: u32) -> bool {
+        let (x, y) = self.xy(n);
+        let mut nb = Vec::with_capacity(4);
+        if x > 0 {
+            nb.push(n - 1);
+        }
+        if x + 1 < self.w {
+            nb.push(n + 1);
+        }
+        if y > 0 {
+            nb.push(n - self.w);
+        }
+        if y + 1 < self.h {
+            nb.push(n + self.w);
+        }
+        nb.into_iter()
+            .any(|m| self.edge_between(n, m).is_some_and(|e| self.built[e] != 0))
+    }
+
+    pub fn reachable(&mut self, a: u32, b: u32) -> bool {
+        a == b || self.cch.distance(a, b) < cch::INF
     }
 
     /// Nodos de la última ruta calculada.

@@ -34,6 +34,32 @@ pub struct CityStats {
     pub treasury_cents: i64,
     pub sales_cents: i64,
     pub worker: u32,
+    /// Población: residentes (estén en casa o fuera).
+    pub residents: u32,
+    pub free_homes: u32,
+    pub free_jobs: u32,
+    pub free_school_seats: u32,
+    pub unemployed: u32,
+    pub immigrants: u32,
+}
+
+/// Tipos de edificio en `Layout::kinds` (bit 0x80 = en obras).
+pub mod kind {
+    pub const RESIDENTIAL: u8 = 0;
+    pub const SHOP: u8 = 1;
+    pub const OFFICE: u8 = 2;
+    pub const SCHOOL: u8 = 3;
+    pub const EMPTY: u8 = 4;
+    pub const UNDER_CONSTRUCTION: u8 = 0x80;
+}
+
+/// Lo que un jugador pide construir. El servidor decide si se puede.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum Order {
+    /// Calle recta entre dos cruces de la misma fila o columna.
+    Road { from: u32, to: u32 },
+    /// Zonificar un solar con un tipo de `kind`.
+    Zone { node: u32, kind: u8 },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -52,6 +78,14 @@ pub enum ServerMsg {
         h: u32,
         gateway: u32,
         kinds: Vec<u8>,
+        /// 1 por tramo construido: primero los horizontales (fila a fila, `w-1` por fila),
+        /// luego los verticales (`w` por fila, `h-1` filas).
+        roads: Vec<u8>,
+    },
+    /// Respuesta a una orden de este cliente.
+    OrderResult {
+        ok: bool,
+        message: String,
     },
     /// Viajes que empiezan (o están en curso, al empezar a mirar una ciudad).
     Trips {
@@ -69,7 +103,13 @@ pub enum ServerMsg {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum ClientMsg {
     /// Empezar a mirar una ciudad (deja de mirar la anterior).
-    Watch { hex: u32 },
+    Watch {
+        hex: u32,
+    },
+    Order {
+        hex: u32,
+        order: Order,
+    },
 }
 
 pub fn encode<T: Serialize>(m: &T) -> Vec<u8> {

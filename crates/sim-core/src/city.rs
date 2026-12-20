@@ -36,7 +36,10 @@ pub enum BuildingKind {
     /// Oficinas e industria: solo empleo.
     Office = 2,
     School = 3,
+    /// Solar vacío: aún no se ha construido nada.
+    Empty = 4,
 }
+pub const NUM_KINDS: usize = 5;
 
 impl BuildingKind {
     pub fn from_u8(v: u8) -> Self {
@@ -44,7 +47,8 @@ impl BuildingKind {
             0 => Self::Residential,
             1 => Self::Shop,
             2 => Self::Office,
-            _ => Self::School,
+            3 => Self::School,
+            _ => Self::Empty,
         }
     }
 }
@@ -60,7 +64,13 @@ pub struct CityParams {
     pub seed: u64,
     /// Id del hexágono que ocupa la ciudad.
     pub hex: u32,
+    /// Empezar como un pueblo (unas pocas casas, una calle) y crecer con lo que construya
+    /// el jugador. `citizens` es entonces el tamaño máximo para el que se reserva terreno.
+    pub small: bool,
 }
+
+/// Obras en curso: (hora de fin, edificio).
+pub type PendingBuild = (u32, u32);
 
 pub struct City {
     pub seed: u64,
@@ -122,6 +132,16 @@ pub struct City {
     pub free_slots: Vec<u32>,
     /// Traspasos ya recibidos (gid, seq), para que recibir dos veces no duplique a nadie.
     pub seen: HashSet<(u64, u32)>,
+
+    // --- Crecimiento ---
+    /// La ciudad crece: inmigración, búsqueda de empleo y obras.
+    pub growth: bool,
+    pub pending_builds: Vec<PendingBuild>,
+    /// Dinero que ha entrado de fuera del mundo menos el que ha salido (inmigrantes que
+    /// traen ahorros, subvención inicial, capital de empresas nuevas, pagos de obras).
+    /// `total_money() - external_net` es constante: el libro sigue cerrado.
+    pub external_net: i64,
+    pub next_household: u32,
 }
 
 /// Registro completo de un ciudadano mientras viaja entre ciudades.
@@ -147,7 +167,7 @@ pub struct CitizenRecord {
 }
 
 pub struct GenReport {
-    pub buildings_by_kind: [u32; 4],
+    pub buildings_by_kind: [u32; NUM_KINDS],
     pub housing_units: u64,
     pub occupied_units: u64,
     pub households: u32,
@@ -273,7 +293,7 @@ impl City {
         Some(i)
     }
 
-    fn push_empty_slot(&mut self) {
+    pub(crate) fn push_empty_slot(&mut self) {
         self.c_home.push(NONE);
         self.c_household.push(NONE);
         self.c_job.push(NONE);
@@ -335,6 +355,9 @@ impl City {
     }
 
     pub fn generate(p: &CityParams) -> (City, GenReport) {
+        if p.small {
+            return Self::generate_small(p);
+        }
         let mut rng = Rng::new(hash3(p.seed, p.hex as u64, 0));
         // Cada cruce da para unas 40 personas de media; con 30 por cruce queda un 25 %
         // de viviendas libres para que la ciudad pueda crecer.
@@ -349,7 +372,7 @@ impl City {
         let mut b_wage = vec![0u32; nb];
         let mut weight = vec![0u32; nb];
         let mut report = GenReport {
-            buildings_by_kind: [0; 4],
+            buildings_by_kind: [0; NUM_KINDS],
             housing_units: 0,
             occupied_units: 0,
             households: 0,
@@ -407,6 +430,7 @@ impl City {
                 BuildingKind::School => {
                     weight[i] = rng.range(200, 1000);
                 }
+                BuildingKind::Empty => {}
             }
         }
 
@@ -499,7 +523,7 @@ impl City {
                     b_capacity[i] =
                         ((weight[i] as u64 * seat_target).div_ceil(school_w.max(1))) as u32;
                 }
-                BuildingKind::Residential => {}
+                BuildingKind::Residential | BuildingKind::Empty => {}
             }
         }
 
@@ -611,7 +635,321 @@ impl City {
             c_seq: vec![0; n_cit],
             free_slots: Vec::new(),
             seen: HashSet::new(),
+            growth: false,
+            pending_builds: Vec::new(),
+            external_net: 0,
+            next_household: household,
         };
         (city, report)
+    }
+
+    /// Dinero del libro cerrado: lo que hay menos lo que entró de fuera del mundo.
+    pub fn ledger_money(&self) -> i64 {
+        self.total_money() - self.external_net
+    }
+
+    /// Ciudad vacía: toda la rejilla es terreno edificable, sin calles ni habitantes.
+    fn empty(seed: u64, hex: u32, side: u32) -> City {
+        let roads = Roads::grid_partial(side, side, &vec![0; ((side - 1) * side * 2) as usize]);
+        let nb = (side * side) as usize;
+        City {
+            seed,
+            hex,
+            gateway: roads.node(0, side / 2),
+            roads,
+            b_kind: vec![BuildingKind::Empty as u8; nb],
+            b_capacity: vec![0; nb],
+            b_used: vec![0; nb],
+            b_leisure_cap: vec![0; nb],
+            b_visitors: vec![0; nb],
+            b_price: vec![0; nb],
+            b_wage: vec![0; nb],
+            b_cash: vec![0; nb],
+            treasury: 0,
+            c_home: Vec::new(),
+            c_household: Vec::new(),
+            c_job: Vec::new(),
+            c_age: Vec::new(),
+            c_money: Vec::new(),
+            c_hunger: Vec::new(),
+            c_energy: Vec::new(),
+            c_fun: Vec::new(),
+            c_state: Vec::new(),
+            c_loc: Vec::new(),
+            c_next_action: Vec::new(),
+            c_next_time: Vec::new(),
+            c_last_update: Vec::new(),
+            c_wake_min: Vec::new(),
+            c_traits: Vec::new(),
+            c_gid: Vec::new(),
+            c_home_hex: Vec::new(),
+            c_job_hex: Vec::new(),
+            c_flags: Vec::new(),
+            c_purpose: Vec::new(),
+            c_dest_hex: Vec::new(),
+            c_seq: Vec::new(),
+            free_slots: Vec::new(),
+            seen: HashSet::new(),
+            growth: true,
+            pending_builds: Vec::new(),
+            external_net: 0,
+            next_household: 0,
+        }
+    }
+
+    /// Termina un edificio: fija viviendas, puestos o plazas. El capital inicial de un
+    /// negocio llega de inversores de fuera del mundo.
+    pub fn finish_building(&mut self, n: u32) {
+        let i = n as usize;
+        let mut rng = Rng::new(hash3(self.seed, (self.hex as u64) << 32 | n as u64, 7));
+        match BuildingKind::from_u8(self.b_kind[i]) {
+            BuildingKind::Residential => self.b_capacity[i] = rng.range(4, 12),
+            BuildingKind::Shop => {
+                self.b_capacity[i] = rng.range(3, 10);
+                self.b_leisure_cap[i] = rng.range(20, 80) as u16;
+                self.b_price[i] = rng.range(500, 3000);
+                self.b_wage[i] = rng.range(7000, 12000);
+            }
+            BuildingKind::Office => {
+                self.b_capacity[i] = rng.range(8, 30);
+                self.b_wage[i] = rng.range(9000, 20000);
+            }
+            BuildingKind::School => self.b_capacity[i] = rng.range(150, 300),
+            BuildingKind::Empty => {}
+        }
+        if matches!(
+            BuildingKind::from_u8(self.b_kind[i]),
+            BuildingKind::Shop | BuildingKind::Office
+        ) {
+            let capital = self.b_capacity[i] as i64 * self.b_wage[i] as i64 * 60;
+            self.b_cash[i] += capital;
+            self.external_net += capital;
+        }
+    }
+
+    pub fn is_under_construction(&self, n: u32) -> bool {
+        self.pending_builds.iter().any(|&(_, b)| b == n)
+    }
+
+    /// El puesto (o plaza escolar) libre más cercano a `near`, en esta ciudad.
+    pub fn find_free_seat(&self, near: u32, school: bool) -> u32 {
+        let w = self.roads.w;
+        let (nx, ny) = (near % w, near / w);
+        let mut best = NONE;
+        let mut best_d = u32::MAX;
+        for b in 0..self.num_buildings() {
+            let ok = match BuildingKind::from_u8(self.b_kind[b]) {
+                BuildingKind::Shop | BuildingKind::Office => !school,
+                BuildingKind::School => school,
+                _ => false,
+            };
+            if ok && self.b_used[b] < self.b_capacity[b] {
+                let (x, y) = (b as u32 % w, b as u32 / w);
+                let d = x.abs_diff(nx) + y.abs_diff(ny);
+                if d < best_d {
+                    best = b as u32;
+                    best_d = d;
+                }
+            }
+        }
+        best
+    }
+
+    /// Da trabajo (adultos) o colegio (niños) a un residente que no tiene. Devuelve si lo
+    /// ha conseguido. Solo hay puestos reales: si no queda ninguno libre, sigue sin.
+    pub fn assign_seat(&mut self, i: usize) -> bool {
+        let age = self.c_age[i];
+        let school = if (ADULT_AGE..RETIRE_AGE).contains(&age) {
+            false
+        } else if (4..ADULT_AGE).contains(&age) {
+            true
+        } else {
+            return false;
+        };
+        let b = self.find_free_seat(self.c_home[i], school);
+        if b == NONE {
+            return false;
+        }
+        self.b_used[b as usize] += 1;
+        self.c_job[i] = b;
+        self.c_job_hex[i] = self.hex;
+        true
+    }
+
+    /// Vivienda libre más cercana al punto de entrada, si hay alguna.
+    pub fn find_free_home(&self) -> u32 {
+        let w = self.roads.w;
+        let (gx, gy) = (self.gateway % w, self.gateway / w);
+        let mut best = NONE;
+        let mut best_d = u32::MAX;
+        for b in 0..self.num_buildings() {
+            if self.b_kind[b] == BuildingKind::Residential as u8
+                && self.b_used[b] < self.b_capacity[b]
+            {
+                let d = (b as u32 % w).abs_diff(gx) + (b as u32 / w).abs_diff(gy);
+                if d < best_d {
+                    best = b as u32;
+                    best_d = d;
+                }
+            }
+        }
+        best
+    }
+
+    /// Crea un hogar de inmigrantes en la vivienda `home`. Llegan con sus ahorros (dinero
+    /// de fuera del mundo) y buscan trabajo y colegio reales. Devuelve los nuevos huecos.
+    /// Con `need_job`, no viene nadie si no hay al menos un puesto libre para un adulto.
+    pub fn add_household(&mut self, home: u32, rng: &mut Rng, need_job: bool) -> Vec<usize> {
+        let size = match rng.below(100) {
+            0..=29 => 1,
+            30..=59 => 2,
+            60..=79 => 3,
+            80..=94 => 4,
+            _ => 5,
+        };
+        let adults = if size == 1 || (size == 2 && rng.chance(0.2)) {
+            1
+        } else {
+            2
+        };
+        let elderly = rng.chance(0.15);
+        if need_job && !elderly && self.find_free_seat(home, false) == NONE {
+            return Vec::new();
+        }
+        let household = self.next_household;
+        self.next_household += 1;
+        self.b_used[home as usize] += 1;
+        let mut out = Vec::with_capacity(size);
+        for k in 0..size {
+            self.push_empty_slot();
+            let i = self.c_gid.len() - 1;
+            let age = if k < adults {
+                if elderly {
+                    rng.range(67, 85)
+                } else {
+                    rng.range(20, 60)
+                }
+            } else {
+                rng.range(0, 17)
+            } as u8;
+            self.c_gid[i] = gid(self.hex, i as u32);
+            self.c_flags[i] = 0;
+            self.c_home[i] = home;
+            self.c_home_hex[i] = self.hex;
+            self.c_household[i] = household;
+            self.c_age[i] = age;
+            self.c_hunger[i] = 60;
+            self.c_energy[i] = 255;
+            self.c_fun[i] = 128;
+            self.c_loc[i] = home;
+            self.c_wake_min[i] = rng.range(5 * 60 + 30, 9 * 60) as u16;
+            self.c_traits[i] = rng.next_u64() as u32;
+            if age >= ADULT_AGE {
+                let savings = rng.range(50_000, 500_000) as i64;
+                self.c_money[i] = savings;
+                self.external_net += savings;
+            }
+            self.assign_seat(i);
+            out.push(i);
+        }
+        out
+    }
+
+    /// Cada pocos minutos: los residentes presentes sin trabajo o sin colegio buscan uno.
+    pub fn match_seats(&mut self) -> u32 {
+        let mut n = 0;
+        for i in 0..self.num_citizens() {
+            if self.c_flags[i] == 0
+                && self.c_job[i] == NONE
+                && self.c_age[i] >= 4
+                && self.c_age[i] < RETIRE_AGE
+            {
+                n += self.assign_seat(i) as u32;
+            }
+        }
+        n
+    }
+
+    /// Un pueblo: una calle desde el punto de entrada, unas casas, un comercio y una
+    /// oficina, y unos pocos vecinos. El resto del hexágono es terreno por construir.
+    fn generate_small(p: &CityParams) -> (City, GenReport) {
+        let mut rng = Rng::new(hash3(p.seed, p.hex as u64, 0));
+        let side = ((p.citizens as f64 / 30.0).sqrt().ceil() as u32).max(24);
+        let mut c = City::empty(p.seed, p.hex, side);
+        let y0 = side / 2;
+        // Calle principal desde el punto de entrada y una transversal.
+        let mut edges = Vec::new();
+        for x in 0..10 {
+            edges.push(
+                c.roads
+                    .edge_between(c.roads.node(x, y0), c.roads.node(x + 1, y0))
+                    .unwrap(),
+            );
+        }
+        for y in y0 - 2..y0 + 2 {
+            edges.push(
+                c.roads
+                    .edge_between(c.roads.node(5, y), c.roads.node(5, y + 1))
+                    .unwrap(),
+            );
+        }
+        c.roads.build_edges(&edges);
+        // En la rejilla cada edificio ocupa un cruce: estos están sobre la calle principal.
+        let start: [(u32, BuildingKind); 6] = [
+            (2, BuildingKind::Residential),
+            (3, BuildingKind::Residential),
+            (4, BuildingKind::Residential),
+            (6, BuildingKind::Shop),
+            (7, BuildingKind::Office),
+            (8, BuildingKind::Residential),
+        ];
+        let mut report = GenReport {
+            buildings_by_kind: [0; NUM_KINDS],
+            housing_units: 0,
+            occupied_units: 0,
+            households: 0,
+            adults_of_working_age: 0,
+            employed: 0,
+            children: 0,
+            schooled: 0,
+            retired: 0,
+        };
+        for &(x, kind) in &start {
+            let n = c.roads.node(x, y0);
+            c.b_kind[n as usize] = kind as u8;
+            c.finish_building(n);
+            report.buildings_by_kind[kind as usize] += 1;
+        }
+        // Subvención inicial del gobierno: viene de fuera del mundo.
+        const GRANT: i64 = 500_000 * 100;
+        c.treasury += GRANT;
+        c.external_net += GRANT;
+        // Los primeros vecinos: inmigrantes llegados de fuera del mapa.
+        for _ in 0..3 {
+            let home = c.find_free_home();
+            if home == NONE {
+                break;
+            }
+            c.add_household(home, &mut rng, true);
+        }
+        report.households = c.next_household;
+        for i in 0..c.num_citizens() {
+            let a = c.c_age[i];
+            if (ADULT_AGE..RETIRE_AGE).contains(&a) {
+                report.adults_of_working_age += 1;
+                report.employed += (c.c_job[i] != NONE) as u32;
+            } else if a >= RETIRE_AGE {
+                report.retired += 1;
+            } else if a >= 4 {
+                report.children += 1;
+                report.schooled += (c.c_job[i] != NONE) as u32;
+            }
+        }
+        report.housing_units = (0..c.num_buildings())
+            .filter(|&b| c.b_kind[b] == 0)
+            .map(|b| c.b_capacity[b] as u64)
+            .sum();
+        report.occupied_units = c.next_household as u64;
+        (c, report)
     }
 }

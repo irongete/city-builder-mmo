@@ -65,6 +65,7 @@ fn params(cities: u32, per_city: u32, workers: u32) -> WorldParams {
         rebalance_every_s: 0,
         size_variation: 0.5,
         record_trips: false,
+        small_start: false,
     }
 }
 

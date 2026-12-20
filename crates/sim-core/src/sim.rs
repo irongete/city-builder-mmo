@@ -113,6 +113,7 @@ pub struct SimStats {
     pub exits: u64,
     pub entries: u64,
     pub duplicates_ignored: u64,
+    pub immigrants: u64,
     pub tourist_trips: u64,
     pub sales: i64,
     pub taxes: i64,
@@ -134,6 +135,8 @@ pub struct Sim {
     /// Si alguien está mirando la ciudad, se guardan los viajes con su ruta.
     pub record_trips: bool,
     pub trips_out: Vec<TripOut>,
+    /// La ciudad ha cambiado (obras, calles): hay que volver a mandar el plano.
+    pub layout_dirty: bool,
     buf: Vec<u32>,
 }
 
@@ -174,6 +177,7 @@ impl Sim {
             outbox: Vec::new(),
             record_trips: false,
             trips_out: Vec::new(),
+            layout_dirty: false,
             buf: Vec::new(),
         }
     }
@@ -227,6 +231,14 @@ impl Sim {
             if self.congestion_refresh > 0 && t > 0 && t % self.congestion_refresh == 0 {
                 self.city.roads.refresh_congestion(self.congestion_refresh);
             }
+            if self.city.growth {
+                if t % MINUTE == 0 && !self.city.pending_builds.is_empty() {
+                    self.finish_builds(t);
+                }
+                if t > 0 && t % crate::build::GROWTH_TICK_S == 0 {
+                    self.growth_tick(t);
+                }
+            }
         }
         self.buf = buf;
         self.stats.sim_wall += t0.elapsed();
@@ -253,7 +265,7 @@ impl Sim {
         city.c_last_update[i] = t;
     }
 
-    fn travel(&mut self, c: u32, t: GameTime, from: u32, to: u32, arrive: Action) {
+    pub(crate) fn travel(&mut self, c: u32, t: GameTime, from: u32, to: u32, arrive: Action) {
         let secs = self.city.roads.route(from, to);
         if self.record_trips && from != to {
             self.trips_out.push(TripOut {

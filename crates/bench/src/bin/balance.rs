@@ -19,6 +19,7 @@ fn params(cities: u32, per_city: u32, workers: u32, rebalance: bool) -> WorldPar
         rebalance_every_s: if rebalance { HOUR } else { 0 },
         size_variation: 0.5,
         record_trips: false,
+        small_start: false,
     }
 }
 

@@ -145,6 +145,7 @@ impl App {
                 h,
                 gateway,
                 kinds,
+                ..
             } => {
                 self.layouts.insert(
                     hex,

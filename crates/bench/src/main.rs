@@ -61,6 +61,7 @@ fn main() {
         citizens,
         seed,
         hex: 0,
+        small: false,
     });
     let gen = t0.elapsed();
     let nc = city.num_citizens();

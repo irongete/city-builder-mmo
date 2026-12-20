@@ -3,17 +3,25 @@
 //!
 //! Uso: cargo run --release -p server -- [--cities 3] [--citizens 30000] [--workers 2]
 //!                                       [--speed 60] [--start 6.5] [--port 8080] [--web web]
+//!                                       [--big]
+//!
+//! Por defecto cada ciudad empieza como un pueblo de unos 10 vecinos y crece con lo que
+//! se construye desde el navegador. `--citizens` es entonces el tamaño máximo del terreno.
+//! Con `--big` las ciudades ya empiezan hechas, como en el paso 4.
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
-use protocol::{decode, encode, CityInfo, CityStats, ClientMsg, ServerMsg, Trip};
+use protocol::{decode, encode, CityInfo, CityStats, ClientMsg, Order, ServerMsg, Trip};
+use sim_core::build;
+use sim_core::city::BuildingKind;
 use sim_core::time::{fmt, HOUR, MINUTE};
-use sim_core::world::{World, WorldParams};
+use sim_core::world::{CityLayout, World, WorldParams};
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
@@ -24,11 +32,45 @@ type Outgoing = Arc<(Option<u32>, Vec<u8>)>;
 
 struct Shared {
     hello: Mutex<ServerMsg>,
-    layouts: HashMap<u32, Vec<u8>>,
+    layouts: Mutex<HashMap<u32, Vec<u8>>>,
+    /// Órdenes de los jugadores hacia el hilo de simulación, con su canal de respuesta.
+    orders: Mutex<mpsc::Sender<PendingOrder>>,
     /// Viajes en curso por ciudad, para quien empieza a mirarla.
     active: Mutex<HashMap<u32, Vec<Trip>>>,
     last_stats: Mutex<Option<Vec<u8>>>,
     tx: broadcast::Sender<Outgoing>,
+}
+
+struct PendingOrder {
+    hex: u32,
+    order: Order,
+    reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+}
+
+fn layout_msg(l: CityLayout) -> Vec<u8> {
+    encode(&ServerMsg::Layout {
+        hex: l.hex,
+        w: l.w,
+        h: l.h,
+        gateway: l.gateway,
+        kinds: l.kinds,
+        roads: l.roads,
+    })
+}
+
+fn to_core(o: &Order) -> Option<build::Order> {
+    Some(match *o {
+        Order::Road { from, to } => build::Order::Road { from, to },
+        Order::Zone { node, kind } => {
+            if kind > 3 {
+                return None;
+            }
+            build::Order::Zone {
+                node,
+                kind: BuildingKind::from_u8(kind),
+            }
+        }
+    })
 }
 
 struct Args {
@@ -39,6 +81,8 @@ struct Args {
     start_h: f32,
     port: u16,
     web: String,
+    /// Ciudades grandes ya hechas (como en el paso 4) en vez de pueblos que crecen.
+    big: bool,
 }
 
 fn args() -> Args {
@@ -50,11 +94,17 @@ fn args() -> Args {
         start_h: 6.5,
         port: 8080,
         web: "web".into(),
+        big: false,
     };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
-    while i + 1 < v.len() {
-        let val = &v[i + 1];
+    while i < v.len() {
+        if v[i] == "--big" {
+            a.big = true;
+            i += 1;
+            continue;
+        }
+        let val = v.get(i + 1).expect("falta el valor de una opción");
         match v[i].as_str() {
             "--cities" => a.cities = val.parse().expect("--cities"),
             "--citizens" => a.citizens = val.parse().expect("--citizens"),
@@ -85,33 +135,28 @@ fn main() {
         rebalance_every_s: HOUR,
         size_variation: 0.4,
         record_trips: true,
+        small_start: !a.big,
     };
     println!("Generando {} ciudades...", a.cities);
     let mut world = World::new(params);
     let start = (a.start_h * HOUR as f32) as u32;
     world.run_until(start);
     world.trips.clear();
+    world.dirty_layouts.clear();
     let mut layouts = HashMap::new();
     let mut cities = Vec::new();
+    let rep = world.report();
     for hex in 0..a.cities {
         let l = world.layout(hex);
         cities.push(CityInfo {
             hex,
             w: l.w,
             h: l.h,
-            population: world.params.city_size(hex),
+            population: rep[hex as usize].residents as u32,
         });
-        layouts.insert(
-            hex,
-            encode(&ServerMsg::Layout {
-                hex,
-                w: l.w,
-                h: l.h,
-                gateway: l.gateway,
-                kinds: l.kinds,
-            }),
-        );
+        layouts.insert(hex, layout_msg(l));
     }
+    let (otx, orx) = mpsc::channel::<PendingOrder>();
     let (tx, _) = broadcast::channel::<Outgoing>(1024);
     let shared = Arc::new(Shared {
         hello: Mutex::new(ServerMsg::Hello {
@@ -119,7 +164,8 @@ fn main() {
             speed: a.speed,
             time: world.now,
         }),
-        layouts,
+        layouts: Mutex::new(layouts),
+        orders: Mutex::new(otx),
         active: Mutex::new(HashMap::new()),
         last_stats: Mutex::new(None),
         tx,
@@ -128,7 +174,7 @@ fn main() {
     // Hilo de simulación: un paso de 60 s de juego cada 60/speed segundos reales.
     let sh = shared.clone();
     let speed = a.speed;
-    std::thread::spawn(move || simulate(world, sh, speed));
+    std::thread::spawn(move || simulate(world, sh, speed, orx));
 
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async move {
@@ -143,13 +189,22 @@ fn main() {
     });
 }
 
-fn simulate(mut world: World, sh: Arc<Shared>, speed: f32) {
+fn simulate(mut world: World, sh: Arc<Shared>, speed: f32, orders: mpsc::Receiver<PendingOrder>) {
     let step_real = Duration::from_secs_f32(world.params.step_s as f32 / speed);
     let mut next = Instant::now();
     let mut n = 0u64;
     loop {
         world.step();
         let now = world.now;
+        // Planos que han cambiado (obras terminadas, calles, solares nuevos).
+        let mut dirty = std::mem::take(&mut world.dirty_layouts);
+        dirty.sort_unstable();
+        dirty.dedup();
+        for hex in dirty {
+            let bytes = layout_msg(world.layout(hex));
+            sh.layouts.lock().unwrap().insert(hex, bytes.clone());
+            let _ = sh.tx.send(Arc::new((Some(hex), bytes)));
+        }
         // Viajes nuevos, por ciudad.
         let mut by_hex: HashMap<u32, Vec<Trip>> = HashMap::new();
         for (hex, t) in world.trips.drain(..) {
@@ -196,6 +251,12 @@ fn simulate(mut world: World, sh: Arc<Shared>, speed: f32) {
                     treasury_cents: r.treasury,
                     sales_cents: r.stats.sales,
                     worker: world.directory[&r.hex].0,
+                    residents: r.residents as u32,
+                    free_homes: r.free_homes as u32,
+                    free_jobs: r.free_jobs as u32,
+                    free_school_seats: r.free_school_seats as u32,
+                    unemployed: r.unemployed,
+                    immigrants: r.stats.immigrants as u32,
                 })
                 .collect();
             let bytes = encode(&ServerMsg::Stats { cities: stats });
@@ -211,11 +272,27 @@ fn simulate(mut world: World, sh: Arc<Shared>, speed: f32) {
         }
         n += 1;
         next += step_real;
-        let now_i = Instant::now();
-        if next > now_i {
-            std::thread::sleep(next - now_i);
-        } else {
-            next = now_i; // vamos tarde: no acumular retraso
+        // Mientras llega el siguiente paso, atender órdenes de los jugadores. Se aplican
+        // entre pasos, así que la simulación sigue siendo determinista.
+        loop {
+            let now_i = Instant::now();
+            if next <= now_i {
+                if now_i - next > step_real {
+                    next = now_i; // vamos tarde: no acumular retraso
+                }
+                break;
+            }
+            match orders.recv_timeout(next - now_i) {
+                Ok(o) => {
+                    let r = match to_core(&o.order) {
+                        Some(core) => world.order(o.hex, core),
+                        None => Err("Orden no válida".into()),
+                    };
+                    let _ = o.reply.send(r);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(next - now_i),
+            }
         }
     }
 }
@@ -240,10 +317,20 @@ async fn client(mut socket: WebSocket, sh: Arc<Shared>) {
             msg = socket.recv() => {
                 let Some(Ok(msg)) = msg else { break };
                 if let Message::Binary(b) = msg {
-                    if let Some(ClientMsg::Watch { hex }) = decode::<ClientMsg>(&b) {
-                        let Some(layout) = sh.layouts.get(&hex) else { continue };
+                    let m = decode::<ClientMsg>(&b);
+                    if let Some(ClientMsg::Order { hex, order }) = m {
+                        let (reply, rrx) = tokio::sync::oneshot::channel();
+                        let _ = sh.orders.lock().unwrap().send(PendingOrder { hex, order, reply });
+                        let r = rrx.await.unwrap_or_else(|_| Err("El servidor no responde".into()));
+                        let m = encode(&ServerMsg::OrderResult {
+                            ok: r.is_ok(),
+                            message: r.unwrap_or_else(|e| e),
+                        });
+                        if socket.send(Message::Binary(m.into())).await.is_err() { break; }
+                    } else if let Some(ClientMsg::Watch { hex }) = m {
+                        let Some(layout) = sh.layouts.lock().unwrap().get(&hex).cloned() else { continue };
                         watching = Some(hex);
-                        if socket.send(Message::Binary(layout.clone().into())).await.is_err() { break; }
+                        if socket.send(Message::Binary(layout.into())).await.is_err() { break; }
                         let trips = sh.active.lock().unwrap().get(&hex).cloned().unwrap_or_default();
                         let m = encode(&ServerMsg::Trips { hex, trips });
                         if socket.send(Message::Binary(m.into())).await.is_err() { break; }

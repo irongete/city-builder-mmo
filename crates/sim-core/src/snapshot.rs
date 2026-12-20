@@ -9,7 +9,7 @@ use crate::roads::Roads;
 use bytemuck::Pod;
 use std::time::{Duration, Instant};
 
-const MAGIC: &[u8; 8] = b"CBMMO\0v2";
+const MAGIC: &[u8; 8] = b"CBMMO\0v3";
 
 fn put<T: Pod>(out: &mut Vec<u8>, col: &[T]) {
     out.extend_from_slice(&(col.len() as u64).to_le_bytes());
@@ -45,9 +45,17 @@ pub fn save(city: &City, now: u32) -> (Vec<u8>, SnapshotReport) {
             now as u64,
             city.hex as u64,
             city.gateway as u64,
+            city.growth as u64,
+            city.next_household as u64,
         ],
     );
-    put(&mut raw, &[city.treasury]);
+    put(&mut raw, &[city.treasury, city.external_net]);
+    let pending: Vec<u32> = city
+        .pending_builds
+        .iter()
+        .flat_map(|&(t, b)| [t, b])
+        .collect();
+    put(&mut raw, &pending);
     put(&mut raw, city.roads.weights());
     put(&mut raw, city.roads.loads());
     put(&mut raw, city.roads.order());
@@ -119,7 +127,10 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
     let hdr: Vec<u64> = take(&raw, &mut p);
     let (seed, w, h, now) = (hdr[0], hdr[1] as u32, hdr[2] as u32, hdr[3] as u32);
     let (hex, gateway) = (hdr[4] as u32, hdr[5] as u32);
+    let (growth, next_household) = (hdr[6] != 0, hdr[7] as u32);
     let treasury: Vec<i64> = take(&raw, &mut p);
+    let pending: Vec<u32> = take(&raw, &mut p);
+    let pending_builds = pending.chunks(2).map(|c| (c[0], c[1])).collect();
     let weights: Vec<u32> = take(&raw, &mut p);
     let loads: Vec<u32> = take(&raw, &mut p);
     let order: Vec<u32> = take(&raw, &mut p);
@@ -199,6 +210,10 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
         c_seq,
         free_slots,
         seen,
+        growth,
+        pending_builds,
+        external_net: treasury[1],
+        next_household,
     };
     (
         city,
@@ -223,7 +238,9 @@ pub fn fingerprint(city: &City) -> u64 {
         }
         h
     }
-    let mut h = fold(city.seed, &[city.treasury]);
+    let mut h = fold(city.seed, &[city.treasury, city.external_net]);
+    h = fold(h, &city.b_kind);
+    h = fold(h, &city.b_capacity);
     h = fold(h, city.roads.weights());
     h = fold(h, &city.b_cash);
     h = fold(h, &city.b_visitors);
