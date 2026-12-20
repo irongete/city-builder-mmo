@@ -79,6 +79,60 @@ struct LayoutData {
     neighbors: Vec<u32>,
     /// Carretera hacia las ciudades vecinas: de la entrada hacia fuera del terreno.
     highway: Option<(V2, V2)>,
+    version: u32,
+}
+
+impl LayoutData {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        size: f32,
+        gateway: u32,
+        nodes: Vec<V2>,
+        edges: Vec<Edge>,
+        lots: Vec<Lot>,
+        neighbors: Vec<u32>,
+        version: u32,
+    ) -> Self {
+        let mut l = LayoutData {
+            size,
+            gateway,
+            nodes,
+            edges,
+            lots,
+            edge_of: HashMap::new(),
+            edge_len: Vec::new(),
+            neighbors,
+            highway: None,
+            version,
+        };
+        l.derive();
+        l
+    }
+
+    /// Datos que se calculan a partir del plano (al recibirlo o al aplicar cambios).
+    fn derive(&mut self) {
+        self.edge_of.clear();
+        self.edge_len.clear();
+        for (i, e) in self.edges.iter().enumerate() {
+            self.edge_of.insert((e.a, e.b), (i, false));
+            self.edge_of.insert((e.b, e.a), (i, true));
+            self.edge_len.push(geom::curve_len(
+                self.nodes[e.a as usize],
+                V2::new(e.ctrl[0], e.ctrl[1]),
+                self.nodes[e.b as usize],
+            ));
+        }
+        self.highway = highway_of(self.size, self.gateway, &self.lots, &self.neighbors);
+    }
+}
+
+/// Pone `x` en la posición `i`, alargando la lista si hace falta.
+fn set_at<T: Clone>(v: &mut Vec<T>, i: u32, x: T) {
+    let i = i as usize;
+    if i >= v.len() {
+        v.resize(i + 1, x.clone());
+    }
+    v[i] = x;
 }
 
 /// Largo de la carretera entre ciudades que se dibuja fuera del terreno (m).
@@ -290,36 +344,47 @@ fn network(mut view: ResMut<View>, mut tool: ResMut<ToolState>) {
                 edges,
                 lots,
                 neighbors,
+                version,
             } => {
                 if Some(hex) != view.hex {
                     continue;
                 }
                 let nodes: Vec<V2> = nodes.iter().map(|p| V2::new(p[0], p[1])).collect();
-                let mut edge_of = HashMap::new();
-                let mut edge_len = Vec::with_capacity(edges.len());
-                for (i, e) in edges.iter().enumerate() {
-                    edge_of.insert((e.a, e.b), (i, false));
-                    edge_of.insert((e.b, e.a), (i, true));
-                    edge_len.push(geom::curve_len(
-                        nodes[e.a as usize],
-                        V2::new(e.ctrl[0], e.ctrl[1]),
-                        nodes[e.b as usize],
-                    ));
-                }
-                let highway = highway_of(size, gateway, &lots, &neighbors);
-                view.layout = Some(LayoutData {
-                    size,
-                    gateway,
-                    nodes,
-                    edges,
-                    lots,
-                    edge_of,
-                    edge_len,
-                    neighbors,
-                    highway,
-                });
+                view.layout = Some(LayoutData::new(
+                    size, gateway, nodes, edges, lots, neighbors, version,
+                ));
                 view.dirty = true;
                 tool.painted.clear();
+            }
+            ServerMsg::LayoutDelta {
+                hex,
+                base,
+                version,
+                nodes,
+                edges,
+                lots,
+            } => {
+                if Some(hex) != view.hex {
+                    continue;
+                }
+                match view.layout.as_mut() {
+                    Some(l) if l.version == base => {
+                        for (i, p) in nodes {
+                            set_at(&mut l.nodes, i, V2::new(p[0], p[1]));
+                        }
+                        for (i, e) in edges {
+                            set_at(&mut l.edges, i, e);
+                        }
+                        for (i, x) in lots {
+                            set_at(&mut l.lots, i, x);
+                        }
+                        l.version = version;
+                        l.derive();
+                        view.dirty = true;
+                    }
+                    // Nos falta algún cambio: pedir el plano entero.
+                    _ => web::send(&ClientMsg::Watch { hex }),
+                }
             }
             ServerMsg::Trips { hex, trips } => {
                 if Some(hex) == view.hex {

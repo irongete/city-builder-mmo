@@ -48,35 +48,81 @@ struct PendingOrder {
     reply: tokio::sync::oneshot::Sender<Result<String, String>>,
 }
 
-fn layout_msg(l: CityLayout) -> Vec<u8> {
-    encode(&ServerMsg::Layout {
-        hex: l.hex,
-        size: l.size,
-        gateway: l.gateway,
-        nodes: l.nodes.iter().map(|p| [p.x, p.y]).collect(),
-        edges: l
-            .edges
-            .iter()
-            .map(|&(a, b, c, kind)| Edge {
-                a,
-                b,
-                ctrl: [c.x, c.y],
-                kind,
-            })
-            .collect(),
-        lots: l
-            .lots
-            .iter()
-            .map(|&(p, rot, kind, edge, t)| Lot {
-                pos: [p.x, p.y],
-                rot,
-                kind,
-                edge,
-                t,
-            })
-            .collect(),
-        neighbors: l.neighbors,
-    })
+/// Plano en el formato del protocolo, para mandarlo entero o compararlo con el anterior.
+#[derive(Clone)]
+struct SentLayout {
+    version: u32,
+    size: f32,
+    gateway: u32,
+    nodes: Vec<[f32; 2]>,
+    edges: Vec<Edge>,
+    lots: Vec<Lot>,
+    neighbors: Vec<u32>,
+}
+
+impl SentLayout {
+    fn new(l: CityLayout, version: u32) -> Self {
+        SentLayout {
+            version,
+            size: l.size,
+            gateway: l.gateway,
+            nodes: l.nodes.iter().map(|p| [p.x, p.y]).collect(),
+            edges: l
+                .edges
+                .iter()
+                .map(|&(a, b, c, kind)| Edge {
+                    a,
+                    b,
+                    ctrl: [c.x, c.y],
+                    kind,
+                })
+                .collect(),
+            lots: l
+                .lots
+                .iter()
+                .map(|&(p, rot, kind, edge, t)| Lot {
+                    pos: [p.x, p.y],
+                    rot,
+                    kind,
+                    edge,
+                    t,
+                })
+                .collect(),
+            neighbors: l.neighbors,
+        }
+    }
+
+    fn full(&self, hex: u32) -> Vec<u8> {
+        encode(&ServerMsg::Layout {
+            hex,
+            size: self.size,
+            gateway: self.gateway,
+            nodes: self.nodes.clone(),
+            edges: self.edges.clone(),
+            lots: self.lots.clone(),
+            neighbors: self.neighbors.clone(),
+            version: self.version,
+        })
+    }
+
+    /// Lo que ha cambiado de `self` a `new` (solo crece: nada se borra).
+    fn delta(&self, new: &SentLayout, hex: u32) -> Vec<u8> {
+        fn changed<T: Clone + PartialEq>(old: &[T], new: &[T]) -> Vec<(u32, T)> {
+            new.iter()
+                .enumerate()
+                .filter(|(i, x)| old.get(*i) != Some(*x))
+                .map(|(i, x)| (i as u32, x.clone()))
+                .collect()
+        }
+        encode(&ServerMsg::LayoutDelta {
+            hex,
+            base: self.version,
+            version: new.version,
+            nodes: changed(&self.nodes, &new.nodes),
+            edges: changed(&self.edges, &new.edges),
+            lots: changed(&self.lots, &new.lots),
+        })
+    }
 }
 
 fn to_core(o: &Order) -> Option<build::Order> {
@@ -184,6 +230,7 @@ fn main() {
     world.trips.clear();
     world.dirty_layouts.clear();
     let mut layouts = HashMap::new();
+    let mut sent = HashMap::new();
     let mut cities = Vec::new();
     let rep = world.report();
     for hex in 0..a.cities {
@@ -193,7 +240,9 @@ fn main() {
             size: l.size,
             population: rep[hex as usize].residents as u32,
         });
-        layouts.insert(hex, layout_msg(l));
+        let s = SentLayout::new(l, 1);
+        layouts.insert(hex, s.full(hex));
+        sent.insert(hex, s);
     }
     let (otx, orx) = mpsc::channel::<PendingOrder>();
     let (tx, _) = broadcast::channel::<Outgoing>(1024);
@@ -213,7 +262,7 @@ fn main() {
     // Hilo de simulación: un paso de 60 s de juego cada 60/speed segundos reales.
     let sh = shared.clone();
     let speed = a.speed;
-    std::thread::spawn(move || simulate(world, sh, speed, orx));
+    std::thread::spawn(move || simulate(world, sh, speed, orx, sent));
 
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async move {
@@ -228,7 +277,13 @@ fn main() {
     });
 }
 
-fn simulate(mut world: World, sh: Arc<Shared>, speed: f32, orders: mpsc::Receiver<PendingOrder>) {
+fn simulate(
+    mut world: World,
+    sh: Arc<Shared>,
+    speed: f32,
+    orders: mpsc::Receiver<PendingOrder>,
+    mut sent: HashMap<u32, SentLayout>,
+) {
     let step_real = Duration::from_secs_f32(world.params.step_s as f32 / speed);
     let mut next = Instant::now();
     let mut n = 0u64;
@@ -240,9 +295,14 @@ fn simulate(mut world: World, sh: Arc<Shared>, speed: f32, orders: mpsc::Receive
         dirty.sort_unstable();
         dirty.dedup();
         for hex in dirty {
-            let bytes = layout_msg(world.layout(hex));
-            sh.layouts.lock().unwrap().insert(hex, bytes.clone());
-            let _ = sh.tx.send(Arc::new((Some(hex), bytes)));
+            // A quien ya mira la ciudad solo se le mandan los cambios; el plano entero
+            // queda guardado para quien llegue después.
+            let old = &sent[&hex];
+            let new = SentLayout::new(world.layout(hex), old.version + 1);
+            let delta = old.delta(&new, hex);
+            sh.layouts.lock().unwrap().insert(hex, new.full(hex));
+            let _ = sh.tx.send(Arc::new((Some(hex), delta)));
+            sent.insert(hex, new);
         }
         // Viajes nuevos, por ciudad.
         let mut by_hex: HashMap<u32, Vec<Trip>> = HashMap::new();

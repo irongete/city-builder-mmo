@@ -159,6 +159,19 @@ pub enum ServerMsg {
         lots: Vec<Lot>,
         /// Ciudades vecinas, unidas por la carretera que sale de la entrada.
         neighbors: Vec<u32>,
+        /// Versión del plano: los cambios (`LayoutDelta`) parten de una versión concreta.
+        version: u32,
+    },
+    /// Cambios del plano desde la versión `base`: cruces, tramos y solares nuevos o
+    /// cambiados, por índice (nunca se borran; los demolidos cambian de tipo). Si el
+    /// cliente no tiene la versión `base`, debe pedir el plano entero con `Watch`.
+    LayoutDelta {
+        hex: u32,
+        base: u32,
+        version: u32,
+        nodes: Vec<(u32, [f32; 2])>,
+        edges: Vec<(u32, Edge)>,
+        lots: Vec<(u32, Lot)>,
     },
     /// Respuesta a una orden de este cliente.
     OrderResult {

@@ -27,6 +27,15 @@ struct Layout {
     nodes: Vec<[f32; 2]>,
     edges: Vec<Edge>,
     lots: Vec<Lot>,
+    version: u32,
+}
+
+fn set_at<T: Clone>(v: &mut Vec<T>, i: u32, x: T) {
+    let i = i as usize;
+    if i >= v.len() {
+        v.resize(i + 1, x.clone());
+    }
+    v[i] = x;
 }
 
 struct App {
@@ -147,6 +156,7 @@ impl App {
                 nodes,
                 edges,
                 lots,
+                version,
                 ..
             } => {
                 self.layouts.insert(
@@ -157,9 +167,32 @@ impl App {
                         nodes,
                         edges,
                         lots,
+                        version,
                     },
                 );
             }
+            ServerMsg::LayoutDelta {
+                hex,
+                base,
+                version,
+                nodes,
+                edges,
+                lots,
+            } => match self.layouts.get_mut(&hex) {
+                Some(l) if l.version == base => {
+                    for (i, p) in nodes {
+                        set_at(&mut l.nodes, i, p);
+                    }
+                    for (i, e) in edges {
+                        set_at(&mut l.edges, i, e);
+                    }
+                    for (i, x) in lots {
+                        set_at(&mut l.lots, i, x);
+                    }
+                    l.version = version;
+                }
+                _ => self.send(&ClientMsg::Watch { hex }),
+            },
             ServerMsg::Trips { hex, mut trips } => {
                 if Some(hex) == self.watching {
                     self.trips.append(&mut trips);

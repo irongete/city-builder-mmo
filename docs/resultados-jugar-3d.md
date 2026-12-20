@@ -92,6 +92,21 @@ desactiva el enganche.
   vecino porque no queda casa; comercio = ratos de ocio que no encontraron tienda (llena,
   ninguna o sin dinero); trabajo = parados sin ningún puesto libre.
 
+- **Parques.** Cuestan 10.000 € y 50 € al día. Un vecino sin hambre a veces prefiere pasear
+  por un parque a menos de 600 m (gratis) en vez de ir de tiendas, y las familias que llegan
+  prefieren casas con parque cerca. Demanda: vecinos sin parque a distancia de paseo.
+- **Bomberos e incendios reales.** El parque de bomberos cuesta 40.000 € y da 12-20 puestos
+  cuyos sueldos pone la ciudad (más 100 € al día). Cada edificio puede arder (de media una vez
+  cada 300 días). Si hay bomberos con plantilla a menos de 1,5 km, van por la calle y lo
+  apagan; si no, el edificio se pierde y sus vecinos se mudan o se van. En el test, la ciudad
+  con bomberos apagó 6 de 7 incendios y la que no tenía perdió los 6.
+- **Carretera entre ciudades.** Desde la entrada sale una carretera hacia las vecinas, con un
+  cartel que dice a cuáles lleva y cuánta gente sale y llega. Los viajes a otra ciudad se ven
+  saliendo por esa carretera y llegando por la de la otra.
+- **Solo cambios del plano.** Quien ya mira una ciudad recibe solo lo que ha cambiado (cruces,
+  tramos y solares por índice, con número de versión); si le falta una versión, pide el plano
+  entero. Quien llega nuevo recibe el plano entero.
+
 ## Qué hay en el cliente (`crates/client3d`)
 
 - Bevy 0.20 compilado a wasm, con WebGL2 (funciona en cualquier navegador moderno).
@@ -121,6 +136,22 @@ ajusta el tamaño. El catálogo se lee al cargar la página: no hace falta recom
 
 Los iconos de la barra son `<img>` en `web/index.html` (ahora vacíos) y los colores del panel
 están en `web/theme.css`.
+
+
+**Calles.** Cada estilo de `roads` en el catálogo admite, además de colores:
+- `texture` y `sidewalk_texture`: imágenes que se repiten a lo largo de la calle cada
+  `texture_length_m` metros (el ancho de la imagen va de acera a acera). Vienen de ejemplo
+  `textures/calzada.png`, `textures/avenida.png` y `textures/acera.png`.
+- `segment`: una pieza glTF (`mesh`, `material`, `length_m`) modelada con x de lado a lado,
+  y hacia arriba y z a lo largo (de 0 a `length_m`). Se repite y se dobla siguiendo cada
+  curva. Hay un ejemplo en `models/ejemplo_bulevar.gltf`: en el catálogo, renombra
+  `_segment` a `segment` en la avenida para verlo.
+- `junction`: una forma (caja o modelo) que se pone en cada cruce.
+
+Las formas de relleno admiten `parts`: cajas extra con `offset` (árboles del parque,
+torre de los bomberos), para que el relleno sea legible hasta que llegue el arte de verdad.
+
+![Calles con textura](captura-3d-texturas.png)
 
 ## Números
 
