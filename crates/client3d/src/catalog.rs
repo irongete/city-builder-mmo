@@ -65,6 +65,9 @@ pub struct Part {
     pub round: bool,
     #[serde(default)]
     pub tilt_deg: f32,
+    /// Fracción de ancho y fondo conservada en la cara superior.
+    #[serde(default)]
+    pub top: Option<[f32; 2]>,
     #[serde(default = "default_box")]
     pub r#box: [f32; 3],
     #[serde(default = "default_color")]

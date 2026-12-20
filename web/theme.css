@@ -134,3 +134,12 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
   #owner { bottom: 224px; left: 12px; max-width: 250px; transform: none; }
   #hud { max-height: 32vh; overflow-y: auto; }
 }
+
+/* El resumen permanece visible aunque se actualicen los datos de la simulación. */
+.panel summary { cursor: pointer; color: var(--accent); font-weight: 600; padding: 5px 0; }
+.panel summary:hover { color: white; }
+#hud details { margin-top: 6px; border-top: 1px solid var(--panel-border); }
+#hud:not(:has(details[open])) tr:nth-child(n+3) { display: none; }
+#budget:not(:has(details[open])) { min-width: 230px; }
+#budget details { border-bottom: 1px solid var(--panel-border); margin-bottom: 10px; }
+#budget .demand span { width: 76px; }

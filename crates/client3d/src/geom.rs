@@ -233,8 +233,10 @@ pub fn terrain_mesh(
             // Variación suave en coordenadas mundiales, también en mapas planos.
             let x = x0 + i as f32 * cell;
             let z = x0 + j as f32 * cell;
-            let light =
-                0.94 + 0.06 * (x * 0.017 + z * 0.009).sin() + 0.04 * (z * 0.031 - x * 0.013).cos();
+            let light = 0.88
+                + 0.13 * (x * 0.057 + z * 0.019).sin()
+                + 0.09 * (z * 0.11 - x * 0.043).cos()
+                + 0.08 * (x * 0.24 + z * 0.16).sin();
             col.push([c[0] * light, c[1] * light, c[2] * light, 1.0]);
         }
     }

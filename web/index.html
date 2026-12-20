@@ -9,12 +9,14 @@
 <body>
 <canvas id="game" tabindex="0"></canvas>
 <div id="status">Cargando…</div>
-<div id="hud" class="panel"><div class="time">Conectando…</div></div>
+<div id="hud" class="panel"><div id="hud-data"><div class="time">Conectando…</div></div>
+  <details><summary>Estadísticas de la ciudad</summary></details>
+</div>
 <div id="account" class="panel"></div>
 <div id="cities" class="panel"></div>
 <div id="owner" class="panel" style="display:none"></div>
 <div id="budget" class="panel">
-  <div class="title">Presupuesto</div>
+  <details><summary class="title">Presupuesto</summary>
   <table>
     <tr class="head"><td></td><td></td><td>Hoy</td><td>Ayer</td></tr>
     <tr><td>Impuesto sobre la renta</td><td class="tax"><button data-act="income-">−</button><span id="tax-income">10 %</span><button data-act="income+">+</button></td><td id="b0t"></td><td id="b0y"></td></tr>
@@ -28,6 +30,7 @@
     <tr><td>Sanidad</td><td></td><td id="b7t"></td><td id="b7y"></td></tr>
     <tr class="total"><td>Balance</td><td></td><td id="btt"></td><td id="bty"></td></tr>
   </table>
+  </details>
   <div class="title">Demanda</div>
   <div class="demand" title="Puestos de trabajo que esperan vecino porque no hay casa libre"><span>Viviendas</span><div class="bar"><i id="d-homes"></i></div><small id="d-homes-n"></small></div>
   <div class="demand" title="Ratos de ocio que no encontraron tienda (llena, ninguna cerca o sin dinero)"><span>Comercio</span><div class="bar"><i id="d-shops"></i></div><small id="d-shops-n"></small></div>

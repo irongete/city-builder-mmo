@@ -263,8 +263,8 @@ impl Default for Rig {
     fn default() -> Self {
         Rig {
             focus: Vec2::ZERO,
-            yaw: 0.6,
-            pitch: 0.75,
+            yaw: 3.75,
+            pitch: 0.65,
             dist: 700.0,
             centered: false,
         }
@@ -369,15 +369,21 @@ fn setup(mut commands: Commands) {
     commands.spawn((
         DirectionalLight {
             color: Color::srgb(1.0, 0.94, 0.84),
-            illuminance: 11_000.0,
+            illuminance: 11_200.0,
             shadow_maps_enabled: true,
             ..default()
         },
-        Transform::from_xyz(480.0, 650.0, 320.0).looking_at(Vec3::ZERO, Vec3::Y),
+        bevy::light::CascadeShadowConfigBuilder {
+            first_cascade_far_bound: 55.0,
+            maximum_distance: 300.0,
+            ..default()
+        }
+        .build(),
+        Transform::from_xyz(510.0, 590.0, -425.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     commands.insert_resource(GlobalAmbientLight {
-        color: Color::WHITE,
-        brightness: 800.0,
+        color: Color::srgb(0.82, 0.91, 1.0),
+        brightness: 710.0,
         ..default()
     });
 }
@@ -867,7 +873,23 @@ enum Shape {
 // Una sola malla por variante. Los colores de vértice de Bevy son lineales.
 fn painted(mut mesh: Mesh, tint: &str) -> Mesh {
     let rgba = color(tint, 1.0).to_linear().to_f32_array();
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![rgba; mesh.count_vertices()]);
+    // Gradiente de sombra desde el pie de cada volumen hasta el alero.
+    let mut colors = vec![rgba; mesh.count_vertices()];
+    if let Some(bevy::mesh::VertexAttributeValues::Float32x3(points)) =
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+    {
+        let (lo, hi) = points.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+            (lo.min(p[1]), hi.max(p[1]))
+        });
+        let depth = (hi - lo).max(0.01);
+        for (p, c) in points.iter().zip(&mut colors) {
+            let shade = 1.0 - 0.52 * ((hi - p[1]) / depth) * (depth / 2.0).min(1.0);
+            c[0] *= shade;
+            c[1] *= shade;
+            c[2] *= 0.15 + shade * 0.85;
+        }
+    }
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     mesh
 }
 
@@ -886,7 +908,28 @@ fn shape(
                 let [x, y, z] = part.offset;
                 let [a, b, c] = part.r#box;
                 let piece = if part.round {
-                    Sphere::new(0.5).mesh().ico(1).unwrap()
+                    // Caras independientes para que las copas conserven sus facetas.
+                    let mut crown = Sphere::new(0.5).mesh().ico(0).unwrap();
+                    crown.duplicate_vertices();
+                    crown.compute_flat_normals();
+                    crown.insert_indices(bevy::mesh::Indices::U32(
+                        (0..crown.count_vertices() as u32).collect(),
+                    ));
+                    crown
+                } else if let Some([sx, sz]) = part.top {
+                    let mut roof = Mesh::from(Cuboid::default());
+                    if let Some(bevy::mesh::VertexAttributeValues::Float32x3(points)) =
+                        roof.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+                    {
+                        for [x, y, z] in points {
+                            if *y > 0.0 {
+                                *x *= sx;
+                                *z *= sz;
+                            }
+                        }
+                    }
+                    roof.compute_normals();
+                    roof
                 } else {
                     Cuboid::default().into()
                 };
@@ -925,6 +968,83 @@ fn place(commands: &mut Commands, s: &Shape, p: V2, y: f32, rot: f32, extra: imp
                 CityPart,
                 extra,
             ));
+        }
+    }
+}
+
+/// Grupos decorativos en las inmediaciones de las calles. La cuadrícula sólo
+/// existe durante el redibujado y nunca interviene en la colocación de solares.
+fn plant_groves(
+    commands: &mut Commands,
+    l: &LayoutData,
+    nodes: &[V2],
+    highway: Option<&Edge>,
+    groves: &[Shape],
+) {
+    const CELL: f32 = 12.0;
+    let cell = |p: V2| (p / CELL).floor().as_ivec2();
+    let mut blocked = HashSet::new();
+    let mut strips = HashSet::new();
+    for lot in &l.lots {
+        if lot.kind & !kind::FLAGS != kind::VOID {
+            blocked.insert(cell(V2::from_array(lot.pos)));
+        }
+    }
+    for e in l
+        .edges
+        .iter()
+        .filter(|e| e.kind != kind::DEAD_ROAD)
+        .chain(highway)
+    {
+        let (a, c, b) = (
+            nodes[e.a as usize],
+            V2::from_array(e.ctrl),
+            nodes[e.b as usize],
+        );
+        let steps = ((a.distance(c) + c.distance(b)) / 5.0).ceil().max(1.0) as usize;
+        for i in 0..=steps {
+            let p = cell(bezier(a, c, b, i as f32 / steps as f32));
+            blocked.insert(p);
+            strips.insert(p.div_euclid(IVec2::splat(6)));
+        }
+    }
+    let mut regions = HashSet::new();
+    for strip in strips {
+        for x in -1..=1 {
+            for z in -1..=1 {
+                regions.insert(strip + IVec2::new(x, z));
+            }
+        }
+    }
+    for region in regions {
+        let mut seed =
+            (region.x as u32).wrapping_mul(73856093) ^ (region.y as u32).wrapping_mul(19349663);
+        let mut random = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / 16777216.0
+        };
+        for _ in 0..5 {
+            let p = (region.as_vec2() + V2::new(random(), random())) * (6.0 * CELL);
+            let rot = random() * std::f32::consts::TAU;
+            let pick = (random() * groves.len() as f32) as usize;
+            if p.min_element() < 0.0 || p.max_element() > l.size {
+                continue;
+            }
+            let key = cell(p);
+            if (-2..=2).any(|x| (-2..=2).any(|z| blocked.contains(&(key + IVec2::new(x, z))))) {
+                continue;
+            }
+            let h = l.terrain.height(p.x, p.y);
+            if l.terrain.relief
+                && (h < WATER_LEVEL + 2.0
+                    || [V2::X, V2::Y, -V2::X, -V2::Y].iter().any(|d| {
+                        let q = p + *d * 7.0;
+                        (l.terrain.height(q.x, q.y) - h).abs() > 1.3
+                    }))
+            {
+                continue;
+            }
+            place(commands, &groves[pick], p, h - 0.8, rot, ());
         }
     }
 }
@@ -1270,11 +1390,14 @@ fn rebuild_city(
                 .collect(),
         );
     }
+    if let Some(groves) = variants.get("grove").filter(|v| !v.is_empty()) {
+        plant_groves(&mut commands, l, nodes, hw_edge.as_ref(), groves);
+    }
     let construction = shape(&cat.construction, &assets, &mut meshes, &mut mats);
     let flames = shape(&cat.fire, &assets, &mut meshes, &mut mats);
     let empty = shape(&cat.empty_lot, &assets, &mut meshes, &mut mats);
     let show_empty = matches!(tool.tool, Tool::Zone(_));
-    for (i, lot) in l.lots.iter().enumerate() {
+    for lot in &l.lots {
         let k = lot.kind & !kind::FLAGS;
         let p = V2::new(lot.pos[0], lot.pos[1]);
         if k == kind::VOID {
@@ -1321,33 +1444,64 @@ fn rebuild_city(
             names.get(k as usize).copied().unwrap_or("residential")
         };
         if let Some(v) = variants.get(name).filter(|v| !v.is_empty()) {
-            // Variante fija por solar, para que no cambie al redibujar.
-            let pick = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 33;
-            place(
-                &mut commands,
-                &v[pick as usize % v.len()],
-                p,
-                ground,
-                lot.rot,
-                (),
-            );
+            // Las parcelas miden 20 m. Alternar a lo largo de la calle sin
+            // depender del orden de construcción ni del índice del servidor.
+            // En diagonales descendentes x+z es constante. Usar la otra
+            // diagonal si la fachada apunta hacia el primer o tercer cuadrante.
+            let (sin, cos) = lot.rot.sin_cos();
+            let along = if sin * cos > 0.01 {
+                p.x - p.y
+            } else {
+                p.x + p.y
+            };
+            let pick = ((along / 20.0).round() as i32 - 2).rem_euclid(v.len() as i32) as usize;
+            place(&mut commands, &v[pick], p, ground, lot.rot, ());
         }
     }
 
     if !rig.centered {
-        // Encuadrar lo construido.
-        let pts: Vec<V2> = if l.nodes.len() > 1 {
-            l.nodes.clone()
-        } else {
-            vec![V2::ZERO, V2::splat(l.size)]
+        // Empezar sobre un barrio visible incluso en ciudades con largas vías de acceso.
+        let occupied = || {
+            l.lots
+                .iter()
+                .filter(|lot| {
+                    !matches!(
+                        lot.kind & !kind::FLAGS,
+                        kind::VOID | kind::EMPTY | kind::GATEWAY
+                    )
+                })
+                .map(|lot| V2::from_array(lot.pos))
         };
-        let (mut lo, mut hi) = (V2::splat(f32::MAX), V2::splat(f32::MIN));
-        for p in pts {
+        let mut lo = V2::splat(f32::MAX);
+        let mut hi = V2::splat(f32::MIN);
+        for p in occupied() {
             lo = lo.min(p);
             hi = hi.max(p);
         }
+        if lo.x > hi.x {
+            lo = V2::ZERO;
+            hi = V2::splat(l.size);
+            if let Some(first) = l.nodes.first() {
+                lo = *first;
+                hi = *first;
+                for &p in &l.nodes {
+                    lo = lo.min(p);
+                    hi = hi.max(p);
+                }
+            }
+        }
         rig.focus = (lo + hi) / 2.0;
-        rig.dist = ((hi - lo).length() * 0.9).clamp(250.0, 6000.0);
+        rig.dist = ((hi - lo).length() * 1.25).clamp(125.0, 6000.0);
+        if rig.dist > 220.0 {
+            let center = rig.focus;
+            if let Some(p) = occupied().min_by(|a, b| {
+                a.distance_squared(center)
+                    .total_cmp(&b.distance_squared(center))
+            }) {
+                rig.focus = p;
+                rig.dist = 200.0;
+            }
+        }
         rig.centered = true;
         // `#cam=x,z,distancia,giro,inclinación` fija la cámara (para capturas y enlaces).
         if let Some(v) = web::location_hash().strip_prefix("cam=") {
@@ -2441,7 +2595,7 @@ fn hud(mut view: ResMut<View>) {
             }
         }
     }
-    web::set_html("hud", &html);
+    web::set_html("hud-data", &html);
     if web::connected() {
         web::set_html("status", "");
     }
