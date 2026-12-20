@@ -49,8 +49,13 @@
   <button data-tool="fire"><img src="" alt="">Bomberos<small>B · 40.000 €</small></button>
   <div class="sep"></div>
   <button data-tool="demolish"><img src="" alt="">Derribar<small>0</small></button>
+  <div class="sep"></div>
+  <button data-act="planet"><img src="" alt="">Planeta<small>M</small></button>
 </div>
-<div id="help" class="panel">Botón derecho: girar · rueda: zoom · WASD o arrastrar: moverse · Esc: cancelar · Ctrl: sin enganche · <a href="2d.html" style="color:inherit">vista 2D</a></div>
+<div id="planet-labels" style="display:none"></div>
+<div id="found" class="panel" style="display:none"></div>
+<div id="planet-help" class="panel" style="display:none">Arrastrar o WASD: moverse · rueda: zoom (acércate a una ciudad para entrar) · botón derecho: girar · clic en un hexágono claro: fundar una ciudad · M: volver a tu ciudad</div>
+<div id="help" class="panel">Botón derecho: girar · rueda: zoom · WASD o arrastrar: moverse · Esc: cancelar · Ctrl: sin enganche · M o alejarse del todo: planeta · <a href="2d.html" style="color:inherit">vista 2D</a></div>
 <script type="module">
   import init from "./pkg3d/client3d.js";
   init().catch(e => {

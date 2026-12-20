@@ -7,12 +7,14 @@
 
 mod catalog;
 mod geom;
+mod planet_view;
 mod web;
 
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
 use catalog::{rgb, Catalog, Visual};
 use geom::{bezier, V2};
+use planet_view::Globe;
 use protocol::terrain::{Profile, Terrain, BRIDGE_COST_MULT, MAX_BRIDGE_M, WATER_LEVEL};
 use protocol::{kind, CityStats, ClientMsg, Edge, Lot, Order, ServerMsg, Trip};
 use std::collections::{HashMap, HashSet};
@@ -37,6 +39,7 @@ pub fn start() -> Result<(), JsValue> {
         .init_resource::<ToolState>()
         .init_resource::<WaitingAssets>()
         .init_resource::<Cars>()
+        .init_resource::<Globe>()
         .add_systems(Startup, setup)
         .add_systems(
             Update,
@@ -44,6 +47,8 @@ pub fn start() -> Result<(), JsValue> {
                 load_catalog,
                 network,
                 ui_events,
+                mode_switch,
+                planet_view::planet_system,
                 rebuild_city,
                 camera_control,
                 tools,
@@ -216,7 +221,8 @@ struct View {
     clock_at_ms: f64,
     speed: f64,
     stats: Vec<CityStats>,
-    cities: Vec<(u32, u32)>,
+    /// (id, habitantes, nombre)
+    cities: Vec<(u32, u32, String)>,
     toast_until: f64,
     last_hud: f64,
 }
@@ -373,21 +379,27 @@ fn load_catalog(mut commands: Commands, art: Option<Res<Art>>, mut view: ResMut<
 // Red
 // ---------------------------------------------------------------------------
 
-fn network(mut view: ResMut<View>, mut tool: ResMut<ToolState>) {
+fn network(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut globe: ResMut<Globe>) {
     for m in web::take_messages() {
         match m {
             ServerMsg::Hello {
                 cities,
+                planet_seed,
                 speed,
                 time,
             } => {
-                view.cities = cities.iter().map(|c| (c.hex, c.population)).collect();
+                view.cities = cities
+                    .iter()
+                    .map(|c| (c.hex, c.population, c.name.clone()))
+                    .collect();
+                globe.planet = Some(protocol::planet::Planet::new(planet_seed));
+                globe.set_cities(cities);
                 view.speed = speed as f64;
                 view.server_time = time as f64;
                 view.clock_at_ms = web::now_ms();
                 render_city_buttons(&view);
                 if view.hex.is_none() {
-                    if let Some(&(h, _)) = view.cities.first() {
+                    if let Some(&(h, _, _)) = view.cities.first() {
                         watch(&mut view, h);
                     }
                 }
@@ -459,8 +471,22 @@ fn network(mut view: ResMut<View>, mut tool: ResMut<ToolState>) {
                     if let Some(x) = view.cities.iter_mut().find(|x| x.0 == c.hex) {
                         x.1 = c.residents;
                     }
+                    if let Some(x) = globe.cities.iter_mut().find(|x| x.hex == c.hex) {
+                        x.population = c.residents;
+                    }
                 }
                 view.stats = cities;
+                render_city_buttons(&view);
+            }
+            ServerMsg::CityFounded { city } => {
+                view.cities
+                    .push((city.hex, city.population, city.name.clone()));
+                // Si la hemos fundado nosotros, entramos en ella.
+                if globe.pending_found == Some(city.cell) {
+                    globe.pending_found = None;
+                    globe.enter_request = Some(city.hex);
+                }
+                globe.add_city(city);
                 render_city_buttons(&view);
             }
             ServerMsg::OrderResult { ok, message } => {
@@ -493,29 +519,48 @@ fn watch(view: &mut View, hex: u32) {
 
 fn render_city_buttons(view: &View) {
     let mut html = String::new();
-    for &(hex, pop) in &view.cities {
+    for (hex, pop, name) in &view.cities {
+        let (hex, pop) = (*hex, *pop);
         let cls = if Some(hex) == view.hex {
             "city on"
         } else {
             "city"
         };
         html.push_str(&format!(
-            "<button class='{cls}' data-hex='{hex}'>Ciudad {hex}<small>{} hab.</small></button>",
+            "<button class='{cls}' data-hex='{hex}'>{}<small>{} hab.</small></button>",
+            esc(name),
             thousands(pop as i64)
         ));
     }
     web::set_html("cities", &html);
 }
 
-fn ui_events(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut rig: ResMut<Rig>) {
+fn ui_events(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut globe: ResMut<Globe>) {
     for (k, v) in web::take_ui_events() {
         match k.as_str() {
             "tool" => set_tool(&mut tool, Tool::from_name(&v)),
             "city" => {
                 if let Ok(h) = v.parse() {
-                    watch(&mut view, h);
-                    rig.centered = false;
+                    if globe.on || view.hex != Some(h) {
+                        globe.enter_request = Some(h);
+                    }
                 }
+            }
+            "act" if v == "planet" => {
+                set_tool(&mut tool, Tool::Look);
+                let hex = view.hex;
+                globe.enter(hex);
+            }
+            "act" if v == "found" => {
+                if let Some(cell) = globe.selected.take() {
+                    web::send(&ClientMsg::FoundCity { cell });
+                    globe.pending_found = Some(cell);
+                }
+                web::set_visible("found", false);
+            }
+            "act" if v == "found-cancel" => {
+                globe.selected = None;
+                web::set_visible("found", false);
             }
             "act" => {
                 // Botones de impuestos: +1 / −1 punto sobre lo que dice el servidor.
@@ -548,6 +593,37 @@ fn ui_events(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut rig: ResMu
     if view.toast_until > 0.0 && web::now_ms() > view.toast_until {
         web::set_visible("toast", false);
         view.toast_until = 0.0;
+    }
+}
+
+/// Cambios entre la vista del planeta y la de una ciudad.
+fn mode_switch(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut view: ResMut<View>,
+    mut globe: ResMut<Globe>,
+    mut rig: ResMut<Rig>,
+    mut tool: ResMut<ToolState>,
+) {
+    if keys.just_pressed(KeyCode::KeyM) {
+        if globe.on {
+            if view.hex.is_some() {
+                globe.on = false;
+                rig.dist = rig.dist.min(3000.0);
+            }
+        } else {
+            set_tool(&mut tool, Tool::Look);
+            let hex = view.hex;
+            globe.enter(hex);
+        }
+    }
+    if let Some(hex) = globe.enter_request.take() {
+        globe.on = false;
+        if view.hex != Some(hex) {
+            watch(&mut view, hex);
+            rig.centered = false;
+        }
+        // Al entrar desde el planeta, la cámara empieza lejos, como si bajara.
+        rig.dist = rig.dist.clamp(1500.0, 3000.0);
     }
 }
 
@@ -705,7 +781,12 @@ fn rebuild_city(
     tool: Res<ToolState>,
     mut waiting: ResMut<WaitingAssets>,
     gltf_mats: Res<Assets<bevy::gltf::GltfMaterial>>,
+    globe: Res<Globe>,
 ) {
+    // Mirando el planeta no se redibuja la ciudad (queda pendiente para la vuelta).
+    if globe.on {
+        return;
+    }
     let Some(art) = art else { return };
     // Piezas del catálogo que aún se están cargando: al llegar, se redibuja la ciudad.
     if !waiting.0.is_empty()
@@ -1121,8 +1202,12 @@ fn camera_control(
     time: Res<Time>,
     tool: Res<ToolState>,
     view: Res<View>,
+    mut globe: ResMut<Globe>,
     mut cam: Query<&mut Transform, With<Camera3d>>,
 ) {
+    if globe.on {
+        return;
+    }
     let dt = time.delta_secs();
     // Girar: botón derecho (o central) arrastrando, o Q/E.
     if buttons.pressed(MouseButton::Right) || buttons.pressed(MouseButton::Middle) {
@@ -1142,6 +1227,11 @@ fn camera_control(
         } else {
             1.0 / 0.88
         };
+        // Alejándose del todo, se sale al planeta.
+        if scroll.delta.y < 0.0 && rig.dist >= 12_000.0 {
+            globe.enter(view.hex);
+            return;
+        }
         rig.dist = (rig.dist * k).clamp(30.0, 12_000.0);
     }
     // Desplazar: WASD / flechas, o arrastrar con el izquierdo en el modo mirar.
@@ -1290,7 +1380,13 @@ fn tools(
     mut gizmos: Gizmos,
     mut empties: Query<&mut Visibility, With<EmptyLotMark>>,
     mut last_tool: Local<Option<Tool>>,
+    globe: Res<Globe>,
 ) {
+    if globe.on {
+        // Al volver a la ciudad hay que aplicar otra vez qué solares se ven.
+        *last_tool = None;
+        return;
+    }
     // Mostrar los solares libres solo con las herramientas de zona.
     if *last_tool != Some(tool.tool) {
         let show = matches!(tool.tool, Tool::Zone(_));
@@ -1681,8 +1777,12 @@ fn cars(
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut q: Query<(&mut Transform, &mut Visibility), With<Car>>,
+    globe: Res<Globe>,
 ) {
     let Some(art) = art else { return };
+    if globe.on {
+        return;
+    }
     let t = view.game_time();
     view.trips.retain(|tr| tr.arrive as f64 > t);
     let Some(l) = &view.layout else {
@@ -1972,7 +2072,14 @@ fn thousands(v: i64) -> String {
 
 /// Cartel al final de la carretera entre ciudades: a qué ciudades lleva y cuánta gente
 /// va o viene por ella ahora mismo.
-fn exit_label(view: Res<View>, cams: Query<(&Camera, &GlobalTransform), With<Camera3d>>) {
+fn exit_label(
+    view: Res<View>,
+    globe: Res<Globe>,
+    cams: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+) {
+    if globe.on {
+        return;
+    }
     let (Some(l), Ok((cam, tf))) = (view.layout.as_ref(), cams.single()) else {
         web::set_visible("exit-label", false);
         return;
@@ -1993,7 +2100,7 @@ fn exit_label(view: Res<View>, cams: Query<(&Camera, &GlobalTransform), With<Cam
             .filter(|tr| tr.highway == dir && tr.depart as f64 <= t && (tr.arrive as f64) > t)
             .count()
     };
-    let names: Vec<String> = l.neighbors.iter().map(|h| format!("Ciudad {h}")).collect();
+    let names: Vec<String> = l.neighbors.iter().map(|h| esc(&globe.name(*h))).collect();
     web::set_html(
         "exit-label",
         &format!(

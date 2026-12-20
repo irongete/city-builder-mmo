@@ -7,3 +7,4 @@ license.workspace = true
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1", features = ["alloc"] }
+h3o = "0.11.2"

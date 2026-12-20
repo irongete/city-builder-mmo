@@ -1,0 +1,58 @@
+# El planeta de hexágonos
+
+El mundo es una esfera dividida con la rejilla H3 en resolución 7: unos 98,8 millones de
+hexágonos. En el juego cada uno representa unos 100 km. Cada ciudad ocupa uno.
+
+## Cómo probarlo
+
+```sh
+./scripts/build-client3d.sh   # Windows: .\scripts\build-client3d.ps1
+cargo run --release -p server # http://localhost:8080
+```
+
+Dentro de una ciudad, pulsa **M** (o el botón *Planeta*), o aleja la cámara del todo.
+- Arrastra o usa WASD para moverte por el globo, la rueda para acercarte o alejarte y el
+  botón derecho para girar.
+- Al acercarte del todo a una ciudad entras en ella; también se entra con un clic en su
+  hexágono, en su nombre o en la lista de la derecha.
+- Los hexágonos claros son los que se pueden fundar. Con un clic sale el panel para fundar
+  ahí una ciudad nueva; el servidor la crea como pueblo y entras en ella.
+
+## Qué hay
+
+- **Planeta procedural** (`crates/protocol/src/planet.rs`). Tierra y mar salen de un ruido 3D
+  sobre la esfera, a partir de la semilla del mundo: continentes de miles de km con costas,
+  islas y lagos a la escala de unos pocos hexágonos. Ronda el 50 % de tierra. Servidor y
+  cliente lo calculan igual, así que un hexágono vacío no ocupa nada en disco ni en la red:
+  solo viaja la semilla y la lista de ciudades.
+- **Ciudades en hexágonos reales.** Las primeras se colocan juntas alrededor de un hexágono
+  de tierra rodeado de tierra. Cada ciudad tiene nombre (sale del hexágono).
+- **Vecinas por cercanía.** Dos ciudades a 2 hexágonos o menos son vecinas: las une la
+  carretera y comparten mercado de trabajo y servicios. Antes eran un anillo fijo.
+- **Fundar ciudades.** Se puede fundar en tierra, en un hexágono libre a 2 hexágonos o
+  menos de una ciudad que ya existe (las regiones se abren poco a poco alrededor de lo
+  habitado). Los 12 pentágonos de la esfera quedan como zonas especiales sin construir.
+  La ciudad nueva va al worker con menos ciudades y sus vecinas la ven al momento. El dinero
+  y la población que trae entran en el libro contable, que sigue cuadrando (test
+  `found_a_city_next_to_the_others`).
+- **Vista del planeta en el cliente** (`crates/client3d/src/planet_view.rs`), con niveles de
+  detalle que usan la propia rejilla H3: de cerca los hexágonos de resolución 7 con su
+  borde (ciudades en naranja, los que se pueden fundar en claro, los cerrados más oscuros y
+  el agua en azul) y de lejos hexágonos de resolución 5, 3 y 2 hasta ver el globo entero.
+  Cada ciudad es una columna con su nombre y habitantes.
+
+![Región: las ciudades y los hexágonos donde se puede fundar](captura-planeta-region.png)
+
+![Fundar una ciudad](captura-planeta-fundar.png)
+
+![El globo](captura-planeta-globo.png)
+
+## Pendiente
+
+- Guardar el mundo en disco (ahora una ciudad fundada se pierde al reiniciar el servidor,
+  como todo lo demás).
+- Cuentas de jugador: ahora cualquiera puede fundar y construir en cualquier ciudad.
+- Ciudades abandonadas que se vacían y dejan el hexágono libre.
+- Relieve del hexágono de la ciudad a partir del planeta (costa si es costero, etc.); ahora
+  el terreno de la ciudad sale de su propia semilla.
+- Trenes, aeropuertos y puertos entre hexágonos.

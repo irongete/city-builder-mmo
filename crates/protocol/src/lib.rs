@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod planet;
 pub mod terrain;
 
 /// Tiempo de juego en segundos desde el inicio del mundo.
@@ -13,6 +14,9 @@ pub type GameTime = u32;
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct CityInfo {
     pub hex: u32,
+    /// Hexágono del planeta (celda H3, ver `planet`).
+    pub cell: u64,
+    pub name: String,
     /// Lado del terreno, en metros.
     pub size: f32,
     pub population: u32,
@@ -146,6 +150,8 @@ pub enum ServerMsg {
     /// Al conectar: ciudades del mundo y reloj.
     Hello {
         cities: Vec<CityInfo>,
+        /// Semilla del planeta (tierra y mar, ver `planet::Planet`).
+        planet_seed: u64,
         /// Segundos de juego por segundo real.
         speed: f32,
         time: GameTime,
@@ -191,6 +197,10 @@ pub enum ServerMsg {
     Clock {
         time: GameTime,
     },
+    /// Alguien ha fundado una ciudad nueva.
+    CityFounded {
+        city: CityInfo,
+    },
     Stats {
         cities: Vec<CityStats>,
     },
@@ -205,6 +215,10 @@ pub enum ClientMsg {
     Order {
         hex: u32,
         order: Order,
+    },
+    /// Fundar una ciudad en un hexágono libre (de los que ofrece `planet::Planet::offered`).
+    FoundCity {
+        cell: u64,
     },
 }
 

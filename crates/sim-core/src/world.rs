@@ -78,13 +78,14 @@ impl WorldParams {
     }
 }
 
-/// Ciudades en anillo: cada una es vecina de la anterior y la siguiente.
-pub fn neighbors(hex: u32, cities: u32) -> Vec<u32> {
-    match cities {
-        1 => vec![],
-        2 => vec![1 - hex],
-        n => vec![(hex + n - 1) % n, (hex + 1) % n],
-    }
+/// Ciudades vecinas de `hex`: las que están a `planet::NEIGHBOR_DIST` hexágonos o menos.
+pub fn neighbors(hex: u32, cells: &[u64]) -> Vec<u32> {
+    let all: Vec<(u32, u64)> = cells
+        .iter()
+        .enumerate()
+        .map(|(h, &c)| (h as u32, c))
+        .collect();
+    protocol::planet::neighbors(hex, &all)
 }
 
 enum Cmd {
@@ -105,6 +106,10 @@ enum Cmd {
         msgs: Vec<CityMsg>,
     },
     Market,
+    SetNeighbors {
+        hex: u32,
+        neighbors: Vec<u32>,
+    },
     Release {
         hex: u32,
     },
@@ -262,6 +267,13 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                     .collect();
                 v.sort_by_key(|o| o.0.hex);
                 tx.send(Reply::Market(v)).unwrap();
+            }
+            Cmd::SetNeighbors { hex, neighbors } => {
+                if let Some(sim) = sims.get_mut(&hex) {
+                    sim.neighbors = neighbors.clone();
+                    // El plano lleva las vecinas (la carretera de salida).
+                    sim.layout_dirty = true;
+                }
             }
             Cmd::Release { hex } => {
                 let sim = sims.remove(&hex).expect("ciudad no está en este worker");
@@ -429,6 +441,9 @@ pub struct MigrationReport {
 
 pub struct World {
     pub params: WorldParams,
+    pub planet: protocol::planet::Planet,
+    /// Hexágono (celda H3) de cada ciudad, por id de ciudad.
+    pub cells: Vec<u64>,
     workers: Vec<WorkerHandle>,
     /// Directorio: hexágono → worker, y época (sube en cada migración).
     pub directory: HashMap<u32, (u32, u64)>,
@@ -476,6 +491,8 @@ impl World {
             "el paso debe ser menor que el viaje entre ciudades"
         );
         let t0 = Instant::now();
+        let planet = protocol::planet::Planet::new(p.seed);
+        let cells = planet.initial_cells(p.cities);
         // Generar las ciudades en paralelo.
         let mut cities: Vec<City> = std::thread::scope(|s| {
             let hs: Vec<_> = (0..p.cities)
@@ -497,10 +514,14 @@ impl World {
         if p.cities > 1 {
             let mut rng = Rng::new(hash3(p.seed, 0xC0FFEE, 0));
             for a in 0..p.cities as usize {
-                let b = (a + 1) % p.cities as usize;
-                if p.cities == 2 && a == 1 {
-                    break;
-                }
+                // Con la siguiente vecina (por id); la última no tiene.
+                let Some(b) = neighbors(a as u32, &cells)
+                    .into_iter()
+                    .find(|&b| b as usize > a)
+                    .map(|b| b as usize)
+                else {
+                    continue;
+                };
                 let pick = |c: &City, rng: &mut Rng| -> Vec<usize> {
                     let mut v: Vec<usize> = (0..c.num_citizens())
                         .filter(|&i| {
@@ -551,7 +572,7 @@ impl World {
             let hex = city.hex;
             let w = hex % p.workers;
             let mut sim = Sim::new(city, 0, p.congestion_refresh_s);
-            sim.neighbors = neighbors(hex, p.cities);
+            sim.neighbors = neighbors(hex, &cells);
             sim.tourism_chance = p.tourism_chance;
             sim.record_trips = p.record_trips;
             workers[w as usize]
@@ -562,6 +583,8 @@ impl World {
         }
         World {
             params: p,
+            planet,
+            cells,
             workers,
             directory,
             in_flight: Vec::new(),
@@ -688,7 +711,7 @@ impl World {
                 continue;
             }
             let hex = offers[a].hex;
-            let best = neighbors(hex, self.params.cities)
+            let best = neighbors(hex, &self.cells)
                 .iter()
                 .filter_map(|h| offers.iter().find(|o| o.hex == *h))
                 .filter(|o| o.office_jobs > 0)
@@ -709,7 +732,7 @@ impl World {
         let mut seats: Vec<Vec<(u32, u32)>> = offers.iter().map(|o| o.seats.clone()).collect();
         for a in 0..offers.len() {
             let hex = offers[a].hex;
-            let nbs: Vec<usize> = neighbors(hex, self.params.cities)
+            let nbs: Vec<usize> = neighbors(hex, &self.cells)
                 .iter()
                 .filter_map(|h| idx.get(h).copied())
                 .collect();
@@ -744,7 +767,7 @@ impl World {
         // Cuántos puestos quedan cerca de cada ciudad: sirve para dejar venir inmigrantes
         // aunque en su ciudad no haya trabajo.
         for o in &offers {
-            let free: u32 = neighbors(o.hex, self.params.cities)
+            let free: u32 = neighbors(o.hex, &self.cells)
                 .iter()
                 .filter_map(|h| idx.get(h))
                 .map(|&b| seats[b].iter().map(|s| s.1).sum::<u32>())
@@ -845,7 +868,7 @@ impl World {
             .tx
             .send(Cmd::AdoptSnapshot {
                 data,
-                neighbors: neighbors(hex, self.params.cities),
+                neighbors: neighbors(hex, &self.cells),
                 tourism: self.params.tourism_chance,
                 refresh: self.params.congestion_refresh_s,
                 stats,
@@ -870,6 +893,70 @@ impl World {
             total,
             in_flight_rerouted,
         });
+    }
+
+    /// Funda una ciudad nueva en un hexágono libre cerca de las que ya hay. Empieza como
+    /// pueblo, en el worker con menos ciudades, y pasa a ser vecina de las de alrededor.
+    pub fn found_city(&mut self, cell: u64) -> Result<u32, String> {
+        let Some(c) = protocol::planet::cell(cell) else {
+            return Err("Hexágono no válido".into());
+        };
+        if self.cells.contains(&cell) {
+            return Err("Ese hexágono ya tiene ciudad".into());
+        }
+        if !self.planet.buildable(c) {
+            return Err("Ahí no se puede fundar una ciudad (agua o pentágono)".into());
+        }
+        if !self.planet.offered(&self.cells).contains(&cell) {
+            return Err(
+                "Ese hexágono aún no está abierto: tiene que estar cerca de otra ciudad".into(),
+            );
+        }
+        let hex = self.cells.len() as u32;
+        let cp = CityParams {
+            citizens: self.params.city_size(hex),
+            seed: self.params.seed,
+            hex,
+            small: true,
+        };
+        let city = City::generate(&cp).0;
+        self.initial_money += city.ledger_money();
+        self.total_population += city.num_citizens();
+        self.cells.push(cell);
+        self.params.cities += 1;
+        let mut per_worker = vec![0u32; self.workers.len()];
+        for &(w, _) in self.directory.values() {
+            per_worker[w as usize] += 1;
+        }
+        let w = (0..self.workers.len())
+            .min_by_key(|&w| (per_worker[w], w))
+            .unwrap() as u32;
+        let mut sim = Sim::new(city, self.now, self.params.congestion_refresh_s);
+        sim.neighbors = neighbors(hex, &self.cells);
+        sim.tourism_chance = self.params.tourism_chance;
+        sim.record_trips = self.params.record_trips;
+        let nbs = sim.neighbors.clone();
+        self.workers[w as usize]
+            .tx
+            .send(Cmd::Adopt { sim: Box::new(sim) })
+            .unwrap();
+        self.directory.insert(hex, (w, 0));
+        for n in nbs {
+            let (nw, _) = self.directory[&n];
+            self.workers[nw as usize]
+                .tx
+                .send(Cmd::SetNeighbors {
+                    hex: n,
+                    neighbors: neighbors(n, &self.cells),
+                })
+                .unwrap();
+        }
+        self.dirty_layouts.push(hex);
+        Ok(hex)
+    }
+
+    pub fn neighbors_of(&self, hex: u32) -> Vec<u32> {
+        neighbors(hex, &self.cells)
     }
 
     pub fn layout(&self, hex: u32) -> CityLayout {
@@ -1523,5 +1610,40 @@ mod tests {
             fw,
             a.report().iter().map(|r| r.fingerprint).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn found_a_city_next_to_the_others() {
+        let params = WorldParams {
+            cities: 2,
+            citizens_per_city: 20_000,
+            small_start: true,
+            ..p(2, 0)
+        };
+        let mut w = World::new(params);
+        w.run_until(8 * HOUR);
+        assert!(
+            w.neighbors_of(0).contains(&1),
+            "las dos primeras son vecinas"
+        );
+        // Agua, ocupado o lejos: rechazado.
+        assert!(w.found_city(w.cells[0]).is_err());
+        let far = protocol::planet::Planet::new(1234).start_cell();
+        assert!(w.found_city(u64::from(far)).is_err());
+        let offered = w.planet.offered(&w.cells);
+        let cell = offered[offered.len() / 2];
+        let hex = w.found_city(cell).expect("fundar");
+        assert_eq!(hex, 2);
+        assert!(!w.neighbors_of(2).is_empty(), "la nueva tiene vecinas");
+        for n in w.neighbors_of(2) {
+            assert!(w.neighbors_of(n).contains(&2));
+        }
+        check(&w);
+        w.run_until(2 * DAY + 8 * HOUR);
+        check(&w);
+        let rep = w.report();
+        assert_eq!(rep.len(), 3);
+        assert!(rep[2].residents > 0, "la ciudad nueva tiene vecinos");
+        assert!(w.layout(2).neighbors.len() == w.neighbors_of(2).len());
     }
 }

@@ -123,10 +123,10 @@ impl App {
                 "city"
             };
             html.push_str(&format!(
-                "<button class='{}' data-hex='{}'>Ciudad {}<small>{} hab.</small></button>",
+                "<button class='{}' data-hex='{}'>{}<small>{} hab.</small></button>",
                 cls,
                 c.hex,
-                c.hex,
+                c.name.replace('<', "&lt;"),
                 thousands(c.population as i64)
             ));
         }
@@ -139,6 +139,7 @@ impl App {
                 cities,
                 speed,
                 time,
+                ..
             } => {
                 self.cities = cities;
                 self.speed = speed as f64;
@@ -204,6 +205,10 @@ impl App {
             }
             ServerMsg::Stats { cities } => self.stats = cities,
             ServerMsg::OrderResult { .. } => {}
+            ServerMsg::CityFounded { city } => {
+                self.cities.push(city);
+                self.render_city_buttons();
+            }
         }
     }
 
