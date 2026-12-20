@@ -44,6 +44,15 @@
         { "box": [1.6, 6, 0.4], "color": "#d62f2f", "offset": [0, 4.2, 8.1] }
       ]}
     ],
+    "factory": [
+      { "box": [24, 10, 18], "color": "#b98a5e", "parts": [
+        { "box": [2.5, 18, 2.5], "color": "#7d6450", "offset": [8, 0, -5] },
+        { "box": [10, 3, 18.2], "color": "#9c7450", "offset": [-6, 10, 0] }
+      ]},
+      { "box": [22, 12, 20], "color": "#a8a29a", "parts": [
+        { "box": [3, 20, 3], "color": "#6f6a63", "offset": [-7, 0, 6] }
+      ]}
+    ],
     "gateway": [
       { "box": [6, 14, 6], "color": "#ff5ccf" }
     ]
@@ -65,6 +74,14 @@
     { "box": [1.9, 1.5, 4.3], "color": "#3d6fd6" },
     { "box": [1.9, 1.5, 4.3], "color": "#f2c94c" },
     { "box": [2.2, 2.6, 6.5], "color": "#f0f0f0" }
+  ],
+  "trucks": [
+    { "box": [2.5, 3.2, 9], "color": "#d9822b", "parts": [
+      { "box": [2.4, 2.4, 2.2], "color": "#2c3e50", "offset": [0, 0, 3.6] }
+    ]},
+    { "box": [2.5, 3.2, 9], "color": "#7a8b99", "parts": [
+      { "box": [2.4, 2.4, 2.2], "color": "#b83232", "offset": [0, 0, 3.6] }
+    ]}
   ],
   "street_props": [
     { "name": "farola", "visual": { "box": [0.3, 6, 0.3], "color": "#d0d4d8" }, "every_m": 30, "on": "all" }

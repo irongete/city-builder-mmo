@@ -9,6 +9,7 @@
 pub mod build;
 pub mod cch;
 pub mod city;
+pub mod goods;
 pub mod rng;
 pub mod roads;
 pub mod save;

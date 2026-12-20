@@ -158,6 +158,9 @@ pub struct CityReport {
     /// Vecinos cuya casa queda fuera del alcance de una comisaría / un centro de salud.
     pub demand_police: u32,
     pub demand_health: u32,
+    /// Unidades que las tiendas han tenido que traer de fuera del mapa (hoy o ayer, la
+    /// mayor): lo que podría producir la industria de la ciudad.
+    pub demand_industry: u32,
 }
 
 enum Reply {
@@ -339,7 +342,8 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                             + seats(c, BuildingKind::Office)
                             + seats(c, BuildingKind::FireStation)
                             + seats(c, BuildingKind::Clinic)
-                            + seats(c, BuildingKind::PoliceStation);
+                            + seats(c, BuildingKind::PoliceStation)
+                            + seats(c, BuildingKind::Factory);
                         let unemployed = (0..c.num_citizens())
                             .filter(|&i| {
                                 c.c_flags[i] == 0
@@ -390,6 +394,7 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                             demand_fire: uncovered(c, |b| c.fire_station_near(b) != NONE),
                             demand_police: uncovered(c, |b| c.police_near(b) != NONE),
                             demand_health: uncovered(c, |b| c.clinic_near(b, true) != NONE),
+                            demand_industry: c.goods.imported[0].max(c.goods.imported[1]),
                             demand_parks: {
                                 let near: Vec<bool> = (0..c.num_buildings() as u32)
                                     .map(|b| {
@@ -920,6 +925,24 @@ impl World {
                 }
             }
         }
+        // Productos: a cada ciudad se le dice qué vecina tiene más existencias de cada uno.
+        for o in &offers {
+            let mut sources = [(o.hex, 0u32); 3];
+            for h in neighbors(o.hex, &self.cells) {
+                if let Some(&b) = idx.get(&h) {
+                    for (p, src) in sources.iter_mut().enumerate() {
+                        let units = offers[b].goods_supply[p];
+                        if units > src.1 {
+                            *src = (h, units);
+                        }
+                    }
+                }
+            }
+            self.msgs_in_flight.push(CityMsg::GoodsNearby {
+                to_hex: o.hex,
+                sources,
+            });
+        }
         // Cuántos puestos quedan cerca de cada ciudad: sirve para dejar venir inmigrantes
         // aunque en su ciudad no haya trabajo.
         for o in &offers {
@@ -1172,9 +1195,7 @@ impl World {
             }
         }
         for m in &self.msgs_in_flight {
-            if let CityMsg::ServicePayment { cents, .. } = m {
-                money += cents;
-            }
+            money += m.money();
         }
         (n, money)
     }
@@ -1664,6 +1685,70 @@ mod tests {
         assert!(rep[0].stats.crimes_stopped > 0, "la policía no para nada");
         assert!(rep[0].stats.crimes < rep[0].stats.crimes_stopped);
         assert!(rep[0].budget.yesterday[crate::city::BUDGET_POLICE] < 0);
+    }
+
+    #[test]
+    fn factories_supply_shops_by_truck() {
+        // Dos pueblos vecinos; solo el 0 tiene industria. Las tiendas del 1 le compran a
+        // él (en camión por la carretera) y lo que no tiene lo traen de fuera del mapa.
+        let params = WorldParams {
+            cities: 2,
+            citizens_per_city: 20_000,
+            small_start: true,
+            ..p(2, 0)
+        };
+        let mut w = World::new(params);
+        let y0 = w.layout(0).size / 2.0;
+        for hex in 0..2 {
+            w.order(
+                hex,
+                Order::Road {
+                    from: P::new(450.0, y0 - 300.0),
+                    ctrl: None,
+                    to: P::new(450.0, y0 + 300.0),
+                    avenue: false,
+                },
+            )
+            .unwrap();
+            let l = w.layout(hex);
+            let lots: Vec<u32> = (0..l.lots.len() as u32)
+                .filter(|&b| {
+                    l.lots[b as usize].2 == BuildingKind::Empty as u8
+                        && (l.lots[b as usize].0.x - 450.0).abs() < 30.0
+                })
+                .collect();
+            for (k, &b) in lots.iter().enumerate() {
+                let kind = match k % 4 {
+                    0 | 1 => BuildingKind::Residential,
+                    2 => BuildingKind::Shop,
+                    _ if hex == 0 => BuildingKind::Factory,
+                    _ => BuildingKind::Office,
+                };
+                w.order(hex, Order::Zone { lot: b, kind }).unwrap();
+            }
+        }
+        w.run_until(8 * DAY);
+        check(&w);
+        let rep = w.report();
+        for r in &rep {
+            let s = &r.stats;
+            eprintln!(
+                "  ciudad {}: producidas {}, a tiendas de la ciudad {}, de fuera {}, de la vecina {}, a la vecina {}, vendidas {}, sin existencias {}, demanda industria {}",
+                r.hex, s.goods_produced, s.goods_local, s.goods_imported, s.goods_from_neighbors,
+                s.goods_exported, s.goods_sold, s.out_of_stock, r.demand_industry
+            );
+        }
+        let (a, b) = (&rep[0].stats, &rep[1].stats);
+        assert!(a.goods_produced > 0, "las fábricas no producen");
+        assert!(a.goods_local > 0, "ninguna tienda compra a las fábricas");
+        assert!(a.goods_sold > 0 && b.goods_sold > 0);
+        assert_eq!(b.goods_produced + b.goods_local, 0);
+        // La ciudad 1 compra a las fábricas de su vecina (y lo demás, de fuera).
+        assert!(b.goods_from_neighbors > 0, "no llega nada de la vecina");
+        assert!(a.goods_exported >= b.goods_from_neighbors);
+        assert!(b.goods_from_neighbors <= b.goods_ordered_out);
+        // Lo vendido sale de lo que llegó a las tiendas (más lo que tenían al abrir).
+        assert!(a.goods_sold <= a.goods_local + a.goods_imported + 60 * 40);
     }
 
     #[test]

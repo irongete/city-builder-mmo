@@ -116,6 +116,23 @@ desactiva el enganche.
   llevan antes que nadie a quien busca trabajo, porque sin plantilla no sirven de nada.
 - Las familias que llegan prefieren casas con comisaría y centro de salud cerca, como con
   parques y bomberos. Demanda: vecinos sin comisaría / sin centro de salud a su alcance.
+- **Comercio con productos** (`sim-core/src/goods.rs`, un módulo que se engancha a la
+  simulación de la ciudad). Zona nueva, «Industria» (tecla I): cada fábrica produce un tipo
+  de producto (alimentación, ropa u hogar), 6 unidades por hora por cada trabajador que está
+  dentro, y lo guarda en su almacén (hasta 3.000). Cada tienda vende un producto y tiene
+  existencias reales: cada compra gasta unidades y sin existencias no vende. Cada hora, la
+  tienda con menos de 150 unidades pide hasta llenar (300), pagando por adelantado:
+  - a la fábrica de su producto más cercana de la ciudad (al 45 % del precio de venta): sale
+    un camión de la fábrica que llega por la calle a la puerta de la tienda;
+  - si no hay, a la ciudad vecina con más existencias de ese producto: el pedido viaja como
+    mensaje con el dinero, la vecina lo sirve de sus fábricas, el camión sale por su
+    carretera, llega por la de la tienda y cruza la ciudad; lo que no pueda servir lo devuelve;
+  - si tampoco, a un mayorista de fuera del mapa (al 65 %): el dinero sale del mundo y el
+    camión entra por la carretera. Esas unidades son la demanda de industria del panel.
+  Como la tienda ya paga la mercancía, ahora da a las oficinas el 20 % de cada venta en vez
+  del 40 %. Las ciudades grandes de prueba (`--big`) siguen vendiendo sin existencias.
+  En el test, el pueblo con industria fabricó 56.000 unidades, abasteció sus tiendas y vendió
+  15.000 a las tiendas de su vecina, que solo trajo de fuera lo que nadie fabricaba cerca.
 - **Carretera entre ciudades.** Desde la entrada sale una carretera hacia las vecinas, con un
   cartel que dice a cuáles lleva y cuánta gente sale y llega. Los viajes a otra ciudad se ven
   saliendo por esa carretera y llegando por la de la otra.
@@ -209,5 +226,7 @@ en la dirección fija la cámara (por ejemplo `http://localhost:8080/#cam=1700,1
 ## Pendiente
 
 - Otros servicios que pidan los vecinos (transporte público, residuos...).
+- Comercio: materias primas para las fábricas, más productos y precios que cambien con la
+  oferta y la demanda.
 - Productos concretos y cadenas de suministro entre empresas (módulo de comercio).
 - Relieve: allanar o excavar terreno a mano, túneles y puentes con arco o colgantes.

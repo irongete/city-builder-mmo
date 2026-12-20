@@ -40,6 +40,8 @@ pub struct Trip {
     pub highway: i8,
     /// Ciudad de destino (saliendo) o de origen (llegando).
     pub other_hex: u32,
+    /// 0 = coche de un vecino, 1 = camión con productos.
+    pub vehicle: u8,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -88,6 +90,15 @@ pub struct CityStats {
     /// Vecinos que enfermaron y fueron atendidos / se quedaron en casa sin médico.
     pub sick_treated: u32,
     pub sick_untreated: u32,
+    /// Comercio: unidades que las tiendas trajeron de fuera del mapa (hoy o ayer).
+    pub demand_industry: u32,
+    /// Unidades fabricadas, vendidas a los vecinos, recibidas de ciudades vecinas,
+    /// enviadas a ellas y traídas de fuera del mapa (desde que empezó la ciudad).
+    pub goods_produced: u64,
+    pub goods_sold: u64,
+    pub goods_from_neighbors: u64,
+    pub goods_exported: u64,
+    pub goods_imported: u64,
 }
 
 /// Tipos de edificio en `Lot::kind` (bit 0x80 = en obras).
@@ -105,6 +116,8 @@ pub mod kind {
     pub const FIRE_STATION: u8 = 8;
     pub const CLINIC: u8 = 9;
     pub const POLICE: u8 = 10;
+    /// Fábrica (zona de industria).
+    pub const INDUSTRY: u8 = 11;
     /// Ardiendo ahora mismo.
     pub const FIRE: u8 = 0x20;
     /// Bits de estado (no forman parte del tipo).
@@ -287,6 +300,7 @@ mod tests {
                 to_lot: 5,
                 highway: 1,
                 other_hex: 2,
+                vehicle: 1,
             }],
         };
         assert_eq!(decode::<ServerMsg>(&encode(&m)), Some(m));

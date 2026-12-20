@@ -126,6 +126,20 @@ pub fn save(city: &City, now: u32) -> (Vec<u8>, SnapshotReport) {
         seen.push(q as u64);
     }
     put(&mut raw, &seen);
+    // Comercio (añadido después: los snapshots antiguos acaban antes).
+    let g = &city.goods;
+    put(&mut raw, &g.product);
+    put(&mut raw, &g.stock);
+    put(&mut raw, &g.incoming);
+    let dl: Vec<u32> = g
+        .deliveries
+        .iter()
+        .flat_map(|d| [d.arrive, d.shop, d.units])
+        .collect();
+    put(&mut raw, &dl);
+    put(&mut raw, &g.imported);
+    let src: Vec<u32> = g.sources.iter().flat_map(|&(h, u)| [h, u]).collect();
+    put(&mut raw, &src);
     let serialize = t0.elapsed();
     let t1 = Instant::now();
     let compressed = zstd::encode_all(&raw[..], 3).expect("zstd");
@@ -223,6 +237,41 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
     let free_slots = take(&raw, &mut p);
     let seen_flat: Vec<u64> = take(&raw, &mut p);
     let seen = seen_flat.chunks(2).map(|c| (c[0], c[1] as u32)).collect();
+    let goods = if p < raw.len() {
+        let product = take(&raw, &mut p);
+        let stock = take(&raw, &mut p);
+        let incoming = take(&raw, &mut p);
+        let dl: Vec<u32> = take(&raw, &mut p);
+        let imp: Vec<u32> = take(&raw, &mut p);
+        let src: Vec<u32> = take(&raw, &mut p);
+        crate::goods::Goods {
+            product,
+            stock,
+            incoming,
+            deliveries: dl
+                .chunks(3)
+                .map(|c| crate::goods::Delivery {
+                    arrive: c[0],
+                    shop: c[1],
+                    units: c[2],
+                })
+                .collect(),
+            imported: [imp[0], imp[1]],
+            sources: [(src[0], src[1]), (src[2], src[3]), (src[4], src[5])],
+            factories: Vec::new(),
+        }
+    } else {
+        // Snapshot de antes del comercio: cada tienda con un producto y algo de género.
+        let mut g = crate::goods::Goods::default();
+        g.fit(b_kind.len());
+        for (b, &k) in b_kind.iter().enumerate() {
+            if k == crate::city::BuildingKind::Shop as u8 {
+                g.product[b] = (b % crate::goods::PRODUCTS.len()) as u8;
+                g.stock[b] = crate::goods::SHOP_STOCK_CAP / 2;
+            }
+        }
+        g
+    };
     assert_eq!(p, raw.len(), "bytes sobrantes en el snapshot");
     let deserialize = t1.elapsed();
     let t2 = Instant::now();
@@ -300,6 +349,7 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
         fire_stations: Vec::new(),
         clinics: Vec::new(),
         police_stations: Vec::new(),
+        goods,
     };
     city.derive_caches();
     (
@@ -337,6 +387,8 @@ pub fn fingerprint(city: &City) -> u64 {
     h = fold(h, &city.b_wage);
     h = fold(h, &city.b_visitors);
     h = fold(h, &city.b_used);
+    h = fold(h, &city.goods.stock);
+    h = fold(h, &city.goods.incoming);
     h = fold(h, &city.c_job);
     h = fold(h, &city.c_money);
     h = fold(h, &city.c_hunger);

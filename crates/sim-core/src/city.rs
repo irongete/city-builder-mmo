@@ -51,15 +51,22 @@ pub enum BuildingKind {
     Clinic = 9,
     /// Comisaría: policías pagados por la ciudad; paran los robos cercanos.
     PoliceStation = 10,
+    /// Fábrica: produce un tipo de producto con su plantilla y lo vende a las tiendas.
+    Factory = 11,
 }
-pub const NUM_KINDS: usize = 11;
+pub const NUM_KINDS: usize = 12;
 
 impl BuildingKind {
     /// ¿Da puestos de trabajo a adultos?
     pub fn is_workplace(self) -> bool {
         matches!(
             self,
-            Self::Shop | Self::Office | Self::FireStation | Self::Clinic | Self::PoliceStation
+            Self::Shop
+                | Self::Office
+                | Self::FireStation
+                | Self::Clinic
+                | Self::PoliceStation
+                | Self::Factory
         )
     }
 
@@ -75,6 +82,7 @@ impl BuildingKind {
             8 => Self::FireStation,
             9 => Self::Clinic,
             10 => Self::PoliceStation,
+            11 => Self::Factory,
             _ => Self::Void,
         }
     }
@@ -341,6 +349,8 @@ pub struct City {
     /// Centros de salud y comisarías construidos (derivado, no se guarda).
     pub clinics: Vec<u32>,
     pub police_stations: Vec<u32>,
+    /// Comercio con productos: existencias, fábricas y camiones (ver `goods`).
+    pub goods: crate::goods::Goods,
 }
 
 /// Registro completo de un ciudadano mientras viaja entre ciudades.
@@ -853,6 +863,7 @@ impl City {
             fire_stations: Vec::new(),
             clinics: Vec::new(),
             police_stations: Vec::new(),
+            goods: Default::default(),
             c_next_action: vec![0; n_cit],
             c_next_time: vec![0; n_cit],
             c_last_update: vec![0; n_cit],
@@ -921,9 +932,12 @@ impl City {
             built(BuildingKind::Clinic),
             built(BuildingKind::PoliceStation),
         );
+        let fac = built(BuildingKind::Factory);
         self.fire_stations = f;
         self.clinics = h;
         self.police_stations = p;
+        self.goods.factories = fac;
+        self.goods.fit(self.num_buildings());
         self.parks = (0..self.num_buildings() as u32)
             .filter(|&b| {
                 self.b_kind[b as usize] == BuildingKind::Park as u8
@@ -1096,6 +1110,7 @@ impl City {
             fire_stations: Vec::new(),
             clinics: Vec::new(),
             police_stations: Vec::new(),
+            goods: Default::default(),
         };
         c.gateway = c.push_building(BuildingKind::Gateway, 0, gw, 0.0, NONE, gw, 0.0);
         c
@@ -1114,6 +1129,17 @@ impl City {
                 self.b_price[i] = rng.range(500, 3000);
                 self.b_wage[i] = rng.range(7000, 12000);
                 self.shops.push(n);
+                self.goods.fit(i + 1);
+                self.goods.product[i] = rng.below(crate::goods::PRODUCTS.len() as u32) as u8;
+                self.goods.stock[i] = crate::goods::SHOP_OPENING_STOCK;
+            }
+            BuildingKind::Factory => {
+                self.b_capacity[i] = rng.range(10, 40);
+                self.b_wage[i] = rng.range(9000, 15000);
+                self.goods.fit(i + 1);
+                self.goods.product[i] = rng.below(crate::goods::PRODUCTS.len() as u32) as u8;
+                self.goods.stock[i] = 0;
+                self.goods.factories.push(n);
             }
             BuildingKind::Office => {
                 self.b_capacity[i] = rng.range(8, 30);
@@ -1145,7 +1171,7 @@ impl City {
         }
         if matches!(
             BuildingKind::from_u8(self.b_kind[i]),
-            BuildingKind::Shop | BuildingKind::Office
+            BuildingKind::Shop | BuildingKind::Office | BuildingKind::Factory
         ) {
             let capital = self.b_capacity[i] as i64 * self.b_wage[i] as i64 * 60;
             self.b_cash[i] += capital;
@@ -1514,6 +1540,10 @@ impl City {
                 self.fire_stations.retain(|&x| x as usize != b);
                 self.clinics.retain(|&x| x as usize != b);
                 self.police_stations.retain(|&x| x as usize != b);
+                self.goods.factories.retain(|&x| x as usize != b);
+                if b < self.goods.stock.len() {
+                    self.goods.stock[b] = 0;
+                }
                 self.b_kind[b] = BuildingKind::Empty as u8;
                 self.b_price[b] = 0;
                 self.b_wage[b] = 0;

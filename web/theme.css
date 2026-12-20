@@ -26,9 +26,10 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color:
   padding: 6px 12px; text-align: left; font: inherit; cursor: pointer; }
 .city small { display: block; color: var(--muted); font-size: 12px; }
 .city.on { border-color: var(--accent); background: #0d2a4a; }
-#toolbar { bottom: 16px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; padding: 8px; }
+#toolbar { bottom: 16px; left: 50%; transform: translateX(-50%); display: flex; gap: 4px; padding: 6px;
+  max-width: calc(100vw - 32px); box-sizing: border-box; }
 #toolbar button { background: #1b222b; color: var(--text); border: 1px solid var(--panel-border);
-  border-radius: 8px; padding: 8px 10px; font: inherit; cursor: pointer; min-width: 72px; }
+  border-radius: 8px; padding: 6px 7px; font: inherit; font-size: 13px; cursor: pointer; min-width: 58px; }
 #toolbar button img { display: block; width: 28px; height: 28px; margin: 0 auto 4px; }
 #toolbar button img[src=""] { display: none; }
 #toolbar button small { display: block; color: var(--muted); font-size: 11px; white-space: nowrap; }

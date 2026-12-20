@@ -63,6 +63,7 @@ pub fn build_time(kind: BuildingKind) -> u32 {
         BuildingKind::Park => 20 * MINUTE,
         BuildingKind::FireStation | BuildingKind::PoliceStation => HOUR,
         BuildingKind::Clinic => HOUR + 30 * MINUTE,
+        BuildingKind::Factory => HOUR,
         _ => 0,
     }
 }
@@ -173,6 +174,7 @@ impl Sim {
                             | BuildingKind::FireStation
                             | BuildingKind::Clinic
                             | BuildingKind::PoliceStation
+                            | BuildingKind::Factory
                     )
                 {
                     return Err("Solar no válido".into());
@@ -213,6 +215,7 @@ impl Sim {
                     BuildingKind::FireStation => "Parque de bomberos",
                     BuildingKind::PoliceStation => "Comisaría",
                     BuildingKind::Clinic => "Centro de salud",
+                    BuildingKind::Factory => "Industria",
                     _ => "Colegio",
                 };
                 let paid = if cost > 0 {

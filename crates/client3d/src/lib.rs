@@ -302,6 +302,7 @@ impl Tool {
             "fire" => Tool::Zone(kind::FIRE_STATION),
             "police" => Tool::Zone(kind::POLICE),
             "clinic" => Tool::Zone(kind::CLINIC),
+            "industry" => Tool::Zone(kind::INDUSTRY),
             _ => Tool::Look,
         }
     }
@@ -320,6 +321,7 @@ impl Tool {
             Tool::Zone(kind::FIRE_STATION) => "fire",
             Tool::Zone(kind::POLICE) => "police",
             Tool::Zone(kind::CLINIC) => "clinic",
+            Tool::Zone(kind::INDUSTRY) => "industry",
             Tool::Zone(_) => "school",
         }
     }
@@ -343,7 +345,8 @@ struct Car;
 
 #[derive(Resource, Default)]
 struct Cars {
-    pool: Vec<Entity>,
+    /// Coches y camiones (cada uno con su forma del catálogo), por `Trip::vehicle`.
+    pools: [Vec<Entity>; 2],
 }
 
 // ---------------------------------------------------------------------------
@@ -1274,6 +1277,8 @@ fn rebuild_city(
             "police"
         } else if k == kind::CLINIC {
             "clinic"
+        } else if k == kind::INDUSTRY {
+            "factory"
         } else {
             names.get(k as usize).copied().unwrap_or("residential")
         };
@@ -1546,6 +1551,7 @@ fn tools(
         (KeyCode::KeyB, Tool::Zone(kind::FIRE_STATION)),
         (KeyCode::KeyC, Tool::Zone(kind::POLICE)),
         (KeyCode::KeyH, Tool::Zone(kind::CLINIC)),
+        (KeyCode::KeyI, Tool::Zone(kind::INDUSTRY)),
     ];
     for (k, t) in shortcuts {
         if keys.just_pressed(k) && (view.can_build() || t == Tool::Look) {
@@ -1838,6 +1844,9 @@ fn tools(
                 kind::RESIDENTIAL => "Viviendas · arrastra para pintar solares",
                 kind::SHOP => "Comercio · arrastra para pintar solares",
                 kind::OFFICE => "Oficinas · arrastra para pintar solares",
+                kind::INDUSTRY => {
+                    "Industria · fábricas que abastecen a las tiendas · arrastra para pintar"
+                }
                 kind::PARK => "Parque (10.000 €) · clic en un solar",
                 kind::FIRE_STATION => "Bomberos (40.000 €) · cubren 1,5 km · clic en un solar",
                 kind::POLICE => "Comisaría (35.000 €) · cubre 1,5 km · clic en un solar",
@@ -1877,7 +1886,10 @@ fn tools(
             }
             if buttons.pressed(MouseButton::Left) {
                 // Un colegio por clic; las zonas se pintan arrastrando.
-                let only_one = !matches!(k, kind::RESIDENTIAL | kind::SHOP | kind::OFFICE);
+                let only_one = !matches!(
+                    k,
+                    kind::RESIDENTIAL | kind::SHOP | kind::OFFICE | kind::INDUSTRY
+                );
                 if only_one && !buttons.just_pressed(MouseButton::Left) {
                     return;
                 }
@@ -1921,18 +1933,19 @@ fn cars(
     let t = view.game_time();
     view.trips.retain(|tr| tr.arrive as f64 > t);
     let Some(l) = &view.layout else {
-        for e in &pool.pool {
+        for e in pool.pools.iter().flatten() {
             if let Ok((_, mut v)) = q.get_mut(*e) {
                 *v = Visibility::Hidden;
             }
         }
         return;
     };
-    let mut used = 0;
+    let mut used = [0usize; 2];
     for tr in &view.trips {
-        if used >= MAX_CARS {
+        if used[0] + used[1] >= MAX_CARS {
             break;
         }
+        let k = tr.vehicle.min(1) as usize;
         let (d, a) = (tr.depart as f64, tr.arrive as f64);
         if t < d || tr.path.iter().any(|&n| n as usize >= l.nodes.len()) {
             continue;
@@ -1989,8 +2002,12 @@ fn cars(
             }
             target -= len;
         }
-        if used == pool.pool.len() {
-            let vs = &art.0.vehicles;
+        if used[k] == pool.pools[k].len() {
+            let vs = if k == 1 && !art.0.trucks.is_empty() {
+                &art.0.trucks
+            } else {
+                &art.0.vehicles
+            };
             let v = &vs[(tr.gid % vs.len() as u64) as usize];
             let s = shape(v, &assets, &mut meshes, &mut mats);
             let e = match s {
@@ -2005,22 +2022,24 @@ fn cars(
                     ))
                     .id(),
             };
-            pool.pool.push(e);
-            used += 1;
+            pool.pools[k].push(e);
+            used[k] += 1;
             continue;
         }
-        if let Ok((mut tf, mut vis)) = q.get_mut(pool.pool[used]) {
+        if let Ok((mut tf, mut vis)) = q.get_mut(pool.pools[k][used[k]]) {
             let yaw = dir.x.atan2(dir.y);
             *tf = Transform::from_xyz(pos.x, y, pos.y)
                 .with_rotation(Quat::from_rotation_y(yaw))
                 .with_scale(tf.scale);
             *vis = Visibility::Inherited;
         }
-        used += 1;
+        used[k] += 1;
     }
-    for e in &pool.pool[used.min(pool.pool.len())..] {
-        if let Ok((_, mut v)) = q.get_mut(*e) {
-            *v = Visibility::Hidden;
+    for k in 0..2 {
+        for e in &pool.pools[k][used[k].min(pool.pools[k].len())..] {
+            if let Ok((_, mut v)) = q.get_mut(*e) {
+                *v = Visibility::Hidden;
+            }
         }
     }
 }
@@ -2099,6 +2118,7 @@ fn budget_panel(st: &CityStats) {
         ("d-fire", st.demand_fire),
         ("d-police", st.demand_police),
         ("d-health", st.demand_health),
+        ("d-industry", st.demand_industry),
     ] {
         let w = (n as f32 / scale).min(1.0) * 100.0;
         web::set_style(id, "width", &format!("{w:.0}%"));
@@ -2288,6 +2308,22 @@ fn hud(mut view: ResMut<View>) {
         html.push_str(&row(
             "Robos parados / robos",
             format!("{} / {}", st.crimes_stopped, st.crimes),
+        ));
+        html.push_str(&row(
+            "Productos fabricados / vendidos",
+            format!(
+                "{} / {}",
+                thousands(st.goods_produced as i64),
+                thousands(st.goods_sold as i64)
+            ),
+        ));
+        html.push_str(&row(
+            "Género de la vecina / de fuera",
+            format!(
+                "{} / {}",
+                thousands(st.goods_from_neighbors as i64),
+                thousands(st.goods_imported as i64)
+            ),
         ));
         html.push_str(&row(
             "Enfermos atendidos / sin médico",

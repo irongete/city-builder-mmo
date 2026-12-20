@@ -208,7 +208,7 @@ fn to_core(o: &Order) -> Option<build::Order> {
         Order::DemolishRoad { edge } => build::Order::DemolishRoad { edge },
         Order::SetTaxes { income, sales } => build::Order::SetTaxes { income, sales },
         Order::Zone { lot, kind } => {
-            if kind > 3 && !matches!(kind, 7..=10) {
+            if kind > 3 && !matches!(kind, 7..=11) {
                 return None;
             }
             build::Order::Zone {
@@ -475,6 +475,7 @@ fn simulate(
                 to_lot: t.to,
                 highway: t.highway,
                 other_hex: t.other_hex,
+                vehicle: t.vehicle,
             });
         }
         {
@@ -539,6 +540,12 @@ fn simulate(
                     crimes_stopped: r.stats.crimes_stopped as u32,
                     sick_treated: r.stats.sick_treated as u32,
                     sick_untreated: r.stats.sick_untreated as u32,
+                    demand_industry: r.demand_industry,
+                    goods_produced: r.stats.goods_produced,
+                    goods_sold: r.stats.goods_sold,
+                    goods_from_neighbors: r.stats.goods_from_neighbors,
+                    goods_exported: r.stats.goods_exported,
+                    goods_imported: r.stats.goods_imported,
                 })
                 .collect();
             let bytes = encode(&ServerMsg::Stats { cities: stats });

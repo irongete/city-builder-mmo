@@ -89,6 +89,29 @@ pub enum CityMsg {
         from_hex: u32,
         cents: i64,
     },
+    /// Qué ciudad vecina tiene más existencias de cada producto en sus fábricas.
+    GoodsNearby {
+        to_hex: u32,
+        sources: [(u32, u32); 3],
+    },
+    /// Una tienda de `from_hex` pide `units` unidades y paga por adelantado `cents`.
+    GoodsOrder {
+        to_hex: u32,
+        from_hex: u32,
+        shop: u32,
+        product: u8,
+        units: u32,
+        cents: i64,
+    },
+    /// Respuesta a un pedido: lo que sale en camión y lo que se devuelve de lo pagado.
+    GoodsShipped {
+        to_hex: u32,
+        from_hex: u32,
+        shop: u32,
+        ordered: u32,
+        shipped: u32,
+        refund: i64,
+    },
 }
 
 impl CityMsg {
@@ -98,7 +121,10 @@ impl CityMsg {
             | CityMsg::ReserveSeat { to_hex, .. }
             | CityMsg::SeatReserved { to_hex, .. }
             | CityMsg::JobsNearby { to_hex, .. }
-            | CityMsg::ServicePayment { to_hex, .. } => to_hex,
+            | CityMsg::ServicePayment { to_hex, .. }
+            | CityMsg::GoodsNearby { to_hex, .. }
+            | CityMsg::GoodsOrder { to_hex, .. }
+            | CityMsg::GoodsShipped { to_hex, .. } => to_hex,
         }
     }
     fn order_key(&self) -> (u8, u64, u32) {
@@ -108,6 +134,18 @@ impl CityMsg {
             CityMsg::SeatReserved { gid, building, .. } => (2, gid, building),
             CityMsg::JobsNearby { free, .. } => (3, 0, free),
             CityMsg::ServicePayment { from_hex, .. } => (4, from_hex as u64, 0),
+            CityMsg::GoodsNearby { .. } => (5, 0, 0),
+            CityMsg::GoodsOrder { from_hex, shop, .. } => (6, from_hex as u64, shop),
+            CityMsg::GoodsShipped { from_hex, shop, .. } => (7, from_hex as u64, shop),
+        }
+    }
+
+    /// Dinero que viaja con el mensaje (céntimos).
+    pub fn money(&self) -> i64 {
+        match *self {
+            CityMsg::ServicePayment { cents, .. } | CityMsg::GoodsOrder { cents, .. } => cents,
+            CityMsg::GoodsShipped { refund, .. } => refund,
+            _ => 0,
         }
     }
 }
@@ -120,6 +158,8 @@ pub struct MarketOffer {
     pub seats: Vec<(u32, u32)>,
     /// Puestos en oficinas que funcionan (para elegir a quién comprar servicios).
     pub office_jobs: u32,
+    /// Existencias en fábricas por producto (para que las vecinas sepan a quién pedir).
+    pub goods_supply: [u32; 3],
 }
 
 /// Tiempo por carretera entre dos ciudades vecinas, de punto de paso a punto de paso.
@@ -141,6 +181,8 @@ pub struct TripOut {
     pub highway: i8,
     /// Ciudad de destino (saliendo) o de origen (llegando).
     pub other_hex: u32,
+    /// 0 = coche de un vecino, 1 = camión (`goods::TRUCK`).
+    pub vehicle: u8,
 }
 
 /// Un ciudadano que sale hacia otra ciudad.
@@ -212,6 +254,19 @@ pub struct SimStats {
     /// Robos en tiendas: los que se llevaron el dinero y los que paró la policía.
     pub crimes: u64,
     pub crimes_stopped: u64,
+    /// Unidades producidas, vendidas a tiendas de la ciudad, traídas de fuera, vendidas
+    /// a los vecinos y perdidas (la tienda cerró con el camión en camino).
+    pub goods_produced: u64,
+    pub goods_local: u64,
+    pub goods_imported: u64,
+    pub goods_sold: u64,
+    pub goods_lost: u64,
+    /// Unidades pedidas a ciudades vecinas, recibidas de ellas y servidas a ellas.
+    pub goods_ordered_out: u64,
+    pub goods_from_neighbors: u64,
+    pub goods_exported: u64,
+    /// Visitas a una tienda sin existencias.
+    pub out_of_stock: u64,
     pub sales: i64,
     pub taxes: i64,
     pub sim_wall: Duration,
@@ -325,6 +380,7 @@ impl Sim {
                             } else {
                                 crate::city::gid_hex(tr.record.gid)
                             },
+                            vehicle: 0,
                         });
                     }
                 }
@@ -387,6 +443,23 @@ impl Sim {
                     }
                 }
                 CityMsg::JobsNearby { free, .. } => self.city.jobs_nearby = free,
+                CityMsg::GoodsNearby { sources, .. } => self.city.goods.sources = sources,
+                CityMsg::GoodsOrder {
+                    from_hex,
+                    shop,
+                    product,
+                    units,
+                    cents,
+                    ..
+                } => self.goods_order(from_hex, shop, product, units, cents),
+                CityMsg::GoodsShipped {
+                    from_hex,
+                    shop,
+                    ordered,
+                    shipped,
+                    refund,
+                    ..
+                } => self.goods_shipped(from_hex, shop, ordered, shipped, refund),
             }
         }
     }
@@ -416,6 +489,7 @@ impl Sim {
             unemployed,
             seats,
             office_jobs: self.working_offices().map(|b| c.b_capacity[b]).sum(),
+            goods_supply: c.goods.supply(),
         }
     }
 
@@ -511,6 +585,7 @@ impl Sim {
             }
             if t > 0 && t % DAY == 0 {
                 self.city.budget.roll_day();
+                self.city.goods.roll_day();
                 self.review_wages();
             }
             if t % HOUR == 0 {
@@ -521,6 +596,11 @@ impl Sim {
                     self.pay_upkeep();
                     self.start_fires(t);
                     self.crimes(t);
+                    self.produce_goods();
+                    self.restock_shops(t);
+                }
+                if t % MINUTE == 0 && !self.city.goods.deliveries.is_empty() {
+                    self.finish_deliveries(t);
                 }
                 if t % MINUTE == 0 && !self.city.fires.is_empty() {
                     self.finish_fires(t);
@@ -842,6 +922,7 @@ impl Sim {
                 to,
                 highway: 0,
                 other_hex: self.city.hex,
+                vehicle: 0,
             });
         }
         self.stats.trips += 1;
@@ -1040,14 +1121,25 @@ impl Sim {
                     self.city.c_fun[i] = self.city.c_fun[i].saturating_add(150);
                     self.city.c_state[i] = State::AtLeisure as u8;
                     self.schedule(c, t + rng.range(30, 120) * MINUTE, Action::EndLeisure);
-                } else if self.city.b_visitors[v] < self.city.b_leisure_cap[v] {
+                } else if self.city.b_visitors[v] < self.city.b_leisure_cap[v]
+                    && (!self.uses_goods() || self.city.goods.stock.get(v).is_some_and(|&s| s > 0))
+                {
                     // Cuánto compra depende de lo que tiene ahorrado: con más ahorros, más
                     // cosas (hasta 20). Así el gasto sigue a los ingresos y el dinero circula.
+                    // Con productos, no puede llevarse más de lo que hay en la tienda.
                     let unit = self.city.b_price[v] as i64;
-                    let items = (self.city.c_money[i] / (unit * 8)).clamp(1, 20);
+                    let mut items = (self.city.c_money[i] / (unit * 8)).clamp(1, 20);
+                    let fee_pct = if self.uses_goods() {
+                        items = items.min(self.city.goods.stock[v] as i64);
+                        self.city.goods.stock[v] -= items as u32;
+                        self.stats.goods_sold += items as u64;
+                        crate::goods::SERVICE_PCT_WITH_GOODS
+                    } else {
+                        crate::city::SERVICE_PCT
+                    };
                     let price = unit * items;
                     let tax = price * self.city.budget.sales_tax_pct as i64 / 100;
-                    let fee = (price - tax) * crate::city::SERVICE_PCT / 100;
+                    let fee = (price - tax) * fee_pct / 100;
                     self.city.c_money[i] -= price;
                     self.city.b_cash[v] += price - tax - fee;
                     self.city.services_owed += fee;
@@ -1062,7 +1154,10 @@ impl Sim {
                     self.city.c_state[i] = State::AtLeisure as u8;
                     self.schedule(c, t + rng.range(45, 150) * MINUTE, Action::EndLeisure);
                 } else {
-                    // Lleno: se vuelve a casa. El aforo es real.
+                    // Lleno o sin existencias: se vuelve a casa. El aforo es real.
+                    if self.city.b_visitors[v] < self.city.b_leisure_cap[v] {
+                        self.stats.out_of_stock += 1;
+                    }
                     self.stats.leisure_full += 1;
                     self.city.budget.unmet_leisure[0] += 1;
                     self.go_home(c, t, v as u32);
@@ -1112,6 +1207,7 @@ impl Sim {
                         to: gw,
                         highway: 1,
                         other_hex: record.dest_hex,
+                        vehicle: 0,
                     });
                 }
                 self.outbox.push(Transfer {
