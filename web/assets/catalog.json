@@ -57,5 +57,5 @@
   "street_props": [
     { "name": "farola", "visual": { "box": [0.3, 6, 0.3], "color": "#d0d4d8" }, "every_m": 30, "on": "all" }
   ],
-  "terrain": { "color": "#5b7d45", "outside_color": "#3c5530" }
+  "terrain": { "color": "#5b7d45", "outside_color": "#4a6b38", "sand_color": "#c9b98a", "high_color": "#7d8a5a", "water_color": "#3d7fb8" }
 }

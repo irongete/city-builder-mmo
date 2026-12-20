@@ -13,6 +13,7 @@ use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
 use catalog::{rgb, Catalog, Visual};
 use geom::{bezier, V2};
+use protocol::terrain::{Profile, Terrain, BRIDGE_COST_MULT, MAX_BRIDGE_M, WATER_LEVEL};
 use protocol::{kind, CityStats, ClientMsg, Edge, Lot, Order, ServerMsg, Trip};
 use std::collections::{HashMap, HashSet};
 use wasm_bindgen::prelude::*;
@@ -80,6 +81,12 @@ struct LayoutData {
     /// Carretera hacia las ciudades vecinas: de la entrada hacia fuera del terreno.
     highway: Option<(V2, V2)>,
     version: u32,
+    terrain: Terrain,
+    /// Perfil de altura de cada tramo (y el de la carretera entre ciudades).
+    profiles: Vec<Profile>,
+    hw_profile: Option<Profile>,
+    /// Altura de cada cruce (la más alta de los tramos que llegan).
+    node_elev: Vec<f32>,
 }
 
 impl LayoutData {
@@ -92,8 +99,13 @@ impl LayoutData {
         lots: Vec<Lot>,
         neighbors: Vec<u32>,
         version: u32,
+        terrain: Terrain,
     ) -> Self {
         let mut l = LayoutData {
+            terrain,
+            profiles: Vec::new(),
+            hw_profile: None,
+            node_elev: Vec::new(),
             size,
             gateway,
             nodes,
@@ -123,6 +135,50 @@ impl LayoutData {
             ));
         }
         self.highway = highway_of(self.size, self.gateway, &self.lots, &self.neighbors);
+        let pr =
+            |a: V2, c: V2, b: V2| Profile::of(&self.terrain, [a.x, a.y], [c.x, c.y], [b.x, b.y]);
+        self.profiles = self
+            .edges
+            .iter()
+            .map(|e| {
+                pr(
+                    self.nodes[e.a as usize],
+                    V2::new(e.ctrl[0], e.ctrl[1]),
+                    self.nodes[e.b as usize],
+                )
+            })
+            .collect();
+        self.hw_profile = self.highway.map(|(a, b)| pr(a, (a + b) / 2.0, b));
+        self.node_elev = self
+            .nodes
+            .iter()
+            .map(|p| self.terrain.height(p.x, p.y))
+            .collect();
+        for (e, p) in self.edges.iter().zip(&self.profiles) {
+            if e.kind == kind::DEAD_ROAD {
+                continue;
+            }
+            let (ha, hb) = (p.elev[0], *p.elev.last().unwrap());
+            let na = &mut self.node_elev[e.a as usize];
+            *na = na.max(ha);
+            let nb = &mut self.node_elev[e.b as usize];
+            *nb = nb.max(hb);
+        }
+    }
+
+    /// Altura del suelo donde se apoya un edificio (la más baja de sus esquinas, para que
+    /// no quede flotando).
+    fn lot_ground(&self, p: V2) -> f32 {
+        [
+            (-8.0, -8.0),
+            (8.0, -8.0),
+            (-8.0, 8.0),
+            (8.0, 8.0),
+            (0.0, 0.0),
+        ]
+        .iter()
+        .map(|(dx, dy)| self.terrain.height(p.x + dx, p.y + dy))
+        .fold(f32::MAX, f32::min)
     }
 }
 
@@ -345,13 +401,16 @@ fn network(mut view: ResMut<View>, mut tool: ResMut<ToolState>) {
                 lots,
                 neighbors,
                 version,
+                terrain_seed,
+                relief,
             } => {
                 if Some(hex) != view.hex {
                     continue;
                 }
                 let nodes: Vec<V2> = nodes.iter().map(|p| V2::new(p[0], p[1])).collect();
+                let terrain = Terrain::new(terrain_seed, size, relief);
                 view.layout = Some(LayoutData::new(
-                    size, gateway, nodes, edges, lots, neighbors, version,
+                    size, gateway, nodes, edges, lots, neighbors, version, terrain,
                 ));
                 view.dirty = true;
                 tool.painted.clear();
@@ -597,14 +656,14 @@ fn shape(
 }
 
 /// Coloca una forma en el suelo, en (x, y) del plano, con la fachada mirando a `rot`.
-fn place(commands: &mut Commands, s: &Shape, p: V2, rot: f32, extra: impl Bundle) {
+fn place(commands: &mut Commands, s: &Shape, p: V2, y: f32, rot: f32, extra: impl Bundle) {
     // Los modelos miran hacia +Z: girarlos para que +Z apunte a (cos rot, sin rot).
     let yaw = std::f32::consts::FRAC_PI_2 - rot;
     match s {
         Shape::Model(h, scale, yaw0) => {
             commands.spawn((
                 WorldAssetRoot(h.clone()),
-                Transform::from_xyz(p.x, 0.0, p.y)
+                Transform::from_xyz(p.x, y, p.y)
                     .with_rotation(Quat::from_rotation_y(yaw + yaw0))
                     .with_scale(Vec3::splat(*scale)),
                 CityPart,
@@ -616,12 +675,12 @@ fn place(commands: &mut Commands, s: &Shape, p: V2, rot: f32, extra: impl Bundle
             commands.spawn((
                 Mesh3d(m.clone()),
                 MeshMaterial3d(mat.clone()),
-                Transform::from_xyz(p.x, h / 2.0, p.y).with_rotation(rot),
+                Transform::from_xyz(p.x, y + h / 2.0, p.y).with_rotation(rot),
                 CityPart,
                 extra,
             ));
             for (pm, pmat, off) in parts {
-                let at = Vec3::new(p.x, 0.0, p.y) + rot * *off;
+                let at = Vec3::new(p.x, y, p.y) + rot * *off;
                 commands.spawn((
                     Mesh3d(pm.clone()),
                     MeshMaterial3d(pmat.clone()),
@@ -673,18 +732,53 @@ fn rebuild_city(
 
     // Terreno de la ciudad y alrededores.
     let size = l.size;
+    let rgba = |c: &str| {
+        let (r, g, b) = rgb(c);
+        [r, g, b, 1.0]
+    };
+    let tc = &cat.terrain;
+    let colors = [rgba(&tc.sand_color), rgba(&tc.color), rgba(&tc.high_color)];
+    // El terreno de la ciudad con detalle y los alrededores más bastos.
     commands.spawn((
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(size, size))),
-        MeshMaterial3d(material(&mut mats, &cat.terrain.color, 1.0)),
-        Transform::from_xyz(size / 2.0, 0.0, size / 2.0),
+        Mesh3d(meshes.add(geom::terrain_mesh(&l.terrain, 0.0, size, 200, colors, None))),
+        MeshMaterial3d(mats.add(StandardMaterial {
+            perceptual_roughness: 0.95,
+            cull_mode: None,
+            double_sided: true,
+            ..default()
+        })),
         CityPart,
     ));
+    let out = [
+        rgba(&tc.sand_color),
+        rgba(&tc.outside_color),
+        rgba(&tc.high_color),
+    ];
     commands.spawn((
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(size * 5.0, size * 5.0))),
-        MeshMaterial3d(material(&mut mats, &cat.terrain.outside_color, 1.0)),
-        Transform::from_xyz(size / 2.0, -0.3, size / 2.0),
+        Mesh3d(meshes.add(geom::terrain_mesh(
+            &l.terrain,
+            -size * 2.0,
+            size * 5.0,
+            150,
+            out,
+            Some(size),
+        ))),
+        MeshMaterial3d(mats.add(StandardMaterial {
+            perceptual_roughness: 0.95,
+            cull_mode: None,
+            double_sided: true,
+            ..default()
+        })),
         CityPart,
     ));
+    if l.terrain.relief {
+        commands.spawn((
+            Mesh3d(meshes.add(Plane3d::default().mesh().size(size * 5.0, size * 5.0))),
+            MeshMaterial3d(material(&mut mats, &tc.water_color, 0.85)),
+            Transform::from_xyz(size / 2.0, WATER_LEVEL - 0.2, size / 2.0),
+            CityPart,
+        ));
+    }
 
     // La carretera hacia las vecinas se dibuja como una avenida más, con dos cruces extra.
     let mut all_nodes = l.nodes.clone();
@@ -708,10 +802,15 @@ fn rebuild_city(
         (1u8, cat.roads.get("avenue")),
     ] {
         let Some(style) = style else { continue };
-        let mut edges: Vec<&Edge> = l.edges.iter().filter(|e| e.kind == k).collect();
+        let idxs: Vec<usize> = (0..l.edges.len())
+            .filter(|&i| l.edges[i].kind == k)
+            .collect();
+        let mut edges: Vec<&Edge> = idxs.iter().map(|&i| &l.edges[i]).collect();
+        let mut profs: Vec<&Profile> = idxs.iter().map(|&i| &l.profiles[i]).collect();
         if k == 1 {
-            if let Some(e) = &hw_edge {
+            if let (Some(e), Some(p)) = (&hw_edge, &l.hw_profile) {
                 edges.push(e);
+                profs.push(p);
             }
         }
         if edges.is_empty() {
@@ -722,7 +821,7 @@ fn rebuild_city(
         if let Some(seg) = &style.segment {
             let h: Handle<Mesh> = assets.load(seg.mesh.clone());
             let src = meshes.get(&h).cloned();
-            match src.and_then(|m| geom::deform_along(nodes, &edges, &m, seg.length_m)) {
+            match src.and_then(|m| geom::deform_along(nodes, &edges, &profs, &m, seg.length_m)) {
                 Some(mesh) => {
                     // El material del glTF se copia a uno estándar cuando ha cargado.
                     let gm = (!seg.material.is_empty())
@@ -773,7 +872,7 @@ fn rebuild_city(
             if modelled {
                 break;
             }
-            let mesh = geom::road_mesh(nodes, &edges, w, y, v_len);
+            let mesh = geom::road_mesh(nodes, &edges, &profs, w, y, v_len);
             let mat = if tex.is_empty() {
                 flat_material(&mut mats, c)
             } else {
@@ -782,7 +881,7 @@ fn rebuild_city(
             commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat), CityPart));
         }
         if !style.line_color.is_empty() && !modelled && style.texture.is_empty() {
-            let mesh = geom::road_mesh(nodes, &edges, 0.3, 0.5, v_len);
+            let mesh = geom::road_mesh(nodes, &edges, &profs, 0.3, 0.5, v_len);
             commands.spawn((
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(flat_material(&mut mats, &style.line_color)),
@@ -795,7 +894,7 @@ fn rebuild_city(
                 continue;
             }
             let s = shape(&prop.visual, &assets, &mut meshes, &mut mats);
-            for e in &edges {
+            for (e, prof) in edges.iter().zip(&profs) {
                 let (a, c, b) = (
                     nodes[e.a as usize],
                     V2::new(e.ctrl[0], e.ctrl[1]),
@@ -812,12 +911,62 @@ fn rebuild_city(
                     let nrm = V2::new(-d.y, d.x);
                     let off = style.width / 2.0 + style.sidewalk * 0.6;
                     for side in [1.0, -1.0] {
-                        place(&mut commands, &s, p + nrm * off * side, 0.0, ());
+                        place(&mut commands, &s, p + nrm * off * side, prof.at(t), 0.0, ());
                     }
                 }
             }
         }
     }
+    // Puentes: pilares cada 24 m donde la calle va en alto, del suelo (o del fondo del
+    // agua) al tablero.
+    let pillar = cat
+        .bridge_pillar
+        .as_ref()
+        .map(|v| shape(v, &assets, &mut meshes, &mut mats));
+    let pillar_mat = material(&mut mats, "#9a9690", 1.0);
+    let pillar_mesh = meshes.add(Cuboid::new(1.6, 1.0, 1.6));
+    let mut bridge_edges: Vec<(&Edge, &Profile)> = l
+        .edges
+        .iter()
+        .zip(&l.profiles)
+        .filter(|(e, _)| e.kind != kind::DEAD_ROAD)
+        .collect();
+    if let (Some(e), Some(p)) = (&hw_edge, &l.hw_profile) {
+        bridge_edges.push((e, p));
+    }
+    for (e, prof) in bridge_edges {
+        if !prof.bridge.iter().any(|&b| b) {
+            continue;
+        }
+        let (a, c, b) = (
+            nodes[e.a as usize],
+            V2::new(e.ctrl[0], e.ctrl[1]),
+            nodes[e.b as usize],
+        );
+        let n = prof.bridge.len() - 1;
+        let every = ((24.0 / (prof.len / n as f32)).round() as usize).max(1);
+        for i in (0..=n).step_by(every) {
+            if !prof.bridge[i] {
+                continue;
+            }
+            let t = i as f32 / n as f32;
+            let p = bezier(a, c, b, t);
+            let top = prof.elev[i];
+            let bottom = l.terrain.height(p.x, p.y);
+            if let Some(s) = &pillar {
+                place(&mut commands, s, p, bottom, 0.0, ());
+                continue;
+            }
+            let h = (top - bottom).max(0.1);
+            commands.spawn((
+                Mesh3d(pillar_mesh.clone()),
+                MeshMaterial3d(pillar_mat.clone()),
+                Transform::from_xyz(p.x, bottom + h / 2.0, p.y).with_scale(Vec3::new(1.0, h, 1.0)),
+                CityPart,
+            ));
+        }
+    }
+
     // Cruces: un disco para tapar la unión de los tramos.
     let mut joint_w: HashMap<u32, f32> = HashMap::new();
     for e in l.edges.iter().filter(|e| e.kind != kind::DEAD_ROAD) {
@@ -842,19 +991,20 @@ fn rebuild_city(
         for (&n, &w) in &joint_w {
             let p = l.nodes[n as usize];
             if let Some(s) = &piece {
-                place(&mut commands, s, p, 0.0, ());
+                place(&mut commands, s, p, l.node_elev[n as usize], 0.0, ());
                 continue;
             }
+            let y = l.node_elev[n as usize];
             commands.spawn((
                 Mesh3d(meshes.add(Cylinder::new(w / 2.0 + js.sidewalk, 0.3))),
                 MeshMaterial3d(mat_side.clone()),
-                Transform::from_xyz(p.x, 0.0, p.y),
+                Transform::from_xyz(p.x, y, p.y),
                 CityPart,
             ));
             commands.spawn((
                 Mesh3d(meshes.add(Cylinder::new(w / 2.0, 0.7))),
                 MeshMaterial3d(mat_road.clone()),
-                Transform::from_xyz(p.x, 0.0, p.y),
+                Transform::from_xyz(p.x, y, p.y),
                 CityPart,
             ));
         }
@@ -881,22 +1031,30 @@ fn rebuild_city(
         if k == kind::VOID {
             continue;
         }
+        let ground = l.lot_ground(p);
         if k == kind::EMPTY {
             let vis = if show_empty {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
             };
-            place(&mut commands, &empty, p, lot.rot, (EmptyLotMark, vis));
+            place(
+                &mut commands,
+                &empty,
+                p,
+                ground,
+                lot.rot,
+                (EmptyLotMark, vis),
+            );
             continue;
         }
         if lot.kind & (kind::UNDER_CONSTRUCTION | kind::CLOSING) != 0 {
-            place(&mut commands, &construction, p, lot.rot, ());
+            place(&mut commands, &construction, p, ground, lot.rot, ());
             continue;
         }
         if lot.kind & kind::FIRE != 0 {
             // Llamas: una forma del catálogo que envuelve el edificio.
-            place(&mut commands, &flames, p, lot.rot, ());
+            place(&mut commands, &flames, p, ground, lot.rot, ());
         }
         let name = if k == kind::GATEWAY {
             "gateway"
@@ -910,7 +1068,14 @@ fn rebuild_city(
         if let Some(v) = variants.get(name).filter(|v| !v.is_empty()) {
             // Variante fija por solar, para que no cambie al redibujar.
             let pick = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 33;
-            place(&mut commands, &v[pick as usize % v.len()], p, lot.rot, ());
+            place(
+                &mut commands,
+                &v[pick as usize % v.len()],
+                p,
+                ground,
+                lot.rot,
+                (),
+            );
         }
     }
 
@@ -929,6 +1094,16 @@ fn rebuild_city(
         rig.focus = (lo + hi) / 2.0;
         rig.dist = ((hi - lo).length() * 0.9).clamp(250.0, 6000.0);
         rig.centered = true;
+        // `#cam=x,z,distancia,giro,inclinación` fija la cámara (para capturas y enlaces).
+        if let Some(v) = web::location_hash().strip_prefix("cam=") {
+            let n: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+            if n.len() == 5 {
+                rig.focus = V2::new(n[0], n[1]);
+                rig.dist = n[2].clamp(30.0, 12_000.0);
+                rig.yaw = n[3];
+                rig.pitch = n[4].clamp(0.15, 1.5);
+            }
+        }
     }
     let _ = l.gateway;
 }
@@ -945,6 +1120,7 @@ fn camera_control(
     scroll: Res<AccumulatedMouseScroll>,
     time: Res<Time>,
     tool: Res<ToolState>,
+    view: Res<View>,
     mut cam: Query<&mut Transform, With<Camera3d>>,
 ) {
     let dt = time.delta_secs();
@@ -991,7 +1167,14 @@ fn camera_control(
         rig.focus += (-right * motion.delta.x + fwd * motion.delta.y) * k;
     }
     let Ok(mut t) = cam.single_mut() else { return };
-    let f = Vec3::new(rig.focus.x, 0.0, rig.focus.y);
+    // El foco sigue al terreno, para no meter la cámara dentro de una colina.
+    let ground = view
+        .layout
+        .as_ref()
+        .filter(|l| l.terrain.relief)
+        .map(|l| l.terrain.height(rig.focus.x, rig.focus.y).max(WATER_LEVEL))
+        .unwrap_or(0.0);
+    let f = Vec3::new(rig.focus.x, ground, rig.focus.y);
     let off = Vec3::new(
         rig.pitch.cos() * rig.yaw.sin(),
         rig.pitch.sin(),
@@ -1004,10 +1187,46 @@ fn camera_control(
 // Herramientas de construcción
 // ---------------------------------------------------------------------------
 
-fn cursor_ground(window: &Window, cam: (&Camera, &GlobalTransform)) -> Option<V2> {
+fn cursor_ground(
+    window: &Window,
+    cam: (&Camera, &GlobalTransform),
+    terrain: &Terrain,
+) -> Option<V2> {
     let c = window.cursor_position()?;
     let ray = cam.0.viewport_to_world(cam.1, c).ok()?;
-    let p = ray.plane_intersection_point(Vec3::ZERO, InfinitePlane3d::new(Vec3::Y))?;
+    if !terrain.relief {
+        let p = ray.plane_intersection_point(Vec3::ZERO, InfinitePlane3d::new(Vec3::Y))?;
+        return Some(V2::new(p.x, p.z));
+    }
+    // Avanza por el rayo hasta quedar bajo el terreno (o el agua) y afina por bisección.
+    let ground = |v: Vec3| terrain.height(v.x, v.z).max(WATER_LEVEL);
+    let dir = *ray.direction;
+    let (mut lo, mut t) = (0.0f32, 0.0f32);
+    let step = 8.0;
+    let mut hit = false;
+    while t < 20000.0 {
+        let v = ray.origin + dir * t;
+        if v.y <= ground(v) {
+            hit = true;
+            break;
+        }
+        lo = t;
+        t += step;
+    }
+    if !hit {
+        return None;
+    }
+    let mut hi = t;
+    for _ in 0..12 {
+        let m = (lo + hi) / 2.0;
+        let v = ray.origin + dir * m;
+        if v.y <= ground(v) {
+            hi = m;
+        } else {
+            lo = m;
+        }
+    }
+    let p = ray.origin + dir * hi;
     Some(V2::new(p.x, p.z))
 }
 
@@ -1119,14 +1338,15 @@ fn tools(
     ) else {
         return;
     };
-    let Some(raw) = cursor_ground(window, cam) else {
+    let Some(raw) = cursor_ground(window, cam, &l.terrain) else {
         web::set_visible("tip", false);
         return;
     };
     let cursor_px = window.cursor_position().unwrap_or_default();
     let free = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
     let treasury = view.my_stats().map(|s| s.treasury_cents).unwrap_or(0);
-    let g = |p: V2| Vec3::new(p.x, 0.6, p.y);
+    let terrain = l.terrain;
+    let g = move |p: V2| Vec3::new(p.x, terrain.height(p.x, p.y).max(WATER_LEVEL) + 0.6, p.y);
 
     match tool.tool {
         Tool::Look => web::set_visible("tip", false),
@@ -1152,24 +1372,55 @@ fn tools(
                 };
                 let c = ctrl.unwrap_or((a + p) / 2.0);
                 let len = geom::curve_len(a, c, p);
-                let cost = len as i64 * if avenue { 2000 } else { 1000 };
-                let ok = (12.0..=3000.0).contains(&len) && cost <= treasury;
+                let prof = Profile::of(&l.terrain, a.into(), c.into(), p.into());
+                let bridge = prof.bridge_m();
+                let per_m = if avenue { 2000 } else { 1000 };
+                // Igual que el servidor (build.rs).
+                let cost = ((len - bridge) as i64 + bridge as i64 * BRIDGE_COST_MULT) * per_m;
+                // Los mismos motivos por los que el servidor la rechazaría, para avisar antes.
+                let inside = |q: V2| q.x >= 0.0 && q.y >= 0.0 && q.x <= l.size && q.y <= l.size;
+                let problem = if !inside(a) || !inside(p) {
+                    Some("Fuera del terreno de la ciudad".to_string())
+                } else if l.terrain.is_water(a.x, a.y) || l.terrain.is_water(p.x, p.y) {
+                    Some("No puede empezar ni acabar en el agua".to_string())
+                } else if bridge > MAX_BRIDGE_M {
+                    Some(format!("Puente demasiado largo (máximo {MAX_BRIDGE_M} m)"))
+                } else if cost > treasury {
+                    Some("Faltan fondos".to_string())
+                } else {
+                    None
+                };
+                let ok = (12.0..=3000.0).contains(&len) && problem.is_none();
                 let col = if ok {
                     Color::srgb(0.3, 0.95, 0.4)
                 } else {
                     Color::srgb(1.0, 0.3, 0.3)
                 };
                 let pts: Vec<Vec3> = (0..=32)
-                    .map(|i| g(bezier(a, c, p, i as f32 / 32.0)))
+                    .map(|i| {
+                        let u = i as f32 / 32.0;
+                        let q = bezier(a, c, p, u);
+                        Vec3::new(q.x, prof.at(u) + 0.6, q.y)
+                    })
                     .collect();
                 gizmos.linestrip(pts, col);
                 if tool.tool == Tool::Curve && tool.points.len() == 1 {
                     gizmos.line(g(a), g(p), Color::srgba(1.0, 1.0, 1.0, 0.4));
                 }
-                web::set_html(
-                    "tip",
-                    &format!("{} m · {} €", len.round(), thousands(cost / 100)),
-                );
+                let mut text = if bridge > 0.5 {
+                    format!(
+                        "{} m ({} m en puente) · {} €",
+                        len.round(),
+                        bridge.round(),
+                        thousands(cost / 100)
+                    )
+                } else {
+                    format!("{} m · {} €", len.round(), thousands(cost / 100))
+                };
+                if let Some(why) = problem {
+                    text = format!("{text}<br>{why}");
+                }
+                web::set_html("tip", &text);
                 web::place("tip", cursor_px.x, cursor_px.y);
                 web::set_visible("tip", true);
             } else {
@@ -1378,7 +1629,11 @@ fn tools(
                 let lot = &l.lots[i as usize];
                 gizmos.rect(
                     Isometry3d::new(
-                        Vec3::new(lot.pos[0], 0.4, lot.pos[1]),
+                        Vec3::new(
+                            lot.pos[0],
+                            l.lot_ground(V2::new(lot.pos[0], lot.pos[1])) + 0.4,
+                            lot.pos[1],
+                        ),
                         Quat::from_rotation_y(-lot.rot)
                             * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
                     ),
@@ -1471,6 +1726,12 @@ fn cars(
         }
         let mut target = frac * total;
         let (mut pos, mut dir) = hw_pos.unwrap_or((V2::ZERO, V2::X));
+        let mut y = 1.0;
+        if hw_pos.is_some() {
+            let f = ((t - d) / (a - d).max(1.0)).clamp(0.0, 1.0) as f32;
+            let f = if tr.highway > 0 { f } else { 1.0 - f };
+            y = l.hw_profile.as_ref().map(|p| p.at(f)).unwrap_or(0.0) + 1.0;
+        }
         for &(e, t0, t1, len) in segs.iter().filter(|_| hw_pos.is_none()) {
             if target <= len + 1e-3 {
                 let ed = &l.edges[e];
@@ -1481,6 +1742,7 @@ fn cars(
                 );
                 let u = t0 + (t1 - t0) * (target / len.max(1e-3)).clamp(0.0, 1.0);
                 pos = bezier(pa, c, pb, u);
+                y = l.profiles.get(e).map(|p| p.at(u)).unwrap_or(0.0) + 1.0;
                 let step = if t1 >= t0 { 0.02 } else { -0.02 };
                 let ahead = bezier(pa, c, pb, (u + step).clamp(0.0, 1.0));
                 let behind = bezier(pa, c, pb, (u - step).clamp(0.0, 1.0));
@@ -1514,7 +1776,7 @@ fn cars(
         }
         if let Ok((mut tf, mut vis)) = q.get_mut(pool.pool[used]) {
             let yaw = dir.x.atan2(dir.y);
-            *tf = Transform::from_xyz(pos.x, 1.0, pos.y)
+            *tf = Transform::from_xyz(pos.x, y, pos.y)
                 .with_rotation(Quat::from_rotation_y(yaw))
                 .with_scale(tf.scale);
             *vis = Visibility::Inherited;
@@ -1541,7 +1803,8 @@ fn pick_building(
         return None;
     }
     let mut best: Option<(usize, f32)> = None;
-    for h in (0..=30).rev().step_by(2) {
+    let base = if l.terrain.relief { 40.0 } else { 0.0 };
+    for h in (0..=30 + base as i32).rev().step_by(2) {
         let t = (h as f32 - ray.origin.y) / ray.direction.y;
         let p = ray.origin + *ray.direction * t;
         for (i, x) in l.lots.iter().enumerate() {
@@ -1553,8 +1816,10 @@ fn pick_building(
             {
                 continue;
             }
-            // Altura aproximada por tipo: las oficinas son torres.
-            if h as f32 > if k == kind::OFFICE { 30.0 } else { 10.0 } {
+            // Altura aproximada por tipo (las oficinas son torres), sobre su suelo.
+            let ground = l.lot_ground(V2::new(x.pos[0], x.pos[1]));
+            let top = if k == kind::OFFICE { 30.0 } else { 10.0 };
+            if h as f32 > ground + top || (h as f32) < ground - 2.0 {
                 continue;
             }
             let d = V2::new(p.x - x.pos[0], p.z - x.pos[1]);

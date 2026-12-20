@@ -62,6 +62,7 @@ pub struct CityLayout {
     pub lots: Vec<(P, f32, u8, u32, f32)>,
     /// Ciudades vecinas, unidas por la carretera que sale de la entrada.
     pub neighbors: Vec<u32>,
+    pub terrain: protocol::terrain::Terrain,
 }
 
 pub const KIND_UNDER_CONSTRUCTION: u8 = 0x80;
@@ -297,6 +298,7 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                         .map(|b| (c.b_pos[b], c.b_rot[b], kinds[b], c.b_edge[b], c.b_t[b]))
                         .collect(),
                     neighbors: sims[&hex].neighbors.clone(),
+                    terrain: c.terrain(),
                 }))
                 .unwrap();
             }
@@ -1317,6 +1319,66 @@ mod tests {
         let per_wage =
             |r: &CityReport| r.budget.yesterday[0] as f64 / r.stats.wages_paid.max(1) as f64;
         assert!(per_wage(&rep[1]) > per_wage(&rep[0]));
+    }
+
+    #[test]
+    fn river_needs_bridges() {
+        let params = WorldParams {
+            cities: 1,
+            citizens_per_city: 20_000,
+            small_start: true,
+            ..p(1, 0)
+        };
+        let mut w = World::new(params);
+        let l = w.layout(0);
+        let t = l.terrain;
+        let y = l.size / 2.0 + 300.0;
+        let rx = t.river_x(y);
+        // Acabar en el agua: no.
+        assert!(w
+            .order(
+                0,
+                Order::Road {
+                    from: P::new(rx - 300.0, y),
+                    ctrl: None,
+                    to: P::new(rx, y),
+                    avenue: false
+                }
+            )
+            .is_err());
+        // Cruzar el río: sí, con puente y más caro.
+        let r = w
+            .order(
+                0,
+                Order::Road {
+                    from: P::new(rx - 400.0, y),
+                    ctrl: None,
+                    to: P::new(rx + 400.0, y),
+                    avenue: false,
+                },
+            )
+            .unwrap();
+        eprintln!("{r}");
+        assert!(r.contains("en puente"), "{r}");
+        // Ningún solar en el agua ni en cuesta fuerte.
+        let l = w.layout(0);
+        for lot in &l.lots {
+            if lot.2 == BuildingKind::Empty as u8 {
+                assert!(!t.is_water(lot.0.x, lot.0.y));
+            }
+        }
+        // Cruzar otra calle encima del agua: no.
+        assert!(w
+            .order(
+                0,
+                Order::Road {
+                    from: P::new(rx, y - 300.0),
+                    ctrl: None,
+                    to: P::new(rx, y + 300.0),
+                    avenue: false
+                }
+            )
+            .is_err());
     }
 
     #[test]

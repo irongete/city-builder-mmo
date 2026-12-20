@@ -49,6 +49,9 @@ pub fn tax_appeal(income_pct: u8, sales_pct: u8) -> f32 {
 /// Parte del coste de una calle que se recupera al demolerla.
 pub const ROAD_REFUND_PCT: i64 = 25;
 
+/// Un metro de puente cuesta esto veces lo que un metro de calle.
+pub use protocol::terrain::BRIDGE_COST_MULT;
+
 /// Duración de cada obra (acelerada respecto al tiempo real del juego).
 pub fn build_time(kind: BuildingKind) -> u32 {
     match kind {
@@ -101,7 +104,16 @@ impl Sim {
                 } else {
                     ROAD_COST_PER_M
                 };
-                let cost = (len as i64) * per_m;
+                // Los metros en puente cuestan BRIDGE_COST_MULT veces más.
+                let bridge = protocol::terrain::Profile::of(
+                    &c.terrain(),
+                    [from.x, from.y],
+                    [cm.x, cm.y],
+                    [to.x, to.y],
+                )
+                .bridge_m()
+                .min(len);
+                let cost = ((len - bridge) as i64 + bridge as i64 * BRIDGE_COST_MULT) * per_m;
                 if c.treasury < cost {
                     return Err(format!(
                         "Faltan fondos: cuesta {} y hay {}",
@@ -114,8 +126,13 @@ impl Sim {
                 c.treasury -= cost;
                 c.external_net -= cost; // se paga a constructoras de fuera del mundo
                 self.layout_dirty = true;
+                let span = if bridge > 0.0 {
+                    format!(" ({} m en puente)", bridge.round())
+                } else {
+                    String::new()
+                };
                 Ok(format!(
-                    "{} construida: {} m por {}",
+                    "{} construida: {} m{span} por {}",
                     if avenue { "Avenida" } else { "Calle" },
                     r.length_m.round(),
                     eur(cost)

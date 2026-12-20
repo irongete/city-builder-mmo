@@ -7,3 +7,4 @@ license.workspace = true
 [dependencies]
 bytemuck = { version = "1.25", features = ["derive", "extern_crate_alloc"] }
 zstd = "0.14"
+protocol = { path = "../protocol" }

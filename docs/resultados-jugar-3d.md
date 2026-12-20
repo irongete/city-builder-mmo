@@ -106,6 +106,15 @@ desactiva el enganche.
 - **Solo cambios del plano.** Quien ya mira una ciudad recibe solo lo que ha cambiado (cruces,
   tramos y solares por índice, con número de versión); si le falta una versión, pide el plano
   entero. Quien llega nuevo recibe el plano entero.
+- **Relieve, río y puentes.** Cada ciudad nueva tiene colinas, algún lago y un río que la
+  cruza de norte a sur. El terreno sale de una semilla (`crates/protocol/src/terrain.rs`):
+  servidor y cliente lo calculan igual, así que no ocupa nada en el servidor ni en la red.
+  Las calles siguen el terreno con una pendiente máxima del 14 %: donde haría falta más, se
+  levantan sobre terraplén o viaducto. Para cruzar agua se hace un puente (tablero a 5 m sobre
+  el agua, hasta 500 m de largo) y cada metro en puente cuesta 5 veces más. No se puede
+  empezar ni acabar una calle en el agua, ni cruzar dos calles encima del agua, y no salen
+  solares sobre un puente, en el agua ni en una cuesta de más de 3 m. El pueblo inicial queda
+  en llano. Las ciudades grandes de prueba (`--big`) siguen siendo llanas.
 
 ## Qué hay en el cliente (`crates/client3d`)
 
@@ -127,7 +136,8 @@ Todo lo visible sale de [`web/assets/catalog.json`](../web/assets/catalog.json):
 | `roads.local` / `roads.avenue` | Ancho y colores de calzada, aceras y línea central |
 | `vehicles` | Variantes de coche |
 | `street_props` | Decoración a lo largo de las aceras (farolas, papeleras...), una cada `every_m` metros |
-| `terrain` | Colores del suelo |
+| `terrain` | Colores del suelo: `color` (hierba), `sand_color` (orillas), `high_color` (cumbres), `outside_color` (fuera de la ciudad) y `water_color` |
+| `bridge_pillar` | Pilar de los puentes y viaductos (opcional; si no está, un pilar gris), uno cada ~24 m |
 
 Cada entrada es una caja de relleno (`box`, `color`) o un modelo: pon
 `"model": "models/mi_casa.glb#Scene0"` y deja el fichero en `web/assets/models/`. Los modelos
@@ -153,6 +163,16 @@ torre de los bomberos), para que el relleno sea legible hasta que llegue el arte
 
 ![Calles con textura](captura-3d-texturas.png)
 
+**Relieve.** Al construir, la vista previa dice cuántos metros irán en puente y el precio
+con el puente incluido, y avisa antes del clic si la calle no se puede hacer (fuera de la
+ciudad, empieza en el agua, puente demasiado largo, faltan fondos). Los coches suben y bajan
+con la calle. Para capturas o para enlazar una vista, `#cam=x,z,distancia,giro,inclinación`
+en la dirección fija la cámara (por ejemplo `http://localhost:8080/#cam=1700,1300,300,2.2,0.2`).
+
+![Río y calle con puente vistos desde arriba](captura-3d-rio.png)
+
+![Puente sobre el río, con el pueblo al fondo](captura-3d-puente.png)
+
 ## Números
 
 - El cliente pesa 32 MB de wasm (7,7 MB comprimido con gzip, que es lo que manda el servidor).
@@ -172,10 +192,6 @@ torre de los bomberos), para que el relleno sea legible hasta que llegue el arte
 
 ## Pendiente
 
-- Calles con desnivel y puentes; terreno con relieve.
-- Malla de calle a partir de un modelo del catálogo (ahora el perfil son colores).
-- Más servicios que pidan los vecinos (parques, bomberos, policía, sanidad) y que afecten a
-  sus decisiones.
+- Policía, sanidad y otros servicios que pidan los vecinos.
 - Productos concretos y cadenas de suministro entre empresas (módulo de comercio).
-- Ver en el mapa la carretera entre ciudades por la que van y vuelven quienes trabajan en otra.
-- Mandar solo los cambios del plano en vez del plano entero.
+- Relieve: allanar o excavar terreno a mano, túneles y puentes con arco o colgantes.

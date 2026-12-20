@@ -58,6 +58,7 @@ struct SentLayout {
     edges: Vec<Edge>,
     lots: Vec<Lot>,
     neighbors: Vec<u32>,
+    terrain: protocol::terrain::Terrain,
 }
 
 impl SentLayout {
@@ -89,6 +90,7 @@ impl SentLayout {
                 })
                 .collect(),
             neighbors: l.neighbors,
+            terrain: l.terrain,
         }
     }
 
@@ -102,6 +104,8 @@ impl SentLayout {
             lots: self.lots.clone(),
             neighbors: self.neighbors.clone(),
             version: self.version,
+            terrain_seed: self.terrain.seed,
+            relief: self.terrain.relief,
         })
     }
 

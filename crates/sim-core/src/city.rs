@@ -5,6 +5,7 @@
 
 use crate::rng::{hash3, Rng};
 use crate::roads::{bezier, curve_len, RoadBuilt, Roads, P};
+use protocol::terrain::{Profile, Terrain, MAX_BRIDGE_M};
 use std::collections::HashSet;
 
 pub const NONE: u32 = u32::MAX;
@@ -105,6 +106,27 @@ pub const SERVICE_PCT: i64 = 40;
 /// Sueldo mínimo y máximo que fijan las empresas al ajustar (céntimos al día).
 pub const MIN_WAGE: u32 = 3_000;
 pub const MAX_WAGE: u32 = 40_000;
+
+/// Un edificio cabe en el solar de centro `c`: ni agua ni más de 3 m de desnivel.
+fn lot_ground_ok(t: &Terrain, c: P) -> bool {
+    let mut lo = f32::MAX;
+    let mut hi = f32::MIN;
+    for (dx, dy) in [
+        (-9.0, -9.0),
+        (9.0, -9.0),
+        (-9.0, 9.0),
+        (9.0, 9.0),
+        (0.0, 0.0),
+    ] {
+        let h = t.height(c.x + dx, c.y + dy);
+        if h < protocol::terrain::WATER_LEVEL + 0.5 {
+            return false;
+        }
+        lo = lo.min(h);
+        hi = hi.max(h);
+    }
+    hi - lo <= 3.0
+}
 
 /// Mantenimiento diario de calles: 1 % de lo que costaron (céntimos por metro y día).
 pub const ROAD_UPKEEP_PER_M_DAY: i64 = 10;
@@ -824,6 +846,23 @@ impl City {
         self.total_money() - self.external_net
     }
 
+    /// Terreno de la ciudad: sale de la semilla, no se guarda. Solo las ciudades que crecen
+    /// con el jugador tienen relieve.
+    pub fn terrain(&self) -> Terrain {
+        Terrain::new(
+            self.seed ^ (self.hex as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            self.size,
+            self.growth,
+        )
+    }
+
+    /// Perfil de altura de un tramo existente.
+    pub fn edge_profile(&self, e: usize) -> Profile {
+        let r = &self.roads;
+        let (a, c, b) = (r.pos(r.edge_a[e]), r.edge_ctrl[e], r.pos(r.edge_b[e]));
+        Profile::of(&self.terrain(), [a.x, a.y], [c.x, c.y], [b.x, b.y])
+    }
+
     /// Recalcula los datos derivados que no se guardan en el snapshot.
     pub fn derive_caches(&mut self) {
         self.shops = (0..self.num_buildings() as u32)
@@ -1243,6 +1282,8 @@ impl City {
             return;
         }
         let used = n as f32 * LOT_W_M;
+        let terrain = self.terrain();
+        let profile = self.edge_profile(ei);
         for side in [1.0f32, -1.0] {
             for i in 0..n {
                 let d = (len - used) / 2.0 + LOT_W_M * (i as f32 + 0.5);
@@ -1255,6 +1296,11 @@ impl City {
                 let (nx, ny) = (-ty / tl * side, tx / tl * side);
                 let c = P::new(p.x + nx * LOT_OFFSET_M, p.y + ny * LOT_OFFSET_M);
                 if c.x < 0.0 || c.y < 0.0 || c.x > self.size || c.y > self.size {
+                    continue;
+                }
+                // Ni en el agua, ni en cuesta fuerte, ni junto a un puente.
+                let k = (t * (profile.bridge.len() - 1) as f32).round() as usize;
+                if terrain.relief && (profile.bridge[k] || !lot_ground_ok(&terrain, c)) {
                     continue;
                 }
                 let clear_roads = (0..self.roads.num_edges())
@@ -1290,6 +1336,29 @@ impl City {
         let c = ctrl.unwrap_or(P::new((p0.x + p1.x) / 2.0, (p0.y + p1.y) / 2.0));
         if self.road_blocked_by_building(p0, c, p1) {
             return Err("Hay edificios en medio".into());
+        }
+        let terrain = self.terrain();
+        if terrain.is_water(p0.x, p0.y) || terrain.is_water(p1.x, p1.y) {
+            return Err("Una calle no puede empezar ni acabar en el agua".into());
+        }
+        let profile = Profile::of(&terrain, [p0.x, p0.y], [c.x, c.y], [p1.x, p1.y]);
+        if profile.bridge_m() > MAX_BRIDGE_M {
+            return Err(format!(
+                "Puente demasiado largo: {} m (máximo {} m)",
+                profile.bridge_m().round(),
+                MAX_BRIDGE_M
+            ));
+        }
+        // No se puede cruzar otra calle encima del agua (no hay dónde poner el cruce).
+        let n = profile.elev.len() - 1;
+        for i in 0..=n {
+            let q = bezier(p0, c, p1, i as f32 / n as f32);
+            if terrain.is_water(q.x, q.y)
+                && (0..self.roads.num_edges())
+                    .any(|o| !self.roads.is_dead(o) && self.roads.dist_to_edge(q, o).0 < 6.0)
+            {
+                return Err("No se pueden cruzar calles encima del agua".into());
+            }
         }
         let r = self.roads.build_road(p0, ctrl, p1, kind)?;
         self.on_road_built(&r);

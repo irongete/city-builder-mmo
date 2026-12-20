@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod terrain;
+
 /// Tiempo de juego en segundos desde el inicio del mundo.
 pub type GameTime = u32;
 
@@ -161,6 +163,9 @@ pub enum ServerMsg {
         neighbors: Vec<u32>,
         /// Versión del plano: los cambios (`LayoutDelta`) parten de una versión concreta.
         version: u32,
+        /// Semilla del terreno (ver `terrain::Terrain`) y si tiene relieve.
+        terrain_seed: u64,
+        relief: bool,
     },
     /// Cambios del plano desde la versión `base`: cruces, tramos y solares nuevos o
     /// cambiados, por índice (nunca se borran; los demolidos cambian de tipo). Si el

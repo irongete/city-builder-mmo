@@ -27,6 +27,16 @@ pub fn now_ms() -> f64 {
     window().performance().map(|p| p.now()).unwrap_or(0.0)
 }
 
+/// Lo que va tras `#` en la dirección (sin la almohadilla).
+pub fn location_hash() -> String {
+    window()
+        .location()
+        .hash()
+        .unwrap_or_default()
+        .trim_start_matches('#')
+        .to_string()
+}
+
 pub fn el(id: &str) -> Option<HtmlElement> {
     window()
         .document()?

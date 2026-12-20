@@ -15,6 +15,9 @@ pub struct Catalog {
     pub construction: Visual,
     /// Solar libre (se ve solo con las herramientas de zona).
     pub empty_lot: Visual,
+    /// Pilar de puente (opcional; si no, una columna gris que llega del suelo al tablero).
+    #[serde(default)]
+    pub bridge_pillar: Option<Visual>,
     /// Llamas encima de un edificio que arde.
     #[serde(default = "default_fire")]
     pub fire: Visual,
@@ -119,6 +122,24 @@ pub struct Terrain {
     pub color: String,
     #[serde(default = "default_outside")]
     pub outside_color: String,
+    /// Orillas y fondo del agua.
+    #[serde(default = "default_sand")]
+    pub sand_color: String,
+    /// Zonas altas.
+    #[serde(default = "default_high")]
+    pub high_color: String,
+    #[serde(default = "default_water")]
+    pub water_color: String,
+}
+
+fn default_sand() -> String {
+    "#c9b98a".into()
+}
+fn default_high() -> String {
+    "#7d8a5a".into()
+}
+fn default_water() -> String {
+    "#3d7fb8".into()
 }
 
 fn default_fire() -> Visual {
