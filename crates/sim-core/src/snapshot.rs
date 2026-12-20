@@ -147,6 +147,8 @@ pub fn save(city: &City, now: u32) -> (Vec<u8>, SnapshotReport) {
     ];
     ab.extend(city.arrivals.iter().flatten().map(|&x| x as u64));
     put(&mut raw, &ab);
+    let hi: Vec<u32> = city.homes_in.iter().flat_map(|&(h, n)| [h, n]).collect();
+    put(&mut raw, &hi);
     let serialize = t0.elapsed();
     let t1 = Instant::now();
     let compressed = zstd::encode_all(&raw[..], 3).expect("zstd");
@@ -285,6 +287,11 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
     } else {
         vec![crate::city::NONE as u64, crate::city::NONE as u64, 0]
     };
+    let hi: Vec<u32> = if p < raw.len() {
+        take(&raw, &mut p)
+    } else {
+        Vec::new()
+    };
     assert_eq!(p, raw.len(), "bytes sobrantes en el snapshot");
     let deserialize = t1.elapsed();
     let t2 = Instant::now();
@@ -357,6 +364,7 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
         jobs_nearby,
         abandoned_at: ab[0] as u32,
         homes_nearby: (ab[1] as u32, ab[2] as u32),
+        homes_in: hi.chunks(2).map(|c| (c[0], c[1])).collect(),
         arrivals: ab[3..]
             .chunks(5)
             .map(|c| {

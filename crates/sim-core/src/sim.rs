@@ -118,6 +118,8 @@ pub enum CityMsg {
     HomesNearby { to_hex: u32, hex: u32, free: u32 },
     /// Una ciudad ha desaparecido: quien trabajaba allí se queda sin puesto.
     CityGone { to_hex: u32, gone: u32 },
+    /// Viviendas libres en cada ciudad vecina (las que tienen alguna).
+    HomesIn { to_hex: u32, homes: Vec<(u32, u32)> },
 }
 
 impl CityMsg {
@@ -132,7 +134,8 @@ impl CityMsg {
             | CityMsg::GoodsOrder { to_hex, .. }
             | CityMsg::GoodsShipped { to_hex, .. }
             | CityMsg::HomesNearby { to_hex, .. }
-            | CityMsg::CityGone { to_hex, .. } => to_hex,
+            | CityMsg::CityGone { to_hex, .. }
+            | CityMsg::HomesIn { to_hex, .. } => to_hex,
         }
     }
     fn order_key(&self) -> (u8, u64, u32) {
@@ -147,6 +150,7 @@ impl CityMsg {
             CityMsg::GoodsShipped { from_hex, shop, .. } => (7, from_hex as u64, shop),
             CityMsg::HomesNearby { hex, .. } => (8, hex as u64, 0),
             CityMsg::CityGone { gone, .. } => (9, gone as u64, 0),
+            CityMsg::HomesIn { .. } => (10, 0, 0),
         }
     }
 
@@ -296,6 +300,8 @@ pub struct SimStats {
     pub moved_away: u64,
     /// Llegaron mudándose pero ya no había casa libre: se fueron del mundo.
     pub migrants_turned_away: u64,
+    /// Personas que se han mudado a la ciudad donde trabajaban.
+    pub moved_for_work: u64,
     pub sim_wall: Duration,
 }
 
@@ -488,6 +494,7 @@ impl Sim {
                     ..
                 } => self.goods_shipped(from_hex, shop, ordered, shipped, refund),
                 CityMsg::HomesNearby { hex, free, .. } => self.city.homes_nearby = (hex, free),
+                CityMsg::HomesIn { homes, .. } => self.city.homes_in = homes,
                 CityMsg::CityGone { gone, .. } => {
                     let c = &mut self.city;
                     for i in 0..c.num_citizens() {
@@ -604,7 +611,10 @@ impl Sim {
             _ => (NONE, Purpose::Emigrate),
         };
         for &j in &members {
-            self.release_seat(j);
+            // Un puesto en la ciudad de destino se conserva: allí seguirá yendo a trabajar.
+            if purpose == Purpose::Emigrate || self.city.c_job_hex[j] != dest {
+                self.release_seat(j);
+            }
             self.leave_city(j as u32, t, old, dest, purpose);
         }
         true
@@ -668,6 +678,7 @@ impl Sim {
                     self.abandon_day(t);
                     if self.city.abandoned_at == NONE {
                         self.life_day(t);
+                        self.move_for_work(t);
                     }
                 }
                 if t > 0 && t % crate::build::GROWTH_TICK_S == 0 {

@@ -47,15 +47,15 @@ pub fn is_female(gid: u64) -> bool {
 }
 
 /// Una familia vista desde su ciudad: los que viven en la misma casa.
-struct Family {
-    hh: u32,
-    home: u32,
-    members: Vec<u32>,
-    adults: u8,
-    kids: u8,
-    fertile: bool,
+pub(crate) struct Family {
+    pub hh: u32,
+    pub home: u32,
+    pub members: Vec<u32>,
+    pub adults: u8,
+    pub kids: u8,
+    pub fertile: bool,
     /// Todos están en la ciudad (nadie de viaje por otra).
-    all_here: bool,
+    pub all_here: bool,
 }
 
 impl Sim {
@@ -250,7 +250,7 @@ impl Sim {
     }
 
     /// Familias de residentes, en orden de aparición (determinista).
-    fn families(&self) -> Vec<Family> {
+    pub(crate) fn families(&self) -> Vec<Family> {
         let c = &self.city;
         let mut index: HashMap<(u32, u32), usize> = HashMap::new();
         let mut out: Vec<Family> = Vec::new();

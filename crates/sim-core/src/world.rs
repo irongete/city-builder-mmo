@@ -1039,6 +1039,20 @@ impl World {
                 free,
             });
         }
+        // Viviendas libres de cada vecina: quien trabaja en una puede mudarse a ella.
+        for o in &offers {
+            let homes: Vec<(u32, u32)> = self
+                .nbs(o.hex)
+                .iter()
+                .filter_map(|h| idx.get(h))
+                .map(|&b| (offers[b].hex, offers[b].free_homes))
+                .filter(|&(_, n)| n > 0)
+                .collect();
+            self.msgs_in_flight.push(CityMsg::HomesIn {
+                to_hex: o.hex,
+                homes,
+            });
+        }
         // Cuántos puestos quedan cerca de cada ciudad: sirve para dejar venir inmigrantes
         // aunque en su ciudad no haya trabajo.
         for o in &offers {
@@ -2080,6 +2094,93 @@ mod tests {
         w.run_until((day + 2) * DAY);
         check(&w);
         assert!(w.directory.contains_key(&hex));
+    }
+
+    #[test]
+    fn families_move_to_the_city_where_they_work() {
+        // El pueblo 0 tiene casas pero casi nada de trabajo; el 1, mucho trabajo. Los
+        // parados del 0 consiguen puesto en el 1 por el mercado y, cuando en el 1 hay
+        // casas libres, se mudan allí con su familia sin perder el puesto.
+        let params = WorldParams {
+            cities: 2,
+            citizens_per_city: 20_000,
+            small_start: true,
+            ..p(1, 0)
+        };
+        let mut w = World::new(params);
+        let mut lots_of = vec![Vec::new(), Vec::new()];
+        for hex in 0..2 {
+            let y0 = w.layout(hex).size / 2.0;
+            for x in [450.0, 650.0] {
+                w.order(
+                    hex,
+                    Order::Road {
+                        from: P::new(x, y0 - 400.0),
+                        ctrl: None,
+                        to: P::new(x, y0 + 400.0),
+                        avenue: false,
+                    },
+                )
+                .unwrap();
+            }
+            let l = w.layout(hex);
+            lots_of[hex as usize] = (0..l.lots.len() as u32)
+                .filter(|&b| l.lots[b as usize].2 == BuildingKind::Empty as u8)
+                .collect();
+        }
+        for (k, &b) in lots_of[0].iter().enumerate() {
+            let kind = match k {
+                0 => BuildingKind::School,
+                _ if k % 8 == 0 => BuildingKind::Shop,
+                _ => BuildingKind::Residential,
+            };
+            let _ = w.order(0, Order::Zone { lot: b, kind });
+        }
+        let half = lots_of[1].len() / 2;
+        for (k, &b) in lots_of[1][..half].iter().enumerate() {
+            let kind = match k {
+                0 => BuildingKind::School,
+                _ if k % 3 == 0 => BuildingKind::Shop,
+                _ => BuildingKind::Office,
+            };
+            let _ = w.order(1, Order::Zone { lot: b, kind });
+        }
+        w.run_until(5 * DAY);
+        let r = w.report();
+        eprintln!(
+            "  día 5: trabajan en la vecina {}; habitantes {} / {}",
+            r[0].stats.hired_elsewhere, r[0].residents, r[1].residents
+        );
+        assert!(r[0].stats.hired_elsewhere > 0);
+        // Ahora el 1 construye viviendas.
+        for &b in &lots_of[1][half..] {
+            let _ = w.order(
+                1,
+                Order::Zone {
+                    lot: b,
+                    kind: BuildingKind::Residential,
+                },
+            );
+        }
+        w.run_until(10 * DAY);
+        check(&w);
+        let r = w.report();
+        eprintln!(
+            "  día 10: se mudan por trabajo {}; llegan al 1 {}; habitantes {} / {}; parados {} / {}",
+            r[0].stats.moved_for_work, r[1].stats.moved_in, r[0].residents, r[1].residents,
+            r[0].unemployed, r[1].unemployed
+        );
+        assert!(
+            r[0].stats.moved_for_work > 0,
+            "nadie se muda a donde trabaja"
+        );
+        assert!(r[1].stats.moved_in > 0);
+        // Alguna casa libre puede ocuparla antes un inmigrante: son pocos los que llegan
+        // y ya no la encuentran.
+        assert!(r[1].stats.migrants_turned_away * 20 < r[1].stats.moved_in);
+        for x in &r {
+            assert_eq!(x.home_mismatch, 0);
+        }
     }
 
     #[test]

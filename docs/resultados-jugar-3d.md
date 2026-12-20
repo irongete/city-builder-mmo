@@ -281,3 +281,17 @@ ni dar órdenes, la ciudad se abandona (`World::abandon`, módulo `sim-core/src/
 Test `abandoned_city_empties_into_its_neighbors_and_frees_the_hex`: de 1.180 vecinos,
 933 se mudan a las vecinas (904 consiguen casa) y 222 se van del mundo; la ciudad se borra
 el día 12 (8 días después) y el hexágono se vuelve a fundar. Dinero y personas cuadran.
+
+## Mudanzas por trabajo
+
+Cada medianoche, una familia cuyos adultos con trabajo lo tienen todos en la misma ciudad
+vecina se muda allí (probabilidad 0,2 al día) si esa ciudad tiene viviendas libres según
+el mercado de cada hora (`CityMsg::HomesIn`). Se van juntos cuando están todos en casa,
+conservan el puesto en la ciudad de destino y los niños buscan colegio allí. Como el
+mercado de trabajo ya coloca a los parados en puestos de las vecinas, un parado que
+encuentra trabajo fuera acaba viviendo donde trabaja. Las mudanzas por abandono o derribo
+también conservan ahora un puesto en la ciudad de destino.
+Test `families_move_to_the_city_where_they_work`: un pueblo con casas y sin trabajo junto
+a otro con oficinas; cuando el segundo construye viviendas, 340 personas se mudan a él en
+5 días (336 consiguen casa; 4 llegan cuando un inmigrante ya la había ocupado y se van del
+mundo).

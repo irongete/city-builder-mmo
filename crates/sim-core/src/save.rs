@@ -70,7 +70,7 @@ impl<'a> R<'a> {
 
 /// Contadores de `SimStats` en el orden en que se guardan. Los nuevos van al final:
 /// un fichero antiguo trae menos y los que faltan quedan a cero.
-fn counters(s: &mut SimStats) -> [&mut u64; 42] {
+fn counters(s: &mut SimStats) -> [&mut u64; 43] {
     [
         &mut s.events,
         &mut s.trips,
@@ -114,6 +114,7 @@ fn counters(s: &mut SimStats) -> [&mut u64; 42] {
         &mut s.moved_in,
         &mut s.moved_away,
         &mut s.migrants_turned_away,
+        &mut s.moved_for_work,
     ]
 }
 
@@ -313,6 +314,15 @@ pub fn put_msg(w: &mut W, m: &CityMsg) {
             w.u32(to_hex);
             w.u32(gone);
         }
+        CityMsg::HomesIn { to_hex, ref homes } => {
+            w.u8(10);
+            w.u32(to_hex);
+            w.u32(homes.len() as u32);
+            for &(h, n) in homes {
+                w.u32(h);
+                w.u32(n);
+            }
+        }
     }
 }
 
@@ -376,6 +386,15 @@ pub fn get_msg(r: &mut R) -> Result<CityMsg, String> {
             to_hex: r.u32()?,
             gone: r.u32()?,
         },
+        10 => {
+            let to_hex = r.u32()?;
+            let n = r.u32()? as usize;
+            let mut homes = Vec::with_capacity(n.min(64));
+            for _ in 0..n {
+                homes.push((r.u32()?, r.u32()?));
+            }
+            CityMsg::HomesIn { to_hex, homes }
+        }
         t => return Err(format!("mensaje desconocido {t}")),
     })
 }

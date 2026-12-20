@@ -99,7 +99,14 @@ impl Sim {
         c.c_home[j] = home;
         c.c_home_hex[j] = c.hex;
         c.c_household[j] = hh;
-        c.c_job_hex[j] = c.hex;
+        // Si ya trabajaba aquí (o en otra ciudad), conserva el puesto.
+        let keeps_job = c.c_job[i] != NONE;
+        if keeps_job {
+            c.c_job[j] = c.c_job[i];
+            c.c_job_hex[j] = c.c_job_hex[i];
+        } else {
+            c.c_job_hex[j] = c.hex;
+        }
         c.c_age[j] = c.c_age[i];
         c.c_money[j] = c.c_money[i];
         c.c_hunger[j] = c.c_hunger[i];
@@ -119,6 +126,81 @@ impl Sim {
         c.free_slots.push(i as u32);
         self.stats.moved_in += 1;
         self.travel(j as u32, t, gw, home, crate::sim::Action::ArriveHome);
-        let _ = self.city.assign_seat(j);
+        if !keeps_job {
+            let _ = self.city.assign_seat(j);
+        }
+    }
+}
+
+/// Probabilidad por día de que una familia que trabaja toda en otra ciudad se mude allí.
+pub const MOVE_FOR_WORK_CHANCE: f32 = 0.2;
+
+impl Sim {
+    /// Cada medianoche: las familias cuyos adultos con trabajo lo tienen todos en la misma
+    /// ciudad vecina se mudan allí si quedan viviendas libres (conservan el puesto; los
+    /// niños buscan colegio allí). Así un parado que encontró trabajo en la vecina acaba
+    /// viviendo donde trabaja. Se van juntos, si están todos en casa.
+    pub(crate) fn move_for_work(&mut self, t: GameTime) {
+        use crate::city::{ADULT_AGE, FLAG_AWAY};
+        use crate::sim::State;
+        if self.city.homes_in.is_empty() {
+            return;
+        }
+        let families = self.families();
+        let mut rng = crate::rng::Rng::new(crate::rng::hash3(
+            self.city.seed,
+            self.city.hex as u64 | 0x40BE_0000_0000,
+            t as u64,
+        ));
+        let hex = self.city.hex;
+        for f in families {
+            let c = &self.city;
+            if !f.all_here || f.adults == 0 || c.closing.contains(&f.home) {
+                continue;
+            }
+            let mut dest = NONE;
+            let mut ok = true;
+            for &m in &f.members {
+                let m = m as usize;
+                let at_home =
+                    c.c_state[m] == State::AtHome as u8 || c.c_state[m] == State::Sleeping as u8;
+                if !at_home || c.c_flags[m] & FLAG_AWAY != 0 {
+                    ok = false;
+                    break;
+                }
+                if c.c_age[m] >= ADULT_AGE && c.c_job[m] != NONE {
+                    let jh = c.c_job_hex[m];
+                    if jh == hex || (dest != NONE && jh != dest) {
+                        ok = false; // alguien trabaja aquí, o en dos ciudades distintas
+                        break;
+                    }
+                    dest = jh;
+                }
+            }
+            if !ok || dest == NONE || !self.neighbors.contains(&dest) {
+                continue;
+            }
+            let Some(k) = self
+                .city
+                .homes_in
+                .iter()
+                .position(|&(h, n)| h == dest && n > 0)
+            else {
+                continue;
+            };
+            if !rng.chance(MOVE_FOR_WORK_CHANCE) {
+                continue;
+            }
+            self.city.homes_in[k].1 -= 1;
+            self.city.b_used[f.home as usize] -= 1;
+            for &m in &f.members {
+                let j = m as usize;
+                if self.city.c_job_hex[j] != dest {
+                    self.release_seat(j);
+                }
+                self.leave_city(m, t, f.home, dest, Purpose::Migrate);
+                self.stats.moved_for_work += 1;
+            }
+        }
     }
 }

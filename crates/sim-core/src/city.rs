@@ -368,6 +368,8 @@ pub struct City {
     /// Ciudad vecina con más viviendas libres y cuántas (según el último mercado): adonde
     /// se mudan las familias que se van.
     pub homes_nearby: (u32, u32),
+    /// Viviendas libres en cada ciudad vecina (según el último mercado).
+    pub homes_in: Vec<(u32, u32)>,
     /// Familias que llegan mudándose de otra ciudad: (hexágono de origen, hogar allí,
     /// vivienda aquí, hogar aquí, hora). Los que llegan después van a la misma casa.
     pub arrivals: Vec<[u32; 5]>,
@@ -910,6 +912,7 @@ impl City {
             jobs_nearby: 0,
             abandoned_at: NONE,
             homes_nearby: (NONE, 0),
+            homes_in: Vec::new(),
             arrivals: Vec::new(),
             budget: Budget::default(),
             services_owed: 0,
@@ -1130,6 +1133,7 @@ impl City {
             jobs_nearby: 0,
             abandoned_at: NONE,
             homes_nearby: (NONE, 0),
+            homes_in: Vec::new(),
             arrivals: Vec::new(),
             budget: Budget::default(),
             services_owed: 0,
