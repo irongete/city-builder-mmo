@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/sim-core", "crates/bench"]
+members = ["crates/sim-core", "crates/bench", "crates/protocol", "crates/server", "crates/client"]
+# El cliente se compila a wasm con scripts/build-client.sh; no hace falta en la compilación normal.
+default-members = ["crates/sim-core", "crates/bench", "crates/protocol", "crates/server"]
 
 [workspace.package]
 edition = "2021"
@@ -10,3 +12,7 @@ license = "UNLICENSED"
 debug = 1
 codegen-units = 1
 lto = "thin"
+
+[profile.release.package.client]
+debug = 0
+opt-level = "s"

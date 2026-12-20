@@ -225,6 +225,11 @@ impl Roads {
         &self.weight
     }
 
+    /// Nodos de la última ruta calculada.
+    pub fn last_path(&self) -> &[u32] {
+        &self.path
+    }
+
     pub fn loads(&self) -> &[u32] {
         &self.load
     }

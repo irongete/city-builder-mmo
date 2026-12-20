@@ -1,0 +1,18 @@
+# Reparto por carga: 8 ciudades de tamaño variable (112087, 139864, 90615, 192717, 185960, 106381, 164789, 138363), 4 workers, 1 día(s)
+
+## Repartos
+- día 0 02:00: desequilibrio 1.34 → 1.12 (ciudad 7 del worker 3 al 2; ciudad 2 del worker 2 al 1)
+- día 0 10:00: desequilibrio 1.19 → 1.09 (ciudad 2 del worker 1 al 3)
+- día 0 14:00: desequilibrio 1.22 → 1.08 (ciudad 0 del worker 0 al 1)
+- día 0 21:00: desequilibrio 1.11 → 1.09 (ciudad 2 del worker 3 al 0)
+- día 0 23:00: desequilibrio 1.29 → 1.11 (ciudad 5 del worker 1 al 3)
+- Desequilibrio en las últimas revisiones: 1.08, 1.29, 1.19, 1.11
+
+## Resultado
+| Configuración | Workers | Tiempo | Aceleración vs 1 worker | Paso p99 | Migraciones |
+| --- | --- | --- | --- | --- | --- |
+| 1 worker | 1 | 71.6 s | 1.00× | 180 ms | 0 |
+| reparto fijo | 4 | 24.6 s | 2.91× | 58 ms | 0 |
+| reparto por carga | 4 | 23.3 s | 3.07× | 54 ms | 6 |
+
+- Estado final idéntico en las tres configuraciones: sí

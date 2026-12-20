@@ -62,6 +62,9 @@ fn params(cities: u32, per_city: u32, workers: u32) -> WorldParams {
         step_s: 60,
         congestion_refresh_s: 15 * MINUTE,
         duplicate_every: 500,
+        rebalance_every_s: 0,
+        size_variation: 0.5,
+        record_trips: false,
     }
 }
 
