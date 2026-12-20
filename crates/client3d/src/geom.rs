@@ -89,8 +89,8 @@ pub fn road_mesh(
                 base + 2 * i + 2,
                 base + 2 * i + 3,
             );
-            // El material de las calles se dibuja por las dos caras.
-            idx.extend_from_slice(&[l0, r0, l1, r0, r1, l1]);
+            // Cara superior hacia +Y para recibir la misma luz que los cruces.
+            idx.extend_from_slice(&[l0, l1, r0, r0, l1, r1]);
         }
     }
     Mesh::new(
@@ -221,14 +221,21 @@ pub fn terrain_mesh(
                     1.0,
                 ]
             };
-            let c = if y < WATER_LEVEL + 1.5 {
+            let c = if !t.relief {
+                grass
+            } else if y < WATER_LEVEL + 1.5 {
                 sand
             } else if y < WATER_LEVEL + 3.0 {
                 mixc(sand, grass, (y - WATER_LEVEL - 1.5) / 1.5)
             } else {
                 mixc(grass, high, ((y - 12.0) / 18.0).clamp(0.0, 1.0))
             };
-            col.push(c);
+            // Variación suave en coordenadas mundiales, también en mapas planos.
+            let x = x0 + i as f32 * cell;
+            let z = x0 + j as f32 * cell;
+            let light =
+                0.94 + 0.06 * (x * 0.017 + z * 0.009).sin() + 0.04 * (z * 0.031 - x * 0.013).cos();
+            col.push([c[0] * light, c[1] * light, c[2] * light, 1.0]);
         }
     }
     let mut idx = Vec::with_capacity(n * n * 6);

@@ -1,20 +1,20 @@
-/* Tema de la interfaz. Cambia colores, tipografía o iconos aquí sin tocar el código.
-   Los iconos de la barra son imágenes en assets/ui/ (vacío = solo texto). */
 :root {
-  --panel-bg: rgba(18, 22, 28, 0.86);
-  --panel-border: #2f3742;
+  color-scheme: dark;
+  scrollbar-color: #547585 #122736;
+  --panel-bg: rgba(12, 31, 44, .93);
+  --panel-border: #385361;
   --text: #e8edf2;
-  --muted: #9aa6b2;
-  --accent: #4fb3ff;
-  --ok: #3fb950;
-  --err: #f85149;
-  --radius: 10px;
+  --muted: #aec5cf;
+  --accent: #61e4cf;
+  --ok: #88e797;
+  --err: #ff907d;
+  --radius: 15px;
   font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: var(--text); }
 #game { position: fixed; inset: 0; width: 100vw; height: 100vh; outline: none; }
 .panel { position: fixed; background: var(--panel-bg); border: 1px solid var(--panel-border);
-  border-radius: var(--radius); padding: 12px 14px; backdrop-filter: blur(6px); }
+  border-radius: var(--radius); padding: 12px 14px; backdrop-filter: blur(12px); box-shadow: 0 5px 18px #04182738, inset 0 1px #ffffff12; }
 #hud { top: 16px; left: 16px; min-width: 270px; }
 #hud .time { font-size: 22px; font-weight: 650; }
 #hud .speed { color: var(--muted); margin-bottom: 8px; }
@@ -22,17 +22,22 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color:
 #hud td { padding: 2px 0; }
 #hud td:last-child { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; padding-left: 16px; }
 #cities { top: 72px; right: 16px; display: flex; flex-direction: column; gap: 6px; }
-.city { background: #1b222b; color: var(--text); border: 1px solid var(--panel-border); border-radius: 8px;
-  padding: 6px 12px; text-align: left; font: inherit; cursor: pointer; }
+.city { background: #1b3546; color: var(--text); border: 1px solid var(--panel-border); border-radius: 8px;
+  padding: 3px 12px; text-align: left; font: inherit; cursor: pointer; }
 .city small { display: block; color: var(--muted); font-size: 12px; }
-.city.on { border-color: var(--accent); background: #0d2a4a; }
-#toolbar { bottom: 16px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; padding: 8px; }
-#toolbar button { background: #1b222b; color: var(--text); border: 1px solid var(--panel-border);
-  border-radius: 8px; padding: 8px 10px; font: inherit; cursor: pointer; min-width: 72px; }
-#toolbar button img { display: block; width: 28px; height: 28px; margin: 0 auto 4px; }
-#toolbar button img[src=""] { display: none; }
-#toolbar button small { display: block; color: var(--muted); font-size: 11px; white-space: nowrap; }
-#toolbar button.on { border-color: var(--accent); background: #0d2a4a; }
+.city.on { border-color: var(--accent); background: #145058; }
+#toolbar { bottom: 16px; left: 50%; transform: translateX(-50%); display: flex; gap: 3px; padding: 7px; max-width: calc(100vw - 42px); overflow-x: auto; scrollbar-width: thin; }
+#toolbar button { color: var(--text); border: 1px solid transparent;
+  border-radius: 8px; padding: 7px 4px; font: 600 12px/1.5 system-ui; cursor: pointer; min-width: clamp(68px, 5.6vw, 89px); background: transparent; }
+#toolbar svg { display: block; width: 25px; height: 25px; margin: 0 auto 4px;
+  fill: none; stroke: var(--icon, #95d1fe); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+#toolbar button > * { pointer-events: none; }
+[data-tool="residential"], [data-tool="park"] { --icon: #a4e789; }
+[data-tool="office"], [data-tool="school"] { --icon: #ffd682; }
+[data-tool="fire"], [data-tool="clinic"], [data-tool="demolish"] { --icon: #ff907d; }
+[data-tool="look"], [data-act="planet"] { --icon: var(--accent); }
+#toolbar button small { display: block; color: var(--muted); font-size: 10px; font-weight: 500; white-space: nowrap; }
+#toolbar button.on { border-color: var(--accent); background: #145058; }
 #toolbar .sep { width: 1px; background: var(--panel-border); margin: 2px 4px; }
 #tip { position: fixed; pointer-events: none; background: rgba(0,0,0,0.75); color: #fff; padding: 4px 8px;
   border-radius: 6px; font-size: 12px; white-space: nowrap; }
@@ -40,10 +45,10 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color:
 #toast div { padding: 8px 14px; }
 #toast .ok { border-left: 4px solid var(--ok); }
 #toast .err { border-left: 4px solid var(--err); }
-#help { bottom: 96px; left: 16px; color: var(--muted); font-size: 12px; padding: 8px 12px; max-width: 260px; }
+#help { bottom: 122px; left: 16px; color: var(--muted); font-size: 12px; padding: 8px 12px; max-width: 260px; }
 #status { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); font-size: 18px; }
 
-#budget { bottom: 96px; right: 16px; padding: 10px 14px; font-size: 12px; min-width: 330px; }
+#budget { bottom: 122px; right: 16px; padding: 10px 14px; font-size: 12px; min-width: 330px; }
 #budget .title { font-weight: 600; font-size: 13px; margin: 2px 0 6px; }
 #budget table { border-collapse: collapse; width: 100%; margin-bottom: 8px; }
 #budget td { padding: 2px 4px; white-space: nowrap; }
@@ -53,11 +58,11 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color:
 #budget .neg { color: var(--err); }
 #budget .tax { text-align: center; }
 #budget .tax span { display: inline-block; min-width: 34px; text-align: center; }
-#budget .tax button { background: #1b222b; color: var(--text); border: 1px solid var(--panel-border);
+#budget .tax button { background: #1b3546; color: var(--text); border: 1px solid var(--panel-border);
   border-radius: 4px; width: 20px; height: 20px; padding: 0; cursor: pointer; font: inherit; line-height: 1; }
 #budget .demand { display: flex; align-items: center; gap: 8px; margin: 3px 0; }
 #budget .demand span { width: 64px; }
-#budget .demand .bar { flex: 1; height: 8px; background: #1b222b; border-radius: 4px; overflow: hidden; }
+#budget .demand .bar { flex: 1; height: 6px; background: #1b3546; border-radius: 4px; overflow: hidden; }
 #budget .demand .bar i { display: block; height: 100%; width: 0; background: var(--accent); }
 #budget .demand small { width: 40px; text-align: right; color: var(--muted); }
 #exit-label { padding: 6px 10px; font-size: 12px; pointer-events: none; transform: translate(-50%, -100%); white-space: nowrap; }
@@ -73,22 +78,59 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color:
 #found { bottom: 24px; left: 50%; transform: translateX(-50%); padding: 12px 16px; max-width: 380px; }
 #found .title { font-weight: 600; margin-bottom: 6px; }
 #found p { margin: 0 0 10px; color: var(--muted); font-size: 13px; }
-#found button { background: #1b222b; color: var(--text); border: 1px solid var(--panel-border);
+#found button { background: #1b3546; color: var(--text); border: 1px solid var(--panel-border);
   border-radius: 6px; padding: 6px 14px; font: inherit; cursor: pointer; }
-#found button[data-act="found"] { border-color: var(--accent); background: #0d2a4a; }
+#found button[data-act="found"] { border-color: var(--accent); background: #145058; }
 #planet-help { bottom: 24px; left: 16px; color: var(--muted); font-size: 12px; padding: 8px 12px; max-width: 300px; }
 
 /* Cuenta y dueño de la ciudad */
 #account { top: 16px; right: 16px; padding: 8px 10px; }
 #account form { display: flex; gap: 6px; margin: 0; }
-#account input { background: #1b222b; color: var(--text); border: 1px solid var(--panel-border);
+#account input { background: #1b3546; color: var(--text); border: 1px solid var(--panel-border);
   border-radius: 6px; padding: 6px 8px; width: 140px; font: inherit; }
-#account button, #owner button { background: #0d2a4a; color: var(--text); border: 1px solid var(--accent);
+#account button, #owner button { background: #145058; color: var(--text); border: 1px solid var(--accent);
   border-radius: 6px; padding: 6px 12px; cursor: pointer; font: inherit; }
 #account .me::before { content: "● "; color: var(--ok); }
-#owner { bottom: 100px; left: 50%; transform: translateX(-50%); padding: 8px 14px; font-size: 13px; white-space: nowrap; }
+#owner { bottom: 122px; left: 50%; transform: translateX(-50%); padding: 8px 14px; font-size: 13px; white-space: nowrap; }
 #owner button { margin-left: 8px; }
 .city.mine small::after { content: " ★"; color: var(--accent); }
 /* Sin permiso para construir: solo mirar */
 body.readonly #toolbar button:not([data-tool="look"]):not([data-act="planet"]),
 body.readonly #toolbar .sep, body.readonly #budget .tax button { display: none; }
+
+.panel:empty { display: none; }
+#hud, #budget { font-variant-numeric: tabular-nums; }
+#hud { font-size: 13px; min-width: 246px; max-height: calc(100dvh - 280px); overflow: auto; scrollbar-width: thin; }
+#hud .time { letter-spacing: -.5px; }
+#hud .speed { color: var(--accent); border-bottom: 1px solid var(--panel-border); padding-bottom: 8px; }
+#hud tr:first-child td:last-child, #budget .total { color: var(--ok); font-weight: 700; }
+#hud td:first-child { color: #c5d8e0; }
+#budget { max-height: calc(100dvh - 336px); overflow: auto; scrollbar-width: thin; }
+#budget .title { color: var(--accent); text-transform: uppercase; font-size: 11px; letter-spacing: 1.5px; }
+#budget tr.total td { padding-block: 6px; }
+#budget .demand { margin-block: 5px; }
+#budget .bar :is(#d-homes,#d-parks) { background: #a4e789; }
+#budget .bar #d-shops { background: #81bfff; }
+#budget .bar #d-jobs { background: #ffd682; }
+#budget .bar :is(#d-health,#d-fire) { background: #ff907d; }
+#cities { max-height: 96px; padding: 8px; overflow-y: auto; scrollbar-width: thin; }
+#toolbar .sep { flex: none; margin-block: 8px; }
+#toolbar button:hover, .panel button:hover { background-color: #305467; border-color: #82bfce; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#toolbar button.on { box-shadow: inset 0 -3px var(--accent); }
+#owner { max-width: min(390px, 30vw); white-space: normal; text-align: center; }
+#tip, #toast { z-index: 3; }
+#tip { background: #0c1f2c; padding: 7px 12px; box-shadow: 0 4px 14px #0003; }
+#status:not(:empty) { background: var(--panel-bg); border-radius: 12px; padding: 12px 24px; }
+@media (max-width: 1150px), (max-height: 740px) {
+  #toolbar button { min-width: 62px; font-size: 11px; }
+  #toolbar button small { font-size: 9px; }
+  #toolbar .sep { margin-inline: 0; }
+  #hud, #budget, #cities, #account, #help, #owner { zoom: .86; }
+  #budget, #help, #owner { bottom: 136px; }
+  #budget { max-height: calc(116dvh - 340px); }
+}
+@media (max-width: 920px) {
+  #owner { bottom: 224px; left: 12px; max-width: 250px; transform: none; }
+  #hud { max-height: 32vh; overflow-y: auto; }
+}

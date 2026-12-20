@@ -344,6 +344,7 @@ struct Car;
 #[derive(Resource, Default)]
 struct Cars {
     pool: Vec<Entity>,
+    models: Vec<Shape>,
 }
 
 // ---------------------------------------------------------------------------
@@ -363,15 +364,16 @@ fn setup(mut commands: Commands) {
     ));
     commands.spawn((
         DirectionalLight {
-            illuminance: 9_000.0,
+            color: Color::srgb(1.0, 0.94, 0.84),
+            illuminance: 11_000.0,
             shadow_maps_enabled: true,
             ..default()
         },
-        Transform::from_xyz(300.0, 800.0, 200.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_xyz(480.0, 650.0, 320.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     commands.insert_resource(GlobalAmbientLight {
         color: Color::WHITE,
-        brightness: 600.0,
+        brightness: 800.0,
         ..default()
     });
 }
@@ -822,13 +824,14 @@ fn material(mats: &mut Assets<StandardMaterial>, c: &str, alpha: f32) -> Handle<
 /// Lo necesario para colocar una forma del catálogo muchas veces sin repetir recursos.
 enum Shape {
     Model(Handle<WorldAsset>, f32, f32),
-    /// Caja principal (malla, material, alto) y cajas extra con su desplazamiento.
-    Box(
-        Handle<Mesh>,
-        Handle<StandardMaterial>,
-        f32,
-        Vec<(Handle<Mesh>, Handle<StandardMaterial>, Vec3)>,
-    ),
+    Solid(Handle<Mesh>, Handle<StandardMaterial>, f32),
+}
+
+// Una sola malla por variante. Los colores de vértice de Bevy son lineales.
+fn painted(mut mesh: Mesh, tint: &str) -> Mesh {
+    let rgba = color(tint, 1.0).to_linear().to_f32_array();
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![rgba; mesh.count_vertices()]);
+    mesh
 }
 
 fn shape(
@@ -839,22 +842,25 @@ fn shape(
 ) -> Shape {
     match &v.model {
         Some(path) => Shape::Model(assets.load(path.clone()), v.scale, v.yaw_deg.to_radians()),
-        None => Shape::Box(
-            meshes.add(Cuboid::new(v.r#box[0], v.r#box[1], v.r#box[2])),
-            material(mats, &v.color, v.alpha),
-            v.r#box[1],
-            v.parts
-                .iter()
-                .map(|p| {
-                    (
-                        meshes.add(Cuboid::new(p.r#box[0], p.r#box[1], p.r#box[2])),
-                        material(mats, &p.color, 1.0),
-                        // Centro de la caja: la base va a la altura indicada.
-                        Vec3::new(p.offset[0], p.offset[1] + p.r#box[1] / 2.0, p.offset[2]),
-                    )
-                })
-                .collect(),
-        ),
+        None => {
+            let [w, h, d] = v.r#box;
+            let mut mesh = painted(Cuboid::new(w, h, d).into(), &v.color);
+            for part in &v.parts {
+                let [x, y, z] = part.offset;
+                let [a, b, c] = part.r#box;
+                let piece = if part.round {
+                    Sphere::new(0.5).mesh().ico(1).unwrap()
+                } else {
+                    Cuboid::default().into()
+                };
+                let transform = Transform::from_xyz(x, y + (b - h) * 0.5, z)
+                    .with_rotation(Quat::from_rotation_z(part.tilt_deg.to_radians()))
+                    .with_scale(Vec3::new(a, b, c));
+                mesh.merge(&painted(piece.transformed_by(transform), &part.color))
+                    .expect("primitivas triangulares con normales y UV");
+            }
+            Shape::Solid(meshes.add(mesh), material(mats, "#ffffff", v.alpha), h)
+        }
     }
 }
 
@@ -873,7 +879,7 @@ fn place(commands: &mut Commands, s: &Shape, p: V2, y: f32, rot: f32, extra: imp
                 extra,
             ));
         }
-        Shape::Box(m, mat, h, parts) => {
+        Shape::Solid(m, mat, h) => {
             let rot = Quat::from_rotation_y(yaw);
             commands.spawn((
                 Mesh3d(m.clone()),
@@ -882,15 +888,6 @@ fn place(commands: &mut Commands, s: &Shape, p: V2, y: f32, rot: f32, extra: imp
                 CityPart,
                 extra,
             ));
-            for (pm, pmat, off) in parts {
-                let at = Vec3::new(p.x, y, p.y) + rot * *off;
-                commands.spawn((
-                    Mesh3d(pm.clone()),
-                    MeshMaterial3d(pmat.clone()),
-                    Transform::from_translation(at).with_rotation(rot),
-                    CityPart,
-                ));
-            }
         }
     }
 }
@@ -1119,7 +1116,14 @@ fn rebuild_city(
                     let nrm = V2::new(-d.y, d.x);
                     let off = style.width / 2.0 + style.sidewalk * 0.6;
                     for side in [1.0, -1.0] {
-                        place(&mut commands, &s, p + nrm * off * side, prof.at(t), 0.0, ());
+                        place(
+                            &mut commands,
+                            &s,
+                            p + nrm * off * side,
+                            prof.at(t) + 0.15,
+                            (-side * nrm.y).atan2(-side * nrm.x),
+                            (),
+                        );
                     }
                 }
             }
@@ -1190,7 +1194,7 @@ fn rebuild_city(
     }
     let joint_style = cat.roads.get("local");
     if let Some(js) = joint_style {
-        let mat_side = material(&mut mats, &js.sidewalk_color, 1.0);
+        let mat_side = flat_material(&mut mats, &js.sidewalk_color);
         let mat_road = material(&mut mats, &js.color, 1.0);
         let piece = js
             .junction
@@ -1210,7 +1214,7 @@ fn rebuild_city(
                 CityPart,
             ));
             commands.spawn((
-                Mesh3d(meshes.add(Cylinder::new(w / 2.0, 0.7))),
+                Mesh3d(meshes.add(Cylinder::new(w / 2.0, 0.78))),
                 MeshMaterial3d(mat_road.clone()),
                 Transform::from_xyz(p.x, y, p.y),
                 CityPart,
@@ -1991,16 +1995,26 @@ fn cars(
         }
         if used == pool.pool.len() {
             let vs = &art.0.vehicles;
-            let v = &vs[(tr.gid % vs.len() as u64) as usize];
-            let s = shape(v, &assets, &mut meshes, &mut mats);
+            if pool.models.is_empty() {
+                pool.models = vs
+                    .iter()
+                    .map(|v| shape(v, &assets, &mut meshes, &mut mats))
+                    .collect();
+            }
+            let s = &pool.models[(tr.gid % vs.len() as u64) as usize];
             let e = match s {
-                Shape::Box(m, mat, _, _) => commands
-                    .spawn((Mesh3d(m), MeshMaterial3d(mat), Transform::default(), Car))
+                Shape::Solid(m, mat, _) => commands
+                    .spawn((
+                        Mesh3d(m.clone()),
+                        MeshMaterial3d(mat.clone()),
+                        Transform::default(),
+                        Car,
+                    ))
                     .id(),
                 Shape::Model(h, sc, _) => commands
                     .spawn((
-                        WorldAssetRoot(h),
-                        Transform::default().with_scale(Vec3::splat(sc)),
+                        WorldAssetRoot(h.clone()),
+                        Transform::default().with_scale(Vec3::splat(*sc)),
                         Car,
                     ))
                     .id(),

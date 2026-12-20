@@ -57,6 +57,10 @@ pub struct Visual {
 /// Caja extra de una forma de relleno: `offset` = [derecha, altura de la base, delante].
 #[derive(Deserialize, Clone, Debug)]
 pub struct Part {
+    #[serde(default)]
+    pub round: bool,
+    #[serde(default)]
+    pub tilt_deg: f32,
     #[serde(default = "default_box")]
     pub r#box: [f32; 3],
     #[serde(default = "default_color")]
