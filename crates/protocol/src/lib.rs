@@ -28,6 +28,10 @@ pub struct Trip {
     /// acaba en su puerta.
     pub from_lot: u32,
     pub to_lot: u32,
+    /// Tramo por la carretera entre ciudades: 1 = saliendo, -1 = llegando, 0 = dentro.
+    pub highway: i8,
+    /// Ciudad de destino (saliendo) o de origen (llegando).
+    pub other_hex: u32,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -153,6 +157,8 @@ pub enum ServerMsg {
         nodes: Vec<[f32; 2]>,
         edges: Vec<Edge>,
         lots: Vec<Lot>,
+        /// Ciudades vecinas, unidas por la carretera que sale de la entrada.
+        neighbors: Vec<u32>,
     },
     /// Respuesta a una orden de este cliente.
     OrderResult {
@@ -207,6 +213,8 @@ mod tests {
                 path: vec![1, 2, 3],
                 from_lot: 4,
                 to_lot: 5,
+                highway: 1,
+                other_hex: 2,
             }],
         };
         assert_eq!(decode::<ServerMsg>(&encode(&m)), Some(m));

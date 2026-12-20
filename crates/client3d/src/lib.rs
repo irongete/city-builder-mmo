@@ -47,6 +47,7 @@ pub fn start() -> Result<(), JsValue> {
                 camera_control,
                 tools,
                 cars,
+                exit_label,
                 hud,
             )
                 .chain(),
@@ -75,6 +76,22 @@ struct LayoutData {
     /// (cruce, cruce) → (tramo, al revés)
     edge_of: HashMap<(u32, u32), (usize, bool)>,
     edge_len: Vec<f32>,
+    neighbors: Vec<u32>,
+    /// Carretera hacia las ciudades vecinas: de la entrada hacia fuera del terreno.
+    highway: Option<(V2, V2)>,
+}
+
+/// Largo de la carretera entre ciudades que se dibuja fuera del terreno (m).
+const HIGHWAY_M: f32 = 1200.0;
+
+fn highway_of(size: f32, gateway: u32, lots: &[Lot], neighbors: &[u32]) -> Option<(V2, V2)> {
+    if neighbors.is_empty() {
+        return None;
+    }
+    let g = lots.get(gateway as usize)?;
+    let a = V2::new(g.pos[0], g.pos[1]);
+    let dir = (a - V2::splat(size / 2.0)).normalize_or(V2::NEG_X);
+    Some((a, a + dir * HIGHWAY_M))
 }
 
 #[derive(Resource, Default)]
@@ -272,6 +289,7 @@ fn network(mut view: ResMut<View>, mut tool: ResMut<ToolState>) {
                 nodes,
                 edges,
                 lots,
+                neighbors,
             } => {
                 if Some(hex) != view.hex {
                     continue;
@@ -288,6 +306,7 @@ fn network(mut view: ResMut<View>, mut tool: ResMut<ToolState>) {
                         nodes[e.b as usize],
                     ));
                 }
+                let highway = highway_of(size, gateway, &lots, &neighbors);
                 view.layout = Some(LayoutData {
                     size,
                     gateway,
@@ -296,6 +315,8 @@ fn network(mut view: ResMut<View>, mut tool: ResMut<ToolState>) {
                     lots,
                     edge_of,
                     edge_len,
+                    neighbors,
+                    highway,
                 });
                 view.dirty = true;
                 tool.painted.clear();
@@ -600,13 +621,34 @@ fn rebuild_city(
         CityPart,
     ));
 
+    // La carretera hacia las vecinas se dibuja como una avenida más, con dos cruces extra.
+    let mut all_nodes = l.nodes.clone();
+    let hw_edge = l.highway.map(|(a, b)| {
+        let n = all_nodes.len() as u32;
+        all_nodes.push(a);
+        all_nodes.push(b);
+        let m = (a + b) / 2.0;
+        Edge {
+            a: n,
+            b: n + 1,
+            ctrl: [m.x, m.y],
+            kind: 1,
+        }
+    });
+    let nodes = &all_nodes;
+
     // Calles: aceras, calzada y línea central, como mallas a lo largo de cada curva.
     for (k, style) in [
         (0u8, cat.roads.get("local")),
         (1u8, cat.roads.get("avenue")),
     ] {
         let Some(style) = style else { continue };
-        let edges: Vec<&Edge> = l.edges.iter().filter(|e| e.kind == k).collect();
+        let mut edges: Vec<&Edge> = l.edges.iter().filter(|e| e.kind == k).collect();
+        if k == 1 {
+            if let Some(e) = &hw_edge {
+                edges.push(e);
+            }
+        }
         if edges.is_empty() {
             continue;
         }
@@ -615,7 +657,7 @@ fn rebuild_city(
         if let Some(seg) = &style.segment {
             let h: Handle<Mesh> = assets.load(seg.mesh.clone());
             let src = meshes.get(&h).cloned();
-            match src.and_then(|m| geom::deform_along(&l.nodes, &edges, &m, seg.length_m)) {
+            match src.and_then(|m| geom::deform_along(nodes, &edges, &m, seg.length_m)) {
                 Some(mesh) => {
                     // El material del glTF se copia a uno estándar cuando ha cargado.
                     let gm = (!seg.material.is_empty())
@@ -666,7 +708,7 @@ fn rebuild_city(
             if modelled {
                 break;
             }
-            let mesh = geom::road_mesh(&l.nodes, &edges, w, y, v_len);
+            let mesh = geom::road_mesh(nodes, &edges, w, y, v_len);
             let mat = if tex.is_empty() {
                 flat_material(&mut mats, c)
             } else {
@@ -675,7 +717,7 @@ fn rebuild_city(
             commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat), CityPart));
         }
         if !style.line_color.is_empty() && !modelled && style.texture.is_empty() {
-            let mesh = geom::road_mesh(&l.nodes, &edges, 0.3, 0.5, v_len);
+            let mesh = geom::road_mesh(nodes, &edges, 0.3, 0.5, v_len);
             commands.spawn((
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(flat_material(&mut mats, &style.line_color)),
@@ -690,9 +732,9 @@ fn rebuild_city(
             let s = shape(&prop.visual, &assets, &mut meshes, &mut mats);
             for e in &edges {
                 let (a, c, b) = (
-                    l.nodes[e.a as usize],
+                    nodes[e.a as usize],
                     V2::new(e.ctrl[0], e.ctrl[1]),
-                    l.nodes[e.b as usize],
+                    nodes[e.b as usize],
                 );
                 let len = geom::curve_len(a, c, b);
                 let n = (len / prop.every_m).floor() as i32;
@@ -1342,16 +1384,29 @@ fn cars(
         }
         // Parte del viaje recorrida, repartida por longitud de tramo. Los primeros y
         // últimos 2 minutos son salir y aparcar (TRIP_OVERHEAD_S en el servidor).
+        let mut hw_pos = None;
+        if tr.highway != 0 {
+            // Por la carretera entre ciudades, a velocidad constante.
+            let Some((ha, hb)) = l.highway else { continue };
+            let f = ((t - d) / (a - d).max(1.0)).clamp(0.0, 1.0) as f32;
+            let (from, to) = if tr.highway > 0 { (ha, hb) } else { (hb, ha) };
+            let dir = (to - from).normalize_or(V2::X);
+            hw_pos = Some((from.lerp(to, f) + V2::new(-dir.y, dir.x) * 3.0, dir));
+        }
         let drive = ((a - d) - 120.0).max(1.0);
         let frac = (((t - d) - 60.0) / drive).clamp(0.0, 1.0) as f32;
-        let segs = pieces(l, tr);
+        let segs = if hw_pos.is_some() {
+            vec![(0, 0.0, 0.0, 1.0)]
+        } else {
+            pieces(l, tr)
+        };
         let total: f32 = segs.iter().map(|s| s.3).sum();
         if segs.is_empty() || total <= 0.0 {
             continue;
         }
         let mut target = frac * total;
-        let (mut pos, mut dir) = (V2::ZERO, V2::X);
-        for &(e, t0, t1, len) in &segs {
+        let (mut pos, mut dir) = hw_pos.unwrap_or((V2::ZERO, V2::X));
+        for &(e, t0, t1, len) in segs.iter().filter(|_| hw_pos.is_none()) {
             if target <= len + 1e-3 {
                 let ed = &l.edges[e];
                 let (pa, c, pb) = (
@@ -1583,6 +1638,43 @@ fn thousands(v: i64) -> String {
     } else {
         out
     }
+}
+
+/// Cartel al final de la carretera entre ciudades: a qué ciudades lleva y cuánta gente
+/// va o viene por ella ahora mismo.
+fn exit_label(view: Res<View>, cams: Query<(&Camera, &GlobalTransform), With<Camera3d>>) {
+    let (Some(l), Ok((cam, tf))) = (view.layout.as_ref(), cams.single()) else {
+        web::set_visible("exit-label", false);
+        return;
+    };
+    let Some((_, end)) = l.highway else {
+        web::set_visible("exit-label", false);
+        return;
+    };
+    let p = Vec3::new(end.x, 12.0, end.y);
+    let Ok(px) = cam.world_to_viewport(tf, p) else {
+        web::set_visible("exit-label", false);
+        return;
+    };
+    let t = view.game_time();
+    let on_road = |dir: i8| {
+        view.trips
+            .iter()
+            .filter(|tr| tr.highway == dir && tr.depart as f64 <= t && (tr.arrive as f64) > t)
+            .count()
+    };
+    let names: Vec<String> = l.neighbors.iter().map(|h| format!("Ciudad {h}")).collect();
+    web::set_html(
+        "exit-label",
+        &format!(
+            "Hacia {}<small>{} saliendo · {} llegando</small>",
+            names.join(" · "),
+            on_road(1),
+            on_road(-1)
+        ),
+    );
+    web::place("exit-label", px.x - 16.0, px.y - 16.0);
+    web::set_visible("exit-label", true);
 }
 
 fn hud(mut view: ResMut<View>) {

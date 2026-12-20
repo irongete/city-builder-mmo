@@ -75,6 +75,7 @@ fn layout_msg(l: CityLayout) -> Vec<u8> {
                 t,
             })
             .collect(),
+        neighbors: l.neighbors,
     })
 }
 
@@ -253,6 +254,8 @@ fn simulate(mut world: World, sh: Arc<Shared>, speed: f32, orders: mpsc::Receive
                 path: t.path,
                 from_lot: t.from,
                 to_lot: t.to,
+                highway: t.highway,
+                other_hex: t.other_hex,
             });
         }
         {

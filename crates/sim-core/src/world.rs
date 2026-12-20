@@ -60,6 +60,8 @@ pub struct CityLayout {
     /// Edificios y solares, por id: (centro, orientación, tipo con 0x80 si está en obras,
     /// tramo al que da la puerta o `NONE`, posición de la puerta en ese tramo).
     pub lots: Vec<(P, f32, u8, u32, f32)>,
+    /// Ciudades vecinas, unidas por la carretera que sale de la entrada.
+    pub neighbors: Vec<u32>,
 }
 
 pub const KIND_UNDER_CONSTRUCTION: u8 = 0x80;
@@ -294,6 +296,7 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                     lots: (0..c.num_buildings())
                         .map(|b| (c.b_pos[b], c.b_rot[b], kinds[b], c.b_edge[b], c.b_t[b]))
                         .collect(),
+                    neighbors: sims[&hex].neighbors.clone(),
                 }))
                 .unwrap();
             }

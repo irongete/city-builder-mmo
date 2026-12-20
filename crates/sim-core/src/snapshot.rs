@@ -283,6 +283,7 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
         services_owed: budget_v[budget_v.len() - 1],
         shops: Vec::new(),
         parks: Vec::new(),
+        fire_stations: Vec::new(),
     };
     city.derive_caches();
     (

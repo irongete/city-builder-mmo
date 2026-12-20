@@ -131,6 +131,10 @@ pub struct TripOut {
     /// Edificios de salida y llegada (para dibujar el trozo hasta la puerta).
     pub from: u32,
     pub to: u32,
+    /// Tramo por la carretera entre ciudades: 1 = saliendo, -1 = llegando, 0 = no.
+    pub highway: i8,
+    /// Ciudad de destino (saliendo) o de origen (llegando).
+    pub other_hex: u32,
 }
 
 /// Un ciudadano que sale hacia otra ciudad.
@@ -288,6 +292,27 @@ impl Sim {
                     );
                     self.city.c_state[i] = State::Traveling as u8;
                     self.schedule(i as u32, tr.arrive_at, Action::EnterCity);
+                    if self.record_trips {
+                        // Y la segunda mitad, llegando por la carretera de esta ciudad.
+                        let gw = self.city.gateway;
+                        self.trips_out.push(TripOut {
+                            gid: tr.record.gid,
+                            depart: tr.arrive_at - INTERCITY_TRAVEL_S / 2,
+                            arrive: tr.arrive_at,
+                            path: Vec::new(),
+                            from: gw,
+                            to: gw,
+                            highway: -1,
+                            // Viene de su casa, o vuelve a casa (del trabajo o de turismo).
+                            other_hex: if tr.record.home_hex != self.city.hex {
+                                tr.record.home_hex
+                            } else if tr.record.job_hex != self.city.hex {
+                                tr.record.job_hex
+                            } else {
+                                crate::city::gid_hex(tr.record.gid)
+                            },
+                        });
+                    }
                 }
                 None => self.stats.duplicates_ignored += 1,
             }
@@ -533,11 +558,9 @@ impl Sim {
         c.budget.today[BUDGET_PARKS] -= parks;
         // Bomberos: la ciudad pone en su caja los sueldos de la gente contratada (dinero
         // que se queda en el mundo) y paga aparte el mantenimiento del parque (sale fuera).
-        for b in 0..c.num_buildings() {
-            if c.b_kind[b] == crate::city::BuildingKind::FireStation as u8
-                && c.b_capacity[b] > 0
-                && !c.is_under_construction(b as u32)
-            {
+        for k in 0..c.fire_stations.len() {
+            let b = c.fire_stations[k] as usize;
+            if c.b_capacity[b] > 0 {
                 let payroll = c.b_used[b] as i64 * c.b_wage[b] as i64 / 24;
                 let fixed = crate::city::FIRE_STATION_UPKEEP_DAY / 24;
                 c.treasury -= payroll + fixed;
@@ -722,6 +745,8 @@ impl Sim {
                 path: self.city.roads.last_path().to_vec(),
                 from,
                 to,
+                highway: 0,
+                other_hex: self.city.hex,
             });
         }
         self.stats.trips += 1;
@@ -961,6 +986,20 @@ impl Sim {
                 }
                 let record = self.city.export(i);
                 self.stats.exits += 1;
+                if self.record_trips {
+                    // La primera mitad del viaje se ve en la carretera que sale de aquí.
+                    let gw = self.city.gateway;
+                    self.trips_out.push(TripOut {
+                        gid: record.gid,
+                        depart: t,
+                        arrive: t + INTERCITY_TRAVEL_S / 2,
+                        path: Vec::new(),
+                        from: gw,
+                        to: gw,
+                        highway: 1,
+                        other_hex: record.dest_hex,
+                    });
+                }
                 self.outbox.push(Transfer {
                     to_hex: record.dest_hex,
                     arrive_at: t + INTERCITY_TRAVEL_S,

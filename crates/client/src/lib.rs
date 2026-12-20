@@ -147,6 +147,7 @@ impl App {
                 nodes,
                 edges,
                 lots,
+                ..
             } => {
                 self.layouts.insert(
                     hex,

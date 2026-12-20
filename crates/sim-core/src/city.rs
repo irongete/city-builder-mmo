@@ -279,6 +279,8 @@ pub struct City {
     pub shops: Vec<u32>,
     /// Parques abiertos (derivado, no se guarda).
     pub parks: Vec<u32>,
+    /// Parques de bomberos construidos (derivado, no se guarda).
+    pub fire_stations: Vec<u32>,
 }
 
 /// Registro completo de un ciudadano mientras viaja entre ciudades.
@@ -788,6 +790,7 @@ impl City {
             c_loc: c_home,
             shops: Vec::new(),
             parks: Vec::new(),
+            fire_stations: Vec::new(),
             c_next_action: vec![0; n_cit],
             c_next_time: vec![0; n_cit],
             c_last_update: vec![0; n_cit],
@@ -825,6 +828,10 @@ impl City {
     pub fn derive_caches(&mut self) {
         self.shops = (0..self.num_buildings() as u32)
             .filter(|&b| self.b_kind[b as usize] == BuildingKind::Shop as u8)
+            .collect();
+        self.fire_stations = (0..self.num_buildings() as u32)
+            .filter(|&b| self.b_kind[b as usize] == BuildingKind::FireStation as u8)
+            .filter(|&b| !self.is_under_construction(b))
             .collect();
         self.parks = (0..self.num_buildings() as u32)
             .filter(|&b| {
@@ -870,14 +877,12 @@ impl City {
     /// Parque de bomberos con gente contratada más cercano a `b` dentro de su alcance.
     pub fn fire_station_near(&self, b: u32) -> u32 {
         let mut best = (FIRE_COVER_M, NONE);
-        for s in 0..self.num_buildings() {
-            if self.b_kind[s] == BuildingKind::FireStation as u8
-                && self.b_used[s] > 0
-                && self.b_capacity[s] > 0
-            {
-                let d = self.bdist(b, s as u32);
+        for &s in &self.fire_stations {
+            let i = s as usize;
+            if self.b_used[i] > 0 && self.b_capacity[i] > 0 {
+                let d = self.bdist(b, s);
                 if d < best.0 {
-                    best = (d, s as u32);
+                    best = (d, s);
                 }
             }
         }
@@ -978,6 +983,7 @@ impl City {
             services_owed: 0,
             shops: Vec::new(),
             parks: Vec::new(),
+            fire_stations: Vec::new(),
         };
         c.gateway = c.push_building(BuildingKind::Gateway, 0, gw, 0.0, NONE, gw, 0.0);
         c
@@ -1009,6 +1015,7 @@ impl City {
             BuildingKind::FireStation => {
                 self.b_capacity[i] = rng.range(12, 20);
                 self.b_wage[i] = rng.range(11000, 15000);
+                self.fire_stations.push(n);
             }
             _ => {}
         }
@@ -1341,6 +1348,7 @@ impl City {
                     self.shops.retain(|&x| x as usize != b);
                 }
                 self.parks.retain(|&x| x as usize != b);
+                self.fire_stations.retain(|&x| x as usize != b);
                 self.b_kind[b] = BuildingKind::Empty as u8;
                 self.b_price[b] = 0;
                 self.b_wage[b] = 0;
