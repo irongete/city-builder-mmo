@@ -1479,7 +1479,8 @@ mod tests {
                 0,
                 Order::SetTaxes {
                     income: 31,
-                    sales: 8
+                    sales: 8,
+                    business: 10,
                 }
             )
             .is_err());
@@ -1488,6 +1489,7 @@ mod tests {
             Order::SetTaxes {
                 income: 25,
                 sales: 20,
+                business: 25,
             },
         )
         .unwrap();
@@ -1634,6 +1636,24 @@ mod tests {
         let per_wage =
             |r: &CityReport| r.budget.yesterday[0] as f64 / r.stats.wages_paid.max(1) as f64;
         assert!(per_wage(&rep[1]) > per_wage(&rep[0]));
+        // Impuesto a empresas: las dos lo cobran; la del 25 % le saca más a cada euro
+        // vendido.
+        for r in &rep {
+            eprintln!(
+                "  ciudad {}: empresas {} % → cobrado {} € (ayer {} €), ventas {} €",
+                r.hex,
+                r.budget.business_tax_pct,
+                r.stats.business_tax / 100,
+                r.budget.yesterday[crate::city::BUDGET_BUSINESS_TAX] / 100,
+                r.stats.sales / 100
+            );
+            assert!(r.stats.business_tax > 0, "ninguna empresa paga");
+            let mut v = r.budget.to_vec();
+            v.push(0);
+            assert_eq!(crate::city::Budget::from_vec(&v), r.budget);
+        }
+        let per_sale = |r: &CityReport| r.stats.business_tax as f64 / r.stats.sales.max(1) as f64;
+        assert!(per_sale(&rep[1]) > per_sale(&rep[0]));
     }
 
     #[test]

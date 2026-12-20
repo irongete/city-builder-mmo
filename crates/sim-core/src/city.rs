@@ -92,6 +92,8 @@ pub const ADULT_AGE: u8 = 18;
 pub const RETIRE_AGE: u8 = 67;
 pub const INCOME_TAX_PCT: u8 = 10;
 pub const SALES_TAX_PCT: u8 = 8;
+/// Impuesto sobre el beneficio diario de las empresas (tiendas, oficinas, fábricas).
+pub const BUSINESS_TAX_PCT: u8 = 10;
 /// Tipo máximo que puede fijar el alcalde.
 pub const MAX_TAX_PCT: u8 = 30;
 
@@ -104,7 +106,8 @@ pub const BUDGET_PARKS: usize = 4;
 pub const BUDGET_FIRE: usize = 5;
 pub const BUDGET_POLICE: usize = 6;
 pub const BUDGET_HEALTH: usize = 7;
-pub const BUDGET_LINES: usize = 8;
+pub const BUDGET_BUSINESS_TAX: usize = 8;
+pub const BUDGET_LINES: usize = 9;
 
 /// Hasta dónde llegan a tiempo los bomberos (m).
 pub const FIRE_COVER_M: f32 = 1500.0;
@@ -177,6 +180,7 @@ pub const SCHOOL_UPKEEP_PER_STUDENT_DAY: i64 = 500;
 pub struct Budget {
     pub income_tax_pct: u8,
     pub sales_tax_pct: u8,
+    pub business_tax_pct: u8,
     pub today: [i64; BUDGET_LINES],
     pub yesterday: [i64; BUDGET_LINES],
     /// Ratos de ocio que no se pudieron hacer (tienda llena, ninguna tienda o sin dinero).
@@ -188,6 +192,7 @@ impl Default for Budget {
         Budget {
             income_tax_pct: INCOME_TAX_PCT,
             sales_tax_pct: SALES_TAX_PCT,
+            business_tax_pct: BUSINESS_TAX_PCT,
             today: [0; BUDGET_LINES],
             yesterday: [0; BUDGET_LINES],
             unmet_leisure: [0; 2],
@@ -202,7 +207,10 @@ impl Budget {
         self.unmet_leisure = [0, self.unmet_leisure[0]];
     }
     pub fn to_vec(&self) -> Vec<i64> {
-        let mut v = vec![self.income_tax_pct as i64, self.sales_tax_pct as i64];
+        // El impuesto a empresas va en el segundo byte del primer valor (+1, para que un
+        // snapshot antiguo, con 0, use el de por defecto).
+        let first = self.income_tax_pct as i64 | (self.business_tax_pct as i64 + 1) << 8;
+        let mut v = vec![first, self.sales_tax_pct as i64];
         v.extend_from_slice(&self.today);
         v.extend_from_slice(&self.yesterday);
         v.extend(self.unmet_leisure.iter().map(|&x| x as i64));
@@ -214,6 +222,10 @@ impl Budget {
             sales_tax_pct: v[1] as u8,
             ..Budget::default()
         };
+        let business = (v[0] >> 8) & 0xFF;
+        if business > 0 {
+            b.business_tax_pct = (business - 1) as u8;
+        }
         // `v` lleva detrás lo que deben las tiendas (ver snapshot): las partidas que haya
         // (los snapshots antiguos tienen menos) se leen y el resto queda a cero.
         let n = (v.len() - 5) / 2;

@@ -276,6 +276,8 @@ pub struct SimStats {
     pub retirements: u64,
     pub sales: i64,
     pub taxes: i64,
+    /// Impuesto a empresas cobrado (céntimos).
+    pub business_tax: u64,
     pub sim_wall: Duration,
 }
 
@@ -591,6 +593,7 @@ impl Sim {
                 self.layout_dirty = true;
             }
             if t > 0 && t % DAY == 0 {
+                self.business_tax();
                 self.city.budget.roll_day();
                 self.city.goods.roll_day();
                 self.review_wages();
@@ -826,6 +829,30 @@ impl Sim {
     /// Cada empresa mira cada noche cómo le ha ido el día: si pierde dinero baja sueldos
     /// un 3 %; si gana y tiene colchón (30 días de nómina) los sube. Así los sueldos se
     /// ajustan a lo que de verdad venden, sin fijarlos a mano.
+    /// Al cerrar el día, cada empresa (tienda, oficina, fábrica) que ha ganado dinero paga
+    /// a su ciudad un porcentaje de ese beneficio: lo que ha crecido su caja en el día,
+    /// después de sueldos y compras. Las que pierden no pagan.
+    fn business_tax(&mut self) {
+        use crate::city::{BuildingKind, BUDGET_BUSINESS_TAX};
+        let c = &mut self.city;
+        let pct = c.budget.business_tax_pct as i64;
+        for b in 0..c.num_buildings() {
+            let firm = matches!(
+                BuildingKind::from_u8(c.b_kind[b]),
+                BuildingKind::Shop | BuildingKind::Office | BuildingKind::Factory
+            );
+            let profit = c.b_cash[b] - c.b_cash_prev[b];
+            if firm && profit > 0 {
+                let tax = profit * pct / 100;
+                c.b_cash[b] -= tax;
+                c.treasury += tax;
+                c.budget.today[BUDGET_BUSINESS_TAX] += tax;
+                self.stats.taxes += tax;
+                self.stats.business_tax += tax as u64;
+            }
+        }
+    }
+
     fn review_wages(&mut self) {
         use crate::city::{BuildingKind, MAX_WAGE, MIN_WAGE};
         let c = &mut self.city;

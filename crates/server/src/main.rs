@@ -206,7 +206,15 @@ fn to_core(o: &Order) -> Option<build::Order> {
         }
         Order::DemolishLot { lot } => build::Order::DemolishLot { lot },
         Order::DemolishRoad { edge } => build::Order::DemolishRoad { edge },
-        Order::SetTaxes { income, sales } => build::Order::SetTaxes { income, sales },
+        Order::SetTaxes {
+            income,
+            sales,
+            business,
+        } => build::Order::SetTaxes {
+            income,
+            sales,
+            business,
+        },
         Order::Zone { lot, kind } => {
             if kind > 3 && !matches!(kind, 7..=11) {
                 return None;
@@ -524,6 +532,7 @@ fn simulate(
                     hired_elsewhere: r.stats.hired_elsewhere as u32,
                     income_tax_pct: r.budget.income_tax_pct,
                     sales_tax_pct: r.budget.sales_tax_pct,
+                    business_tax_pct: r.budget.business_tax_pct,
                     budget_today: r.budget.today,
                     budget_yesterday: r.budget.yesterday,
                     demand_homes: r.demand_homes,

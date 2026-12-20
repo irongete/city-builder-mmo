@@ -65,10 +65,11 @@ pub struct CityStats {
     pub hired_elsewhere: u32,
     pub income_tax_pct: u8,
     pub sales_tax_pct: u8,
+    pub business_tax_pct: u8,
     /// Presupuesto en céntimos: renta, ventas, calles, colegios, parques, bomberos,
-    /// policía, sanidad (gastos en negativo).
-    pub budget_today: [i64; 8],
-    pub budget_yesterday: [i64; 8],
+    /// policía, sanidad, empresas (gastos en negativo).
+    pub budget_today: [i64; 9],
+    pub budget_yesterday: [i64; 9],
     /// Demanda, en personas reales: puestos que esperan vecino porque no hay casa libre,
     /// ratos de ocio sin tienda (ayer) y parados sin ningún puesto libre.
     pub demand_homes: u32,
@@ -176,7 +177,7 @@ pub enum Order {
     /// Demoler un tramo de calle (índice de `Layout::edges`).
     DemolishRoad { edge: u32 },
     /// Fijar los impuestos de la ciudad, en porcentaje (0-30).
-    SetTaxes { income: u8, sales: u8 },
+    SetTaxes { income: u8, sales: u8, business: u8 },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

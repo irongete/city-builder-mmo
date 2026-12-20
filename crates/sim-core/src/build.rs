@@ -36,7 +36,7 @@ pub enum Order {
     /// Demoler un tramo de calle. Se devuelve una parte de lo que costó.
     DemolishRoad { edge: u32 },
     /// Fijar los impuestos de la ciudad (porcentajes).
-    SetTaxes { income: u8, sales: u8 },
+    SetTaxes { income: u8, sales: u8, business: u8 },
 }
 
 /// Cuánto le apetece a una familia de fuera mudarse aquí según los impuestos (1 con los
@@ -86,14 +86,21 @@ impl Sim {
         let now = self.now();
         let c = &mut self.city;
         match *order {
-            Order::SetTaxes { income, sales } => {
+            Order::SetTaxes {
+                income,
+                sales,
+                business,
+            } => {
                 let max = crate::city::MAX_TAX_PCT;
-                if income > max || sales > max {
+                if income > max || sales > max || business > max {
                     return Err(format!("El máximo es un {max} %"));
                 }
                 c.budget.income_tax_pct = income;
                 c.budget.sales_tax_pct = sales;
-                Ok(format!("Impuestos: renta {income} %, ventas {sales} %"))
+                c.budget.business_tax_pct = business;
+                Ok(format!(
+                    "Impuestos: renta {income} %, ventas {sales} %, empresas {business} %"
+                ))
             }
             Order::Road {
                 from,

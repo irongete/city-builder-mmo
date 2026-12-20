@@ -214,7 +214,7 @@ fn highway_of(size: f32, gateway: u32, lots: &[Lot], neighbors: &[u32]) -> Optio
 struct View {
     hex: Option<u32>,
     /// Impuestos recién pedidos (renta, ventas, cuándo), hasta que el servidor los confirme.
-    tax_sent: Option<(u8, u8, f64)>,
+    tax_sent: Option<(u8, u8, u8, f64)>,
     layout: Option<LayoutData>,
     dirty: bool,
     trips: Vec<Trip>,
@@ -697,24 +697,31 @@ fn ui_events(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut globe: Res
                 if let (Some(hex), Some(st)) = (view.hex, view.my_stats()) {
                     // Clics seguidos: se suma sobre lo último pedido, no sobre lo que aún
                     // no ha llegado del servidor.
-                    let (mut income, mut sales) = match view.tax_sent {
-                        Some((i, s, at)) if web::now_ms() - at < 3000.0 => (i, s),
-                        _ => (st.income_tax_pct, st.sales_tax_pct),
+                    let (mut income, mut sales, mut business) = match view.tax_sent {
+                        Some((i, s, b, at)) if web::now_ms() - at < 3000.0 => (i, s, b),
+                        _ => (st.income_tax_pct, st.sales_tax_pct, st.business_tax_pct),
                     };
                     match v.as_str() {
                         "income+" => income = (income + 1).min(30),
                         "income-" => income = income.saturating_sub(1),
                         "sales+" => sales = (sales + 1).min(30),
                         "sales-" => sales = sales.saturating_sub(1),
+                        "business+" => business = (business + 1).min(30),
+                        "business-" => business = business.saturating_sub(1),
                         _ => continue,
                     }
                     web::send(&ClientMsg::Order {
                         hex,
-                        order: Order::SetTaxes { income, sales },
+                        order: Order::SetTaxes {
+                            income,
+                            sales,
+                            business,
+                        },
                     });
-                    view.tax_sent = Some((income, sales, web::now_ms()));
+                    view.tax_sent = Some((income, sales, business, web::now_ms()));
                     web::set_html("tax-income", &format!("{income} %"));
                     web::set_html("tax-sales", &format!("{sales} %"));
+                    web::set_html("tax-business", &format!("{business} %"));
                 }
             }
             _ => {}
@@ -2102,7 +2109,8 @@ fn budget_panel(st: &CityStats) {
     };
     web::set_html("tax-income", &format!("{} %", st.income_tax_pct));
     web::set_html("tax-sales", &format!("{} %", st.sales_tax_pct));
-    for i in 0..8 {
+    web::set_html("tax-business", &format!("{} %", st.business_tax_pct));
+    for i in 0..9 {
         web::set_html(&format!("b{i}t"), &money(st.budget_today[i]));
         web::set_html(&format!("b{i}y"), &money(st.budget_yesterday[i]));
     }
@@ -2373,10 +2381,11 @@ fn hud(mut view: ResMut<View>) {
         ));
         html.push_str("</table>");
         budget_panel(st);
-        if let Some((i, s, at)) = view.tax_sent {
+        if let Some((i, s, b, at)) = view.tax_sent {
             if now - at < 3000.0 {
                 web::set_html("tax-income", &format!("{i} %"));
                 web::set_html("tax-sales", &format!("{s} %"));
+                web::set_html("tax-business", &format!("{b} %"));
             }
         }
     }

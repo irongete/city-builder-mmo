@@ -249,3 +249,15 @@ las obras: `DAYS_PER_YEAR = 1` (un año de vida por día real; una vida dura uno
 - Test `citizens_are_born_pair_up_move_out_and_die`: en 40 días, 708 nacimientos,
   636 muertes, 123 parejas, 72 independizados, 569 jubilaciones; población estable
   (≈1.750) y todas las viviendas cuadran cada día.
+
+## Impuesto a empresas
+
+Al cerrar cada día, cada tienda, oficina y fábrica que ha ganado dinero (su caja ha
+crecido en el día, después de sueldos y compras) paga a su ciudad un porcentaje de ese
+beneficio (`BUSINESS_TAX_PCT`, 10 % por defecto, ajustable de 0 a 30 % desde el panel de
+presupuesto). Las que pierden no pagan. Al cobrarse al cierre, sale en la columna "Ayer".
+Menos caja para la empresa también la hace subir menos los sueldos (`review_wages`).
+El tipo se guarda en el snapshot sin cambiar el formato (segundo byte del primer valor del
+presupuesto); las ciudades guardadas antes empiezan con el 10 %.
+Test (`taxes_pay_for_roads_and_schools`): con el 10 % se cobraron 5.317 € sobre 475.967 €
+de ventas; con el 25 %, 9.173 € sobre 549.280 €.
