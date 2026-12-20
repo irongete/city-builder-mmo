@@ -62,6 +62,7 @@ impl Sim {
     /// Al acostarse: cumpleaños, cambios de etapa y, a veces, la muerte. Devuelve si ha
     /// muerto (no hay que programarle nada más).
     pub(crate) fn life_night(&mut self, c: u32, t: GameTime) -> bool {
+        let _m = crate::metrics::medir(crate::metrics::Medida::CiudadVidaNoche);
         let i = c as usize;
         self.health_night(i);
         let city = &mut self.city;

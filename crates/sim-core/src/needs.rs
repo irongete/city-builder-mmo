@@ -38,6 +38,7 @@ fn taste(traits: u32, k: u32) -> f32 {
 impl Sim {
     /// Decide qué hace con su tiempo libre desde el edificio `from`.
     pub(crate) fn free_time(&mut self, c: u32, t: GameTime, from: u32, rng: &mut Rng) {
+        let _m = crate::metrics::medir(crate::metrics::Medida::CiudadDecidirOcio);
         let i = c as usize;
         let city = &self.city;
         let age = city.c_age[i];
@@ -172,6 +173,7 @@ impl Sim {
     /// azar y se queda con la más cercana. `food`: solo de comida, solo de otras cosas o
     /// cualquiera (`None`).
     pub(crate) fn find_shop(&self, rng: &mut Rng, near: u32, food: Option<bool>) -> u32 {
+        let _m = crate::metrics::medir(crate::metrics::Medida::CiudadBuscarTienda);
         let c = &self.city;
         if c.shops.is_empty() {
             return NONE;

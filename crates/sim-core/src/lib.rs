@@ -12,6 +12,7 @@ pub mod cch;
 pub mod city;
 pub mod goods;
 pub mod life;
+pub mod metrics;
 pub mod needs;
 pub mod rng;
 pub mod roads;

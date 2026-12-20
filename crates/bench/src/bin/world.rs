@@ -216,4 +216,11 @@ fn main() {
         wall
     );
     assert_eq!(fp_a, fp_b);
+
+    // Con la feature `metricas` (por defecto en el benchmark): tiempo por bloque.
+    sim_core::metrics::volcar();
+    let tabla = sim_core::metrics::tabla();
+    if !tabla.is_empty() {
+        println!("\n## Tiempo por bloque (métricas)\n\n{tabla}");
+    }
 }

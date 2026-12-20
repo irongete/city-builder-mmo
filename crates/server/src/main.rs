@@ -15,6 +15,10 @@
 //! (el fichero se sobrescribe al guardar). Con `--big` no se guarda salvo que se pida
 //! un fichero con `--mundo`.
 //!
+//! Métricas: en la build de desarrollo (feature `metricas`, activa por defecto) se mide
+//! cada bloque de la simulación y se expone en `/metrics` para Prometheus (ver
+//! `observabilidad/`). Producción: `cargo build --release -p server --no-default-features`.
+//!
 //! Cuentas (`accounts`): cada ciudad tiene como mucho un dueño, que es el único que puede
 //! construir en ella. Se guardan en el mismo fichero que el mundo.
 
@@ -30,6 +34,7 @@ use axum::Router;
 use protocol::{decode, encode, CityInfo, CityStats, ClientMsg, Edge, Lot, Order, ServerMsg, Trip};
 use sim_core::build;
 use sim_core::city::BuildingKind;
+use sim_core::metrics::{self, medir, Medida as M};
 use sim_core::roads::P;
 use sim_core::time::{fmt, DAY, HOUR, MINUTE};
 use sim_core::world::{CityLayout, World, WorldParams};
@@ -442,8 +447,16 @@ fn main() {
         }
     });
     rt.block_on(async move {
-        let app = Router::new()
-            .route("/ws", get(ws_handler))
+        let mut app = Router::new().route("/ws", get(ws_handler));
+        if metrics::ACTIVAS {
+            // Para Prometheus (ver observabilidad/). No existe en la build de producción.
+            app = app.route("/metrics", get(|| async { metrics::prometheus() }));
+            println!(
+                "Métricas para Prometheus en http://localhost:{}/metrics",
+                a.port
+            );
+        }
+        let app = app
             .fallback_service(ServeDir::new(&a.web).precompressed_gzip())
             .with_state(shared);
         let addr = SocketAddr::from(([0, 0, 0, 0], a.port));
@@ -467,9 +480,12 @@ fn simulate(
     let mut next = Instant::now();
     let mut n = 0u64;
     loop {
+        let ciclo_t0 = Instant::now();
+        let ciclo = medir(M::ServidorCiclo);
         world.step();
         let now = world.now;
         // Planos que han cambiado (obras terminadas, calles, solares nuevos).
+        let m = medir(M::ServidorPlanos);
         let mut dirty = std::mem::take(&mut world.dirty_layouts);
         dirty.sort_unstable();
         dirty.dedup();
@@ -486,7 +502,9 @@ fn simulate(
             let _ = sh.tx.send(Arc::new((Some(hex), delta)));
             sent.insert(hex, new);
         }
+        drop(m);
         // Viajes nuevos, por ciudad.
+        let m = medir(M::ServidorViajes);
         let mut by_hex: HashMap<u32, Vec<Trip>> = HashMap::new();
         for (hex, t) in world.trips.drain(..) {
             by_hex.entry(hex).or_default().push(Trip {
@@ -525,9 +543,14 @@ fn simulate(
         if let ServerMsg::Hello { time, .. } = &mut *sh.hello.lock().unwrap() {
             *time = now;
         }
+        drop(m);
         if n % 5 == 0 {
-            let stats: Vec<CityStats> = world
-                .report()
+            let _m = medir(M::ServidorEstadisticas);
+            let rep = world.report();
+            if metrics::ACTIVAS {
+                publicar_ciudades(&world, &rep);
+            }
+            let stats: Vec<CityStats> = rep
                 .iter()
                 .map(|r| CityStats {
                     hex: r.hex,
@@ -587,6 +610,7 @@ fn simulate(
             let _ = sh.tx.send(Arc::new((None, bytes)));
         }
         // Ciudades cuyo dueño lleva días sin entrar: se abandonan.
+        let m = medir(M::ServidorAbandonos);
         if now % HOUR == 0 {
             for hex in acc.inactive(now, abandon_s) {
                 let name = world.planet.city_name(world.cells[hex as usize]);
@@ -611,11 +635,36 @@ fn simulate(
                 .send(Arc::new((None, encode(&ServerMsg::CityGone { hex }))));
             println!("Una ciudad abandonada se ha vaciado y ha desaparecido (hexágono libre)");
         }
+        drop(m);
         // Guardar cada hora de juego.
         if now % HOUR == 0 {
             if let Some(p) = &save_path {
+                let _m = medir(M::ServidorGuardar);
                 save_world(&world, &acc, p);
             }
+        }
+        drop(ciclo);
+        if metrics::ACTIVAS {
+            let usado = ciclo_t0.elapsed().as_secs_f64();
+            metrics::fijar(
+                "sim_ciclo_uso_presupuesto",
+                "Fracción del tiempo real de un paso que se va en simularlo (más de 1: la simulación no da abasto).",
+                String::new(),
+                usado / step_real.as_secs_f64(),
+            );
+            metrics::fijar(
+                "sim_reloj_juego_segundos",
+                "Reloj del mundo (segundos de juego).",
+                String::new(),
+                now as f64,
+            );
+            metrics::fijar(
+                "sim_clientes_conectados",
+                "Clientes conectados por WebSocket.",
+                String::new(),
+                sh.tx.receiver_count() as f64,
+            );
+            metrics::volcar();
         }
         if n % 60 == 0 {
             println!(
@@ -631,6 +680,22 @@ fn simulate(
         loop {
             let now_i = Instant::now();
             if next <= now_i {
+                if metrics::ACTIVAS {
+                    metrics::fijar(
+                        "sim_ciclo_retraso_segundos",
+                        "Cuánto tarde empieza el paso respecto a su hora (0 si va a tiempo).",
+                        String::new(),
+                        (now_i - next).as_secs_f64(),
+                    );
+                    if now_i - next > step_real {
+                        metrics::sumar(
+                            "sim_ciclo_pasos_tarde_total",
+                            "Pasos que empezaron más de un paso tarde (se perdió tiempo real).",
+                            String::new(),
+                            1.0,
+                        );
+                    }
+                }
                 if now_i - next > step_real {
                     next = now_i; // vamos tarde: no acumular retraso
                 }
@@ -638,6 +703,7 @@ fn simulate(
             }
             match orders.recv_timeout(next - now_i) {
                 Ok(o) => {
+                    let orden = medir(M::ServidorOrden);
                     let r = match o.req {
                         Request::Order { hex, order, player } => Answer::result(
                             acc.check_owner(player, hex)
@@ -676,12 +742,69 @@ fn simulate(
                             std::process::exit(0);
                         }
                     };
+                    drop(orden);
+                    metrics::volcar();
                     let _ = o.reply.send(r);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(next - now_i),
             }
         }
+    }
+}
+
+/// Indicadores por ciudad para Prometheus (solo con métricas).
+fn publicar_ciudades(world: &World, rep: &[sim_core::world::CityReport]) {
+    for r in rep {
+        let lab = || {
+            format!(
+                "hex=\"{}\",ciudad=\"{}\"",
+                r.hex,
+                metrics::etiqueta(&world.planet.city_name(world.cells[r.hex as usize]))
+            )
+        };
+        metrics::fijar(
+            "sim_ciudad_residentes",
+            "Vecinos empadronados en la ciudad.",
+            lab(),
+            r.residents as f64,
+        );
+        metrics::fijar(
+            "sim_ciudad_presentes",
+            "Personas que están ahora en la ciudad (vecinos y visitantes).",
+            lab(),
+            r.present as f64,
+        );
+        metrics::fijar(
+            "sim_ciudad_visitantes",
+            "Visitantes de otras ciudades.",
+            lab(),
+            r.visitors as f64,
+        );
+        metrics::contador(
+            "sim_ciudad_eventos_total",
+            "Eventos de ciudadanos atendidos en la ciudad.",
+            lab(),
+            r.stats.events as f64,
+        );
+        metrics::contador(
+            "sim_ciudad_viajes_total",
+            "Viajes calculados dentro de la ciudad.",
+            lab(),
+            r.stats.trips as f64,
+        );
+        metrics::fijar(
+            "sim_ciudad_worker",
+            "Worker que simula la ciudad.",
+            lab(),
+            world.directory[&r.hex].0 as f64,
+        );
+        metrics::fijar(
+            "sim_ciudad_congestion_media_segundos",
+            "Tiempo medio de refrescar la congestión (CCH) en la ciudad.",
+            lab(),
+            r.cch_refresh_avg.as_secs_f64(),
+        );
     }
 }
 
