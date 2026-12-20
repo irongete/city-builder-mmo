@@ -162,6 +162,11 @@ pub fn start() -> Result<(), JsValue> {
                         _ => "act",
                     };
                     UI_EVENTS.with(|q| q.borrow_mut().push_back((kind.into(), v)));
+                    // Devolver el teclado al juego (si no, el botón se queda el foco y
+                    // dejan de funcionar los atajos).
+                    if let Some(c) = el("game") {
+                        let _ = c.focus();
+                    }
                     return;
                 }
             }

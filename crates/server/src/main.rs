@@ -42,9 +42,13 @@ struct Shared {
     tx: broadcast::Sender<Outgoing>,
 }
 
+enum Request {
+    Order { hex: u32, order: Order },
+    Found { cell: u64 },
+}
+
 struct PendingOrder {
-    hex: u32,
-    order: Order,
+    req: Request,
     reply: tokio::sync::oneshot::Sender<Result<String, String>>,
 }
 
@@ -239,8 +243,11 @@ fn main() {
     let rep = world.report();
     for hex in 0..a.cities {
         let l = world.layout(hex);
+        let cell = world.cells[hex as usize];
         cities.push(CityInfo {
             hex,
+            cell,
+            name: world.planet.city_name(cell),
             size: l.size,
             population: rep[hex as usize].residents as u32,
         });
@@ -253,6 +260,7 @@ fn main() {
     let shared = Arc::new(Shared {
         hello: Mutex::new(ServerMsg::Hello {
             cities,
+            planet_seed: world.planet.seed,
             speed: a.speed,
             time: world.now,
         }),
@@ -405,9 +413,12 @@ fn simulate(
             }
             match orders.recv_timeout(next - now_i) {
                 Ok(o) => {
-                    let r = match to_core(&o.order) {
-                        Some(core) => world.order(o.hex, core),
-                        None => Err("Orden no válida".into()),
+                    let r = match o.req {
+                        Request::Order { hex, order } => match to_core(&order) {
+                            Some(core) => world.order(hex, core),
+                            None => Err("Orden no válida".into()),
+                        },
+                        Request::Found { cell } => found(&mut world, &sh, &mut sent, cell),
                     };
                     let _ = o.reply.send(r);
                 }
@@ -416,6 +427,36 @@ fn simulate(
             }
         }
     }
+}
+
+/// Funda una ciudad y la anuncia a todos.
+fn found(
+    world: &mut World,
+    sh: &Shared,
+    sent: &mut HashMap<u32, SentLayout>,
+    cell: u64,
+) -> Result<String, String> {
+    let hex = world.found_city(cell)?;
+    let l = SentLayout::new(world.layout(hex), 1);
+    let name = world.planet.city_name(cell);
+    let info = CityInfo {
+        hex,
+        cell,
+        name: name.clone(),
+        size: l.size,
+        population: 0,
+    };
+    sh.layouts.lock().unwrap().insert(hex, l.full(hex));
+    sent.insert(hex, l);
+    if let ServerMsg::Hello { cities, .. } = &mut *sh.hello.lock().unwrap() {
+        cities.push(info.clone());
+    }
+    let _ = sh.tx.send(Arc::new((
+        None,
+        encode(&ServerMsg::CityFounded { city: info }),
+    )));
+    println!("Ciudad fundada: {name} (hexágono {cell:x})");
+    Ok(format!("{name} fundada"))
 }
 
 async fn ws_handler(ws: WebSocketUpgrade, State(sh): State<Arc<Shared>>) -> impl IntoResponse {
@@ -439,9 +480,14 @@ async fn client(mut socket: WebSocket, sh: Arc<Shared>) {
                 let Some(Ok(msg)) = msg else { break };
                 if let Message::Binary(b) = msg {
                     let m = decode::<ClientMsg>(&b);
-                    if let Some(ClientMsg::Order { hex, order }) = m {
+                    let req = match &m {
+                        Some(ClientMsg::Order { hex, order }) => Some(Request::Order { hex: *hex, order: order.clone() }),
+                        Some(ClientMsg::FoundCity { cell }) => Some(Request::Found { cell: *cell }),
+                        _ => None,
+                    };
+                    if let Some(req) = req {
                         let (reply, rrx) = tokio::sync::oneshot::channel();
-                        let _ = sh.orders.lock().unwrap().send(PendingOrder { hex, order, reply });
+                        let _ = sh.orders.lock().unwrap().send(PendingOrder { req, reply });
                         let r = rrx.await.unwrap_or_else(|_| Err("El servidor no responde".into()));
                         let m = encode(&ServerMsg::OrderResult {
                             ok: r.is_ok(),
