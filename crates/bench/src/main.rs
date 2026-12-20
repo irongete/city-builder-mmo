@@ -62,6 +62,7 @@ fn main() {
         seed,
         hex: 0,
         small: false,
+        landscape: Default::default(),
     });
     let gen = t0.elapsed();
     let nc = city.num_citizens();

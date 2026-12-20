@@ -430,14 +430,12 @@ fn network(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut globe: ResMu
                 lots,
                 neighbors,
                 version,
-                terrain_seed,
-                relief,
+                terrain,
             } => {
                 if Some(hex) != view.hex {
                     continue;
                 }
                 let nodes: Vec<V2> = nodes.iter().map(|p| V2::new(p[0], p[1])).collect();
-                let terrain = Terrain::new(terrain_seed, size, relief);
                 view.layout = Some(LayoutData::new(
                     size, gateway, nodes, edges, lots, neighbors, version, terrain,
                 ));

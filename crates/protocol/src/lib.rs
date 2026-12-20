@@ -171,9 +171,8 @@ pub enum ServerMsg {
         neighbors: Vec<u32>,
         /// Versión del plano: los cambios (`LayoutDelta`) parten de una versión concreta.
         version: u32,
-        /// Semilla del terreno (ver `terrain::Terrain`) y si tiene relieve.
-        terrain_seed: u64,
-        relief: bool,
+        /// Terreno (ver `terrain::Terrain`): semilla, relieve y paisaje.
+        terrain: terrain::Terrain,
     },
     /// Cambios del plano desde la versión `base`: cruces, tramos y solares nuevos o
     /// cambiados, por índice (nunca se borran; los demolidos cambian de tipo). Si el

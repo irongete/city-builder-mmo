@@ -161,8 +161,7 @@ impl SentLayout {
             lots: self.lots.clone(),
             neighbors: self.neighbors.clone(),
             version: self.version,
-            terrain_seed: self.terrain.seed,
-            relief: self.terrain.relief,
+            terrain: self.terrain,
         })
     }
 
@@ -377,6 +376,14 @@ fn main() {
             population: rep[hex as usize].residents as u32,
             owner: acc.owner_name(hex),
         });
+        let land = l.terrain.land;
+        println!(
+            "  {}: colinas ×{:.1}{}{}",
+            world.planet.city_name(cell),
+            land.hills,
+            if land.sea > 0.0 { ", costa" } else { "" },
+            if land.river { ", río" } else { "" }
+        );
         let s = SentLayout::new(l, 1);
         layouts.insert(hex, s.full(hex));
         sent.insert(hex, s);

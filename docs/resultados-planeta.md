@@ -71,9 +71,25 @@ vuelve a entrar solo. Todavía no hay contraseña: la cuenta vive en ese navegad
   con todas las ciudades sin dueño.
 - Se guarda la última vez que entró cada jugador, para el abandono de ciudades.
 
+## Terreno desde el planeta
+
+El terreno de cada ciudad sale del hexágono del planeta donde está
+(`protocol::terrain::Landscape::of_cell`):
+
+- **Costa:** si alguno de los 6 hexágonos de alrededor es mar, la ciudad tiene mar con
+  playa. Con 1-2 vecinos de mar la orilla queda a un 82 % del mapa; con 3 o más, a la
+  mitad y sin río. El mapa se orienta siempre con la entrada al oeste, así que el mar
+  queda al este y el pueblo inicial siempre está tierra adentro (a 1,1 km o más del agua).
+- **Colinas:** su altura depende de la altura del hexágono en el planeta (×0,45 en
+  llanura hasta ×2,2 en montaña; la costa nunca pasa de ×1).
+- **Río:** en unas 3 de cada 4 ciudades de interior y 2 de cada 3 de costa.
+
+El paisaje se guarda en el snapshot de la ciudad, así que el terreno de una ciudad no
+cambia nunca aunque cambie la fórmula; las ciudades guardadas antes de este cambio
+conservan el terreno de siempre (colinas ×1 y río). El mensaje `Layout` manda el
+`Terrain` entero (semilla, relieve y paisaje).
+
 ## Pendiente
 
 - Ciudades abandonadas que se vacían y dejan el hexágono libre.
-- Relieve del hexágono de la ciudad a partir del planeta (costa si es costero, etc.); ahora
-  el terreno de la ciudad sale de su propia semilla.
 - Trenes, aeropuertos y puertos entre hexágonos.

@@ -5,7 +5,7 @@
 
 use crate::rng::{hash3, Rng};
 use crate::roads::{bezier, curve_len, RoadBuilt, Roads, P};
-use protocol::terrain::{Profile, Terrain, MAX_BRIDGE_M};
+use protocol::terrain::{Landscape, Profile, Terrain, MAX_BRIDGE_M};
 use std::collections::HashSet;
 
 pub const NONE: u32 = u32::MAX;
@@ -196,6 +196,8 @@ pub struct CityParams {
     /// Empezar como un pueblo (unas pocas casas, una calle) y crecer con lo que construya
     /// el jugador. `citizens` es entonces el tamaño máximo para el que se reserva terreno.
     pub small: bool,
+    /// Paisaje del hexágono del planeta (costa, río, colinas).
+    pub landscape: Landscape,
 }
 
 /// Obras en curso: (hora de fin, edificio).
@@ -281,6 +283,9 @@ pub struct City {
     // --- Crecimiento ---
     /// La ciudad crece: inmigración, búsqueda de empleo y obras.
     pub growth: bool,
+    /// Paisaje del terreno (sale del hexágono del planeta; se guarda en el snapshot para
+    /// que el terreno de una ciudad no cambie nunca).
+    pub landscape: Landscape,
     pub pending_builds: Vec<PendingBuild>,
     /// Dinero que ha entrado de fuera del mundo menos el que ha salido (inmigrantes que
     /// traen ahorros, subvención inicial, capital de empresas nuevas, pagos de obras).
@@ -828,6 +833,7 @@ impl City {
             free_slots: Vec::new(),
             seen: HashSet::new(),
             growth: false,
+            landscape: p.landscape,
             pending_builds: Vec::new(),
             external_net: 0,
             next_household: household,
@@ -849,10 +855,11 @@ impl City {
     /// Terreno de la ciudad: sale de la semilla, no se guarda. Solo las ciudades que crecen
     /// con el jugador tienen relieve.
     pub fn terrain(&self) -> Terrain {
-        Terrain::new(
+        Terrain::with(
             self.seed ^ (self.hex as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
             self.size,
             self.growth,
+            self.landscape,
         )
     }
 
@@ -1012,6 +1019,7 @@ impl City {
             free_slots: Vec::new(),
             seen: HashSet::new(),
             growth: true,
+            landscape: Landscape::default(),
             pending_builds: Vec::new(),
             external_net: 0,
             next_household: 0,
@@ -1484,6 +1492,7 @@ impl City {
         let side = ((p.citizens as f64 / 30.0).sqrt().ceil() as u32).max(24);
         let size = side as f32 * 100.0;
         let mut c = City::empty(p.seed, p.hex, size);
+        c.landscape = p.landscape;
         let y0 = size / 2.0;
         c.build_road(
             P::new(0.0, y0),

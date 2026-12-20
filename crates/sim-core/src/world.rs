@@ -17,6 +17,7 @@ use crate::roads::P;
 use crate::sim::{CityMsg, MarketOffer, Sim, SimStats, Transfer, TripOut, INTERCITY_TRAVEL_S};
 use crate::snapshot;
 use crate::time::{GameTime, HOUR};
+use protocol::terrain::Landscape;
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread::JoinHandle;
@@ -657,6 +658,7 @@ impl World {
                         seed: p.seed,
                         hex,
                         small: p.small_start,
+                        landscape: Landscape::of_cell_id(&planet, cells[hex as usize]),
                     };
                     s.spawn(move || City::generate(&cp).0)
                 })
@@ -1063,6 +1065,7 @@ impl World {
             seed: self.params.seed,
             hex,
             small: true,
+            landscape: Landscape::of_cell(&self.planet, c),
         };
         let city = City::generate(&cp).0;
         self.initial_money += city.ledger_money();

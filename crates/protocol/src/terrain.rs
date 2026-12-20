@@ -1,5 +1,9 @@
-//! Terreno procedural: colinas y un río a partir de una semilla. Servidor y cliente lo
-//! calculan igual, así que no se guarda ni se manda nada más que la semilla.
+//! Terreno procedural: colinas, río y costa a partir de una semilla y del paisaje del
+//! hexágono del planeta (`Landscape`). Servidor y cliente lo calculan igual, así que no se
+//! guarda ni se manda nada más que la semilla y el paisaje.
+
+use crate::planet::{self, h3o::CellIndex, Planet};
+use serde::{Deserialize, Serialize};
 
 /// Nivel del agua (m). Donde el terreno queda por debajo, hay agua.
 pub const WATER_LEVEL: f32 = 0.0;
@@ -14,12 +18,71 @@ pub const MAX_BRIDGE_M: f32 = 500.0;
 /// Cada cuánto se mira el terreno a lo largo de una calle (m).
 pub const PROFILE_STEP_M: f32 = 4.0;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Terrain {
     pub seed: u64,
     pub size: f32,
     /// Sin relieve: todo llano y sin agua (ciudades grandes de prueba).
     pub relief: bool,
+    pub land: Landscape,
+}
+
+/// Cómo es el hexágono del planeta donde está la ciudad. El mapa de la ciudad se orienta
+/// siempre con la entrada (y el pueblo inicial) al oeste, así que el mar, si lo hay, queda
+/// al este: la ciudad empieza tierra adentro y crece hacia la costa.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Landscape {
+    /// Altura de las colinas (1 = normal, menos = llanura, más = montaña).
+    pub hills: f32,
+    /// Fracción del lado del mapa (desde el oeste) donde empieza el mar; 0 = sin mar.
+    pub sea: f32,
+    /// Un río cruza la ciudad de norte a sur.
+    pub river: bool,
+}
+
+impl Default for Landscape {
+    /// El de las ciudades de antes de que el terreno saliera del planeta.
+    fn default() -> Self {
+        Landscape {
+            hills: 1.0,
+            sea: 0.0,
+            river: true,
+        }
+    }
+}
+
+impl Landscape {
+    /// Paisaje de un hexágono: costa si tiene mar alrededor, montaña o llanura según la
+    /// altura del planeta y río en la mayoría de hexágonos de interior.
+    pub fn of_cell(planet: &Planet, cell: CellIndex) -> Landscape {
+        let e = planet.elevation(cell);
+        // Mar en el anillo de alrededor (6 hexágonos).
+        let ring: Vec<CellIndex> = cell.grid_disk::<Vec<_>>(1);
+        let sea_n = ring
+            .iter()
+            .filter(|c| **c != cell && !planet.is_land(**c))
+            .count();
+        let hills = (0.45 + e * 5.0).clamp(0.45, 2.2);
+        let r = mix(planet.seed ^ mix(u64::from(cell)));
+        let (sea, river) = match sea_n {
+            0 => (0.0, r % 4 != 0),
+            1 | 2 => (0.82, r % 3 != 0),
+            _ => (0.55, false),
+        };
+        Landscape {
+            // La costa es llana.
+            hills: if sea_n > 0 { hills.min(1.0) } else { hills },
+            sea,
+            river,
+        }
+    }
+
+    /// Paisaje de la celda `cell` (número H3), o el de siempre si no es válida.
+    pub fn of_cell_id(planet: &Planet, cell: u64) -> Landscape {
+        planet::cell(cell)
+            .map(|c| Landscape::of_cell(planet, c))
+            .unwrap_or_default()
+    }
 }
 
 fn mix(mut z: u64) -> u64 {
@@ -34,7 +97,28 @@ fn smooth(t: f32) -> f32 {
 
 impl Terrain {
     pub fn new(seed: u64, size: f32, relief: bool) -> Self {
-        Terrain { seed, size, relief }
+        Terrain::with(seed, size, relief, Landscape::default())
+    }
+
+    pub fn with(seed: u64, size: f32, relief: bool, land: Landscape) -> Self {
+        Terrain {
+            seed,
+            size,
+            relief,
+            land,
+        }
+    }
+
+    /// Donde empieza el mar a la altura `y` (x de la orilla), si hay mar.
+    pub fn coast_x(&self, y: f32) -> Option<f32> {
+        if self.land.sea <= 0.0 {
+            return None;
+        }
+        let p1 = (mix(self.seed ^ 21) % 1000) as f32 / 1000.0 * 6.283;
+        let p2 = (mix(self.seed ^ 22) % 1000) as f32 / 1000.0 * 6.283;
+        // Nunca a menos de 1,1 km del pueblo inicial.
+        let base = (self.size * self.land.sea).max(1100.0);
+        Some(base + 120.0 * (y / 470.0 + p1).sin() + 55.0 * (y / 160.0 + p2).sin())
     }
 
     /// Valor pseudoaleatorio en [-1, 1] en un punto de la rejilla `k` de la capa `layer`.
@@ -69,21 +153,38 @@ impl Terrain {
         if !self.relief {
             return 2.0;
         }
-        let hills = 12.0
-            + 18.0 * self.noise(1, x, y, 900.0)
-            + 7.0 * self.noise(2, x, y, 400.0)
-            + 2.5 * self.noise(3, x, y, 180.0);
+        let k = self.land.hills;
+        let hills = 5.0
+            + k * (7.0
+                + 18.0 * self.noise(1, x, y, 900.0)
+                + 7.0 * self.noise(2, x, y, 400.0)
+                + 2.5 * self.noise(3, x, y, 180.0));
         // El pueblo inicial y la entrada quedan en llano.
         let town = (300.0, self.size / 2.0);
         let dt = ((x - town.0).powi(2) + (y - town.1).powi(2)).sqrt();
         let flat = smooth(((dt - 450.0) / 400.0).clamp(0.0, 1.0));
         let mut h = 5.0 + (hills - 5.0) * flat;
         // El río: cauce de 70 m de ancho con orillas que suben poco a poco.
-        let d = (x - self.river_x(y)).abs();
-        if d < 220.0 {
-            let bed = WATER_LEVEL - 4.0;
-            let k = smooth(((d - 35.0) / 185.0).clamp(0.0, 1.0));
-            h = bed + (h - bed) * k;
+        if self.land.river {
+            let d = (x - self.river_x(y)).abs();
+            if d < 220.0 {
+                let bed = WATER_LEVEL - 4.0;
+                let k = smooth(((d - 35.0) / 185.0).clamp(0.0, 1.0));
+                h = bed + (h - bed) * k;
+            }
+        }
+        // El mar: la tierra baja hacia la orilla (playa de unos 250 m) y luego cae.
+        if let Some(cx) = self.coast_x(y) {
+            let d = x - cx;
+            if d > -250.0 {
+                let shore = smooth(((-d) / 250.0).clamp(0.0, 1.0));
+                let beach = 1.5 + (h - 1.5) * shore;
+                h = if d < 0.0 {
+                    beach
+                } else {
+                    WATER_LEVEL - 1.0 - 8.0 * smooth((d / 200.0).min(1.0))
+                };
+            }
         }
         h
     }
@@ -210,5 +311,39 @@ mod tests {
                 eprintln!("alturas {lo:.1}..{hi:.1} m, puente {b:.0} m");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod landscape_tests {
+    use super::*;
+
+    #[test]
+    fn landscapes_from_planet() {
+        let pl = Planet::new(42);
+        let start = pl.start_cell();
+        let (mut coast, mut river, mut n) = (0, 0, 0);
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        for c in start.grid_disk::<Vec<_>>(30) {
+            if !pl.buildable(c) {
+                continue;
+            }
+            let l = Landscape::of_cell(&pl, c);
+            n += 1;
+            coast += (l.sea > 0.0) as u32;
+            river += l.river as u32;
+            lo = lo.min(l.hills);
+            hi = hi.max(l.hills);
+            // El pueblo inicial y la entrada siguen en llano y secos.
+            let t = Terrain::with(u64::from(c), 2600.0, true, l);
+            for x in [0.0, 300.0, 600.0] {
+                assert!(!t.is_water(x, 1300.0));
+            }
+        }
+        eprintln!("{n} hexágonos: {coast} con costa, {river} con río, colinas {lo:.2}..{hi:.2}");
+        assert!(coast > 0 && coast < n);
+        // El paisaje por defecto es el terreno de siempre.
+        let a = Terrain::new(7, 2600.0, true);
+        assert_eq!(a.land, Landscape::default());
     }
 }

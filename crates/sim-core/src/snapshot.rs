@@ -49,6 +49,9 @@ pub fn save(city: &City, now: u32) -> (Vec<u8>, SnapshotReport) {
             city.next_household as u64,
             city.size.to_bits() as u64,
             city.jobs_nearby as u64,
+            city.landscape.hills.to_bits() as u64,
+            city.landscape.sea.to_bits() as u64,
+            city.landscape.river as u64,
         ],
     );
     put(&mut raw, &[city.treasury, city.external_net]);
@@ -153,6 +156,16 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
     let (seed, w, h, now) = (hdr[0], hdr[1] as u32, hdr[2] as u32, hdr[3] as u32);
     let (hex, gateway) = (hdr[4] as u32, hdr[5] as u32);
     let (growth, next_household) = (hdr[6] != 0, hdr[7] as u32);
+    // Los snapshots de antes del paisaje no lo llevan: terreno de siempre.
+    let landscape = if hdr.len() >= 13 {
+        protocol::terrain::Landscape {
+            hills: f32::from_bits(hdr[10] as u32),
+            sea: f32::from_bits(hdr[11] as u32),
+            river: hdr[12] != 0,
+        }
+    } else {
+        protocol::terrain::Landscape::default()
+    };
     let treasury: Vec<i64> = take(&raw, &mut p);
     let budget_v: Vec<i64> = take(&raw, &mut p);
     let pending: Vec<u32> = take(&raw, &mut p);
@@ -273,6 +286,7 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
         free_slots,
         seen,
         growth,
+        landscape,
         pending_builds,
         external_net: treasury[1],
         next_household,
