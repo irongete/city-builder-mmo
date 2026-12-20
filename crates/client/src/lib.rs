@@ -167,6 +167,7 @@ impl App {
                 self.clock_at_ms = now_ms();
             }
             ServerMsg::Stats { cities } => self.stats = cities,
+            ServerMsg::OrderResult { .. } => {}
         }
     }
 
