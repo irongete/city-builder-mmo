@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = ["crates/sim-core", "crates/bench"]
+
+[workspace.package]
+edition = "2021"
+license = "UNLICENSED"
+
+[profile.release]
+debug = 1
+codegen-units = 1
+lto = "thin"

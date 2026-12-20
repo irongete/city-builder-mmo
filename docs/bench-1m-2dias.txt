@@ -1,0 +1,44 @@
+# Prototipo de worker: 1.000.000 ciudadanos, 2 días, refresco de tráfico cada 15 min
+
+## Ciudad generada
+- Rejilla de calles: 183×183 cruces (33.489 nodos, 66.612 tramos), 18.3 km de lado
+- Edificios: 25.246 viviendas, 3.593 comercios, 3.062 oficinas/industria, 1.588 colegios
+- Viviendas: 568.076 unidades, 425.246 ocupadas por 425.246 hogares
+- Ciudadanos: 1.000.000 (558.110 en edad de trabajar, 533.545 con empleo; 235.177 en edad escolar, 235.177 con plaza; 139.606 jubilados)
+- Ejemplo: ciudadano 0 = Carla Rodríguez, ciudadano 1 = Martina Rodríguez
+- Tiempo de generación: 0.62 s (de ellos, estructura CCH de calles 0.44 s con 1.038.115 arcos, primera personalización 106 ms)
+
+## Simulación (2 días de juego)
+- Tiempo real empleado: 577.41 s → 299× más rápido que tiempo real
+- Eventos procesados: 11.529.502 (6 por ciudadano y día)
+- Rendimiento: 19.967 eventos/s en un hilo (en tiempo real esta ciudad solo necesita 67 eventos/s)
+    - Despertarse: 2.000.000
+    - Salir al trabajo/colegio: 1.537.444
+    - Llegar al trabajo/colegio: 1.537.444
+    - Terminar jornada: 1.537.444
+    - Llegar a ocio: 595.481
+    - Terminar ocio: 591.113
+    - Llegar a casa: 1.691.889
+    - Dormir: 1.710.345
+    - Tiempo libre: 328.342
+- Viajes: 3.824.814 (1.9 por ciudadano y día), duración media 8.4 min
+- Rutas: 3.823.797 consultas, 144.5 µs de media, 58 tramos por ruta; 96% del tiempo de simulación
+- Refrescos de congestión: 191 (107 ms de media, 115 ms máx.); 4% del tiempo de simulación; factor de congestión máximo ×10.0
+- Eventos y rutas sin contar los refrescos: 20.700 eventos/s
+- **Coste en tiempo real:** 288.7 s de CPU por día de juego → 0.3342% de un núcleo para mantener esta ciudad viva
+- Ocio: 591.113 visitas; 4.368 veces el local estaba lleno; 134.808 veces no encontró sitio cerca
+- Economía: sueldos 144.118.826 €, ventas 10.331.658 €, impuestos 15.230.771 € (tesorería: 15.230.771 €); 0 nóminas sin pagar por falta de caja
+- Libro contable: dinero total antes 624289353955 / después 624289353955 → cuadra, no se ha creado ni perdido dinero
+
+## Memoria
+- Estado por ciudadano: 44 B → 44.0 MB para 1.000.000 ciudadanos
+- Edificios: 29 B cada uno → 1.0 MB
+- Cola de eventos: 83.0 MB
+- Memoria total del proceso (incluye red de calles preprocesada): 219 MB
+
+## Snapshot (lo que viaja al mover la ciudad de worker)
+- Tamaño: 45.6 MB sin comprimir, 17.1 MB con zstd
+- Guardar: 19 ms serializar + 162 ms comprimir
+- Cargar: 62 ms descomprimir + 10 ms deserializar + 534 ms reconstruir la red de calles
+- A 10 Gbit/s la transferencia tarda unos 14 ms
+- Estado idéntico tras cargar: sí

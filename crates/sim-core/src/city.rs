@@ -1,0 +1,416 @@
+//! Estado de una ciudad: edificios y ciudadanos en columnas (SoA).
+//!
+//! En el prototipo cada cruce de la rejilla tiene exactamente un edificio, así que el
+//! id de edificio coincide con el id de nodo de la red de calles.
+
+use crate::rng::{hash3, Rng};
+use crate::roads::Roads;
+
+pub const NONE: u32 = u32::MAX;
+
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BuildingKind {
+    Residential = 0,
+    /// Comercio: da empleo y ocio (tiendas, restaurantes).
+    Shop = 1,
+    /// Oficinas e industria: solo empleo.
+    Office = 2,
+    School = 3,
+}
+
+impl BuildingKind {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Residential,
+            1 => Self::Shop,
+            2 => Self::Office,
+            _ => Self::School,
+        }
+    }
+}
+
+pub const ADULT_AGE: u8 = 18;
+pub const RETIRE_AGE: u8 = 67;
+pub const INCOME_TAX_PCT: i64 = 10;
+pub const SALES_TAX_PCT: i64 = 8;
+
+#[derive(Clone, Debug)]
+pub struct CityParams {
+    pub citizens: u32,
+    pub seed: u64,
+}
+
+pub struct City {
+    pub seed: u64,
+    pub roads: Roads,
+
+    // --- Edificios (uno por nodo) ---
+    pub b_kind: Vec<u8>,
+    /// Viviendas, puestos de trabajo o plazas escolares, según el tipo.
+    pub b_capacity: Vec<u32>,
+    /// Cuántas de esas plazas están ocupadas.
+    pub b_used: Vec<u32>,
+    /// Aforo de ocio (solo comercios) y visitantes presentes ahora.
+    pub b_leisure_cap: Vec<u16>,
+    pub b_visitors: Vec<u16>,
+    /// Precio de una visita de ocio, en céntimos.
+    pub b_price: Vec<u32>,
+    /// Sueldo diario bruto por puesto, en céntimos.
+    pub b_wage: Vec<u32>,
+    pub b_cash: Vec<i64>,
+
+    /// Tesorería de la ciudad, en céntimos.
+    pub treasury: i64,
+
+    // --- Ciudadanos ---
+    pub c_home: Vec<u32>,
+    pub c_household: Vec<u32>,
+    /// Edificio de trabajo (adultos) o colegio (niños). `NONE` si no tiene.
+    pub c_job: Vec<u32>,
+    pub c_age: Vec<u8>,
+    pub c_money: Vec<i64>,
+    pub c_hunger: Vec<u8>,
+    pub c_energy: Vec<u8>,
+    pub c_fun: Vec<u8>,
+    pub c_state: Vec<u8>,
+    /// Edificio donde está, o destino si está de viaje.
+    pub c_loc: Vec<u32>,
+    pub c_next_action: Vec<u8>,
+    pub c_next_time: Vec<u32>,
+    pub c_last_update: Vec<u32>,
+    /// Hora habitual de levantarse, en minutos desde medianoche.
+    pub c_wake_min: Vec<u16>,
+    /// Rasgos de personalidad empaquetados; el nombre se deriva del id y la semilla.
+    pub c_traits: Vec<u32>,
+}
+
+pub struct GenReport {
+    pub buildings_by_kind: [u32; 4],
+    pub housing_units: u64,
+    pub occupied_units: u64,
+    pub households: u32,
+    pub adults_of_working_age: u32,
+    pub employed: u32,
+    pub children: u32,
+    pub schooled: u32,
+    pub retired: u32,
+}
+
+impl City {
+    pub fn num_citizens(&self) -> usize {
+        self.c_home.len()
+    }
+
+    pub fn num_buildings(&self) -> usize {
+        self.b_kind.len()
+    }
+
+    /// Bytes por ciudadano en las columnas de estado.
+    pub const CITIZEN_BYTES: usize = 4 + 4 + 4 + 1 + 8 + 1 + 1 + 1 + 1 + 4 + 1 + 4 + 4 + 2 + 4;
+    pub const BUILDING_BYTES: usize = 1 + 4 + 4 + 2 + 2 + 4 + 4 + 8;
+
+    /// Dinero total: ciudadanos + empresas + tesorería. Debe ser constante (libro cerrado).
+    pub fn total_money(&self) -> i64 {
+        self.c_money.iter().sum::<i64>() + self.b_cash.iter().sum::<i64>() + self.treasury
+    }
+
+    /// Nombre determinista, sin guardar nada en memoria.
+    pub fn citizen_name(&self, c: u32) -> String {
+        const FIRST: [&str; 16] = [
+            "Lucía", "Hugo", "Martina", "Mateo", "Sofía", "Leo", "Julia", "Daniel", "Paula",
+            "Pablo", "Valeria", "Álvaro", "Emma", "Manuel", "Carla", "Martín",
+        ];
+        const LAST: [&str; 16] = [
+            "García",
+            "Rodríguez",
+            "González",
+            "Fernández",
+            "López",
+            "Martínez",
+            "Sánchez",
+            "Pérez",
+            "Gómez",
+            "Martín",
+            "Jiménez",
+            "Ruiz",
+            "Hernández",
+            "Díaz",
+            "Moreno",
+            "Álvarez",
+        ];
+        let h = hash3(self.seed, c as u64, 1);
+        // El apellido sale del hogar, así la familia comparte apellido.
+        let hh = hash3(self.seed, self.c_household[c as usize] as u64, 2);
+        format!("{} {}", FIRST[(h % 16) as usize], LAST[(hh % 16) as usize])
+    }
+
+    pub fn generate(p: &CityParams) -> (City, GenReport) {
+        let mut rng = Rng::new(p.seed);
+        // Cada cruce da para unas 40 personas de media; con 30 por cruce queda un 25 %
+        // de viviendas libres para que la ciudad pueda crecer.
+        let side = ((p.citizens as f64 / 30.0).sqrt().ceil() as u32).max(20);
+        let roads = Roads::grid(side, side);
+        let nb = (side * side) as usize;
+
+        let mut b_kind = vec![0u8; nb];
+        let mut b_capacity = vec![0u32; nb];
+        let mut b_leisure_cap = vec![0u16; nb];
+        let mut b_price = vec![0u32; nb];
+        let mut b_wage = vec![0u32; nb];
+        let mut weight = vec![0u32; nb];
+        let mut report = GenReport {
+            buildings_by_kind: [0; 4],
+            housing_units: 0,
+            occupied_units: 0,
+            households: 0,
+            adults_of_working_age: 0,
+            employed: 0,
+            children: 0,
+            schooled: 0,
+            retired: 0,
+        };
+
+        let c = (side as f32 - 1.0) / 2.0;
+        for n in 0..nb as u32 {
+            let (x, y) = roads.xy(n);
+            let d = (((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt()) / c;
+            let r = rng.below(100);
+            let kind = if d < 0.2 {
+                match r {
+                    0..=19 => BuildingKind::Residential,
+                    20..=54 => BuildingKind::Shop,
+                    _ => BuildingKind::Office,
+                }
+            } else if d < 0.6 {
+                match r {
+                    0..=69 => BuildingKind::Residential,
+                    70..=84 => BuildingKind::Shop,
+                    85..=94 => BuildingKind::Office,
+                    _ => BuildingKind::School,
+                }
+            } else {
+                match r {
+                    0..=79 => BuildingKind::Residential,
+                    80..=87 => BuildingKind::Shop,
+                    88..=94 => BuildingKind::Office,
+                    _ => BuildingKind::School,
+                }
+            };
+            let i = n as usize;
+            b_kind[i] = kind as u8;
+            report.buildings_by_kind[kind as usize] += 1;
+            match kind {
+                BuildingKind::Residential => {
+                    b_capacity[i] = rng.range(5, 40);
+                    report.housing_units += b_capacity[i] as u64;
+                }
+                BuildingKind::Shop => {
+                    weight[i] = rng.range(5, 40);
+                    b_leisure_cap[i] = rng.range(20, 200) as u16;
+                    b_price[i] = rng.range(500, 3000);
+                    b_wage[i] = rng.range(7000, 12000);
+                }
+                BuildingKind::Office => {
+                    weight[i] = rng.range(20, 200);
+                    b_wage[i] = rng.range(9000, 20000);
+                }
+                BuildingKind::School => {
+                    weight[i] = rng.range(200, 1000);
+                }
+            }
+        }
+
+        // --- Hogares: solo se crean ciudadanos donde hay vivienda real ---
+        let mut res: Vec<u32> = (0..nb as u32)
+            .filter(|&n| b_kind[n as usize] == BuildingKind::Residential as u8)
+            .collect();
+        for i in (1..res.len()).rev() {
+            let j = rng.below(i as u32 + 1) as usize;
+            res.swap(i, j);
+        }
+        let mut b_used = vec![0u32; nb];
+        let mut c_home = Vec::with_capacity(p.citizens as usize);
+        let mut c_household = Vec::with_capacity(p.citizens as usize);
+        let mut c_age = Vec::with_capacity(p.citizens as usize);
+        let mut household: u32 = 0;
+        'outer: for &b in &res {
+            for _unit in 0..b_capacity[b as usize] {
+                if c_home.len() as u32 >= p.citizens {
+                    break 'outer;
+                }
+                let size = match rng.below(100) {
+                    0..=29 => 1,
+                    30..=59 => 2,
+                    60..=79 => 3,
+                    80..=94 => 4,
+                    _ => 5,
+                };
+                let adults = if size == 1 {
+                    1
+                } else if size == 2 && rng.chance(0.2) {
+                    1
+                } else {
+                    2.min(size)
+                };
+                let elderly = rng.chance(0.2);
+                for k in 0..size {
+                    if c_home.len() as u32 >= p.citizens {
+                        break;
+                    }
+                    let age = if k < adults {
+                        if elderly {
+                            rng.range(67, 90)
+                        } else {
+                            rng.range(18, 66)
+                        }
+                    } else {
+                        rng.range(0, 17)
+                    };
+                    c_home.push(b);
+                    c_household.push(household);
+                    c_age.push(age as u8);
+                }
+                b_used[b as usize] += 1;
+                report.occupied_units += 1;
+                household += 1;
+            }
+        }
+        report.households = household;
+        let n_cit = c_home.len();
+
+        // --- Puestos de trabajo y plazas escolares reales, a escala de la población ---
+        let workers = c_age
+            .iter()
+            .filter(|&&a| (ADULT_AGE..RETIRE_AGE).contains(&a))
+            .count() as u64;
+        let pupils = c_age
+            .iter()
+            .filter(|&&a| (4..ADULT_AGE).contains(&a))
+            .count() as u64;
+        let job_w: u64 = (0..nb)
+            .filter(|&i| b_kind[i] == 1 || b_kind[i] == 2)
+            .map(|i| weight[i] as u64)
+            .sum();
+        let school_w: u64 = (0..nb)
+            .filter(|&i| b_kind[i] == 3)
+            .map(|i| weight[i] as u64)
+            .sum();
+        let job_target = workers * 95 / 100;
+        let seat_target = pupils * 105 / 100;
+        let mut b_cash = vec![0i64; nb];
+        for i in 0..nb {
+            match BuildingKind::from_u8(b_kind[i]) {
+                BuildingKind::Shop | BuildingKind::Office => {
+                    b_capacity[i] = ((weight[i] as u64 * job_target).div_ceil(job_w.max(1))) as u32;
+                    // Caja inicial: 60 días de nóminas.
+                    b_cash[i] = b_capacity[i] as i64 * b_wage[i] as i64 * 60;
+                }
+                BuildingKind::School => {
+                    b_capacity[i] =
+                        ((weight[i] as u64 * seat_target).div_ceil(school_w.max(1))) as u32;
+                }
+                BuildingKind::Residential => {}
+            }
+        }
+
+        let jobs: Vec<u32> = (0..nb as u32)
+            .filter(|&i| matches!(b_kind[i as usize], 1 | 2))
+            .collect();
+        let schools: Vec<u32> = (0..nb as u32)
+            .filter(|&i| b_kind[i as usize] == 3)
+            .collect();
+        let mut c_job = vec![NONE; n_cit];
+        let manhattan = |a: u32, b: u32| {
+            let (ax, ay) = (a % side, a / side);
+            let (bx, by) = (b % side, b / side);
+            ax.abs_diff(bx) + ay.abs_diff(by)
+        };
+        for ci in 0..n_cit {
+            let age = c_age[ci];
+            let pool = if (ADULT_AGE..RETIRE_AGE).contains(&age) {
+                report.adults_of_working_age += 1;
+                &jobs
+            } else if (4..ADULT_AGE).contains(&age) {
+                report.children += 1;
+                &schools
+            } else {
+                if age >= RETIRE_AGE {
+                    report.retired += 1;
+                }
+                continue;
+            };
+            if pool.is_empty() {
+                continue;
+            }
+            // Busca entre varias ofertas con plaza libre y se queda con la más cercana.
+            let mut best = NONE;
+            let mut best_d = u32::MAX;
+            for attempt in 0..64 {
+                let b = pool[rng.below(pool.len() as u32) as usize];
+                if b_used[b as usize] < b_capacity[b as usize] {
+                    let d = manhattan(c_home[ci], b);
+                    if d < best_d {
+                        best = b;
+                        best_d = d;
+                    }
+                }
+                if best != NONE && attempt >= 8 {
+                    break;
+                }
+            }
+            if best != NONE {
+                b_used[best as usize] += 1;
+                c_job[ci] = best;
+                if age >= ADULT_AGE {
+                    report.employed += 1;
+                } else {
+                    report.schooled += 1;
+                }
+            }
+        }
+
+        let mut c_money = Vec::with_capacity(n_cit);
+        let mut c_wake_min = Vec::with_capacity(n_cit);
+        let mut c_traits = Vec::with_capacity(n_cit);
+        for ci in 0..n_cit {
+            c_money.push(if c_age[ci] >= ADULT_AGE {
+                rng.range(50_000, 500_000) as i64
+            } else {
+                0
+            });
+            c_wake_min.push(rng.range(5 * 60 + 30, 9 * 60) as u16);
+            c_traits.push(rng.next_u64() as u32);
+        }
+
+        let city = City {
+            seed: p.seed,
+            roads,
+            b_kind,
+            b_capacity,
+            b_used,
+            b_visitors: vec![0; nb],
+            b_leisure_cap,
+            b_price,
+            b_wage,
+            b_cash,
+            treasury: 0,
+            c_home: c_home.clone(),
+            c_household,
+            c_job,
+            c_age,
+            c_money,
+            c_hunger: vec![60; n_cit],
+            c_energy: vec![255; n_cit],
+            c_fun: vec![128; n_cit],
+            c_state: vec![0; n_cit],
+            c_loc: c_home,
+            c_next_action: vec![0; n_cit],
+            c_next_time: vec![0; n_cit],
+            c_last_update: vec![0; n_cit],
+            c_wake_min,
+            c_traits,
+        };
+        (city, report)
+    }
+}
