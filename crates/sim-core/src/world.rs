@@ -140,6 +140,7 @@ pub struct CityReport {
     pub demand_homes: u32,
     pub demand_shops: u32,
     pub demand_jobs: u32,
+    pub demand_parks: u32,
 }
 
 enum Reply {
@@ -353,6 +354,23 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                             },
                             demand_shops: c.budget.unmet_leisure[0].max(c.budget.unmet_leisure[1]),
                             demand_jobs: unemployed.saturating_sub(free_jobs as u32),
+                            demand_parks: {
+                                let near: Vec<bool> = (0..c.num_buildings() as u32)
+                                    .map(|b| {
+                                        c.b_kind[b as usize] == BuildingKind::Residential as u8
+                                            && c.has_park_near(b)
+                                    })
+                                    .collect();
+                                (0..c.num_citizens())
+                                    .filter(|&i| {
+                                        c.c_flags[i] & crate::city::FLAG_VISITOR == 0
+                                            && c.c_flags[i] & crate::city::FLAG_FREE == 0
+                                            && c.c_home_hex[i] == c.hex
+                                            && (c.c_home[i] as usize) < near.len()
+                                            && !near[c.c_home[i] as usize]
+                                    })
+                                    .count() as u32
+                            },
                         }
                     })
                     .collect();
@@ -1174,7 +1192,7 @@ mod tests {
                         && (l.lots[b as usize].0.x - 450.0).abs() < 30.0
                 })
                 .collect();
-            for (k, &b) in lots[..lots.len() - 1].iter().enumerate() {
+            for (k, &b) in lots[..lots.len() - 2].iter().enumerate() {
                 let kind = match k % 4 {
                     0 | 1 => BuildingKind::Residential,
                     2 => BuildingKind::Office,
@@ -1190,15 +1208,28 @@ mod tests {
                 },
             )
             .unwrap();
+            w.order(
+                hex,
+                Order::Zone {
+                    lot: lots[lots.len() - 2],
+                    kind: BuildingKind::Park,
+                },
+            )
+            .unwrap();
         }
         let mut last = (0i64, 0i64);
         for d in [1u32, 2, 3, 6, 10, 20] {
             w.run_until(d * DAY + HOUR);
             let r = &w.report()[0];
             if d == 20 {
-                // Del día 10 al 20 los vecinos gastan casi todo lo que cobran.
+                // Del día 10 al 20 los vecinos gastan en tiendas la mayor parte de lo que
+                // cobran (parte de su ocio es el parque, que es gratis).
                 let (dw, ds) = (r.stats.wages_paid - last.0, r.stats.sales - last.1);
-                assert!(ds as f64 > 0.8 * dw as f64, "gastan {ds} de {dw}");
+                eprintln!(
+                    "  gasto en tiendas del día 10 al 20: {:.0} % del sueldo",
+                    100.0 * ds as f64 / dw as f64
+                );
+                assert!(ds as f64 > 0.6 * dw as f64, "gastan {ds} de {dw}");
             }
             last = (r.stats.wages_paid, r.stats.sales);
             eprintln!(
@@ -1217,9 +1248,15 @@ mod tests {
                 b.yesterday[0] / 100, b.yesterday[1] / 100, b.yesterday[2] / 100, b.yesterday[3] / 100,
                 r.residents, r.demand_homes, r.demand_shops, r.demand_jobs
             );
+            eprintln!(
+                "  parque: {} visitas; sin parque cerca: {}",
+                r.stats.park_visits, r.demand_parks
+            );
             assert!(b.yesterday[crate::city::BUDGET_INCOME_TAX] > 0);
             assert!(b.yesterday[crate::city::BUDGET_ROADS] < 0);
             assert!(b.yesterday[crate::city::BUDGET_SCHOOLS] < 0);
+            assert!(b.yesterday[crate::city::BUDGET_PARKS] < 0);
+            assert!(r.stats.park_visits > 0, "nadie va al parque");
         }
         // Con impuestos altos se cobra más por cada euro de sueldo.
         let per_wage =

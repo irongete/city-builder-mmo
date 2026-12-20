@@ -42,6 +42,21 @@ pub struct Visual {
     /// Giro extra en grados, por si el modelo no mira hacia +Z.
     #[serde(default)]
     pub yaw_deg: f32,
+    /// Cajas extra de relleno (árboles, bancos...), colocadas respecto a la principal.
+    /// Se ignoran si hay `model`.
+    #[serde(default)]
+    pub parts: Vec<Part>,
+}
+
+/// Caja extra de una forma de relleno: `offset` = [derecha, altura de la base, delante].
+#[derive(Deserialize, Clone, Debug)]
+pub struct Part {
+    #[serde(default = "default_box")]
+    pub r#box: [f32; 3],
+    #[serde(default = "default_color")]
+    pub color: String,
+    #[serde(default)]
+    pub offset: [f32; 3],
 }
 
 #[derive(Deserialize, Clone, Debug)]

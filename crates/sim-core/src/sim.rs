@@ -1,9 +1,9 @@
 //! Bucle de simulación por eventos y rutinas diarias de los ciudadanos.
 
 use crate::city::{
-    CitizenRecord, City, ADULT_AGE, BUDGET_INCOME_TAX, BUDGET_ROADS, BUDGET_SALES_TAX,
-    BUDGET_SCHOOLS, FLAG_FREE, FLAG_VISITOR, NONE, RETIRE_AGE, ROAD_UPKEEP_PER_M_DAY,
-    SCHOOL_UPKEEP_DAY, SCHOOL_UPKEEP_PER_STUDENT_DAY,
+    CitizenRecord, City, ADULT_AGE, BUDGET_INCOME_TAX, BUDGET_PARKS, BUDGET_ROADS,
+    BUDGET_SALES_TAX, BUDGET_SCHOOLS, FLAG_FREE, FLAG_VISITOR, NONE, RETIRE_AGE,
+    ROAD_UPKEEP_PER_M_DAY, SCHOOL_UPKEEP_DAY, SCHOOL_UPKEEP_PER_STUDENT_DAY,
 };
 use crate::rng::{hash3, Rng};
 use crate::time::{GameTime, DAY, HOUR, MINUTE};
@@ -190,6 +190,7 @@ pub struct SimStats {
     /// Vecinos de esta ciudad contratados en otra por el mercado de trabajo.
     pub hired_elsewhere: u64,
     pub tourist_trips: u64,
+    pub park_visits: u64,
     pub sales: i64,
     pub taxes: i64,
     pub sim_wall: Duration,
@@ -517,12 +518,14 @@ impl Sim {
                     SCHOOL_UPKEEP_DAY + SCHOOL_UPKEEP_PER_STUDENT_DAY * self.city.b_used[b] as i64;
             }
         }
-        let (roads, schools) = (roads / 24, schools / 24);
+        let parks = self.city.parks.len() as i64 * crate::city::PARK_UPKEEP_DAY;
+        let (roads, schools, parks) = (roads / 24, schools / 24, parks / 24);
         let c = &mut self.city;
-        c.treasury -= roads + schools;
-        c.external_net -= roads + schools;
+        c.treasury -= roads + schools + parks;
+        c.external_net -= roads + schools + parks;
         c.budget.today[BUDGET_ROADS] -= roads;
         c.budget.today[BUDGET_SCHOOLS] -= schools;
+        c.budget.today[BUDGET_PARKS] -= parks;
     }
 
     /// Cada empresa mira cada noche cómo le ha ido el día: si pierde dinero baja sueldos
@@ -707,6 +710,14 @@ impl Sim {
                 self.leave_city(c, t, from, dest, Purpose::Leisure);
                 return;
             }
+            // Sin hambre, a veces prefiere un paseo por un parque cercano (gratis).
+            if self.city.c_hunger[i] <= 150 && rng.chance(0.5) {
+                let p = self.city.park_near(from);
+                if p != NONE {
+                    self.travel(c, t, from, p, Action::ArriveLeisure);
+                    return;
+                }
+            }
             let v = self.find_venue(rng, from);
             if v != NONE && self.city.c_money[i] >= self.city.b_price[v as usize] as i64 {
                 self.travel(c, t, from, v, Action::ArriveLeisure);
@@ -806,7 +817,15 @@ impl Sim {
             }
             Action::ArriveLeisure => {
                 let v = self.city.c_loc[i] as usize;
-                if self.city.b_visitors[v] < self.city.b_leisure_cap[v] {
+                if self.city.b_price[v] == 0 && self.city.b_visitors[v] < self.city.b_leisure_cap[v]
+                {
+                    // Parque: no se paga nada.
+                    self.stats.park_visits += 1;
+                    self.city.b_visitors[v] += 1;
+                    self.city.c_fun[i] = self.city.c_fun[i].saturating_add(150);
+                    self.city.c_state[i] = State::AtLeisure as u8;
+                    self.schedule(c, t + rng.range(30, 120) * MINUTE, Action::EndLeisure);
+                } else if self.city.b_visitors[v] < self.city.b_leisure_cap[v] {
                     // Cuánto compra depende de lo que tiene ahorrado: con más ahorros, más
                     // cosas (hasta 20). Así el gasto sigue a los ingresos y el dinero circula.
                     let unit = self.city.b_price[v] as i64;

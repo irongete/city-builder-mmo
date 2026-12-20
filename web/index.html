@@ -19,12 +19,14 @@
     <tr><td>Impuesto de ventas</td><td class="tax"><button data-act="sales-">−</button><span id="tax-sales">8 %</span><button data-act="sales+">+</button></td><td id="b1t"></td><td id="b1y"></td></tr>
     <tr><td>Mantenimiento de calles</td><td></td><td id="b2t"></td><td id="b2y"></td></tr>
     <tr><td>Colegios</td><td></td><td id="b3t"></td><td id="b3y"></td></tr>
+    <tr><td>Parques</td><td></td><td id="b4t"></td><td id="b4y"></td></tr>
     <tr class="total"><td>Balance</td><td></td><td id="btt"></td><td id="bty"></td></tr>
   </table>
   <div class="title">Demanda</div>
   <div class="demand" title="Puestos de trabajo que esperan vecino porque no hay casa libre"><span>Viviendas</span><div class="bar"><i id="d-homes"></i></div><small id="d-homes-n"></small></div>
   <div class="demand" title="Ratos de ocio que no encontraron tienda (llena, ninguna cerca o sin dinero)"><span>Comercio</span><div class="bar"><i id="d-shops"></i></div><small id="d-shops-n"></small></div>
   <div class="demand" title="Parados sin ningún puesto libre en la ciudad"><span>Trabajo</span><div class="bar"><i id="d-jobs"></i></div><small id="d-jobs-n"></small></div>
+  <div class="demand" title="Vecinos sin ningún parque a 600 m de su casa"><span>Parques</span><div class="bar"><i id="d-parks"></i></div><small id="d-parks-n"></small></div>
 </div>
 <div id="toast" class="panel" style="display:none"></div>
 <div id="tip" style="display:none"></div>
@@ -40,6 +42,7 @@
   <button data-tool="shop"><img src="" alt="">Comercio<small>7</small></button>
   <button data-tool="office"><img src="" alt="">Oficinas<small>8</small></button>
   <button data-tool="school"><img src="" alt="">Colegio<small>9 · 50.000 €</small></button>
+  <button data-tool="park"><img src="" alt="">Parque<small>P · 10.000 €</small></button>
   <div class="sep"></div>
   <button data-tool="demolish"><img src="" alt="">Derribar<small>0</small></button>
 </div>

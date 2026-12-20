@@ -13,6 +13,7 @@ use crate::time::{GameTime, HOUR, MINUTE};
 /// Precio de un metro de calle, en céntimos (las avenidas cuestan el doble).
 pub const ROAD_COST_PER_M: i64 = 10 * 100;
 pub const SCHOOL_COST: i64 = 50_000 * 100;
+pub const PARK_COST: i64 = 10_000 * 100;
 /// Cada cuánto llegan inmigrantes y se busca trabajo.
 pub const GROWTH_TICK_S: u32 = 15 * MINUTE;
 
@@ -53,6 +54,7 @@ pub fn build_time(kind: BuildingKind) -> u32 {
         BuildingKind::Residential => 30 * MINUTE,
         BuildingKind::Shop | BuildingKind::Office => 45 * MINUTE,
         BuildingKind::School => HOUR,
+        BuildingKind::Park => 20 * MINUTE,
         _ => 0,
     }
 }
@@ -145,6 +147,7 @@ impl Sim {
                             | BuildingKind::Shop
                             | BuildingKind::Office
                             | BuildingKind::School
+                            | BuildingKind::Park
                     )
                 {
                     return Err("Solar no válido".into());
@@ -156,10 +159,10 @@ impl Sim {
                 if !c.roads.reachable(gw, node) {
                     return Err("Esa calle no está conectada con la entrada de la ciudad".into());
                 }
-                let cost = if kind == BuildingKind::School {
-                    SCHOOL_COST
-                } else {
-                    0
+                let cost = match kind {
+                    BuildingKind::School => SCHOOL_COST,
+                    BuildingKind::Park => PARK_COST,
+                    _ => 0,
                 };
                 if c.treasury < cost {
                     return Err(format!(
@@ -178,6 +181,7 @@ impl Sim {
                     BuildingKind::Residential => "Viviendas",
                     BuildingKind::Shop => "Comercio",
                     BuildingKind::Office => "Oficinas",
+                    BuildingKind::Park => "Parque",
                     _ => "Colegio",
                 };
                 let paid = if cost > 0 {
@@ -222,13 +226,19 @@ impl Sim {
         let tries = 1 + residents / 300;
         let gw = self.city.gateway;
         for _ in 0..tries {
-            let b = &self.city.budget;
-            if !rng.chance(0.7 * tax_appeal(b.income_tax_pct, b.sales_tax_pct)) {
-                continue;
-            }
             let home = self.city.find_free_home();
             if home == NONE {
                 break;
+            }
+            // Cada familia mira la casa concreta: impuestos y si tiene un parque cerca.
+            let b = &self.city.budget;
+            let park = if self.city.has_park_near(home) {
+                1.25
+            } else {
+                1.0
+            };
+            if !rng.chance(0.7 * park * tax_appeal(b.income_tax_pct, b.sales_tax_pct)) {
+                continue;
             }
             let new = self.city.add_household(home, &mut rng, true);
             if new.is_empty() {

@@ -42,8 +42,10 @@ pub enum BuildingKind {
     Gateway = 5,
     /// Solar que ha quedado anulado (por ejemplo, una calle nueva pasa por encima).
     Void = 6,
+    /// Parque: ocio gratis que paga la ciudad.
+    Park = 7,
 }
-pub const NUM_KINDS: usize = 7;
+pub const NUM_KINDS: usize = 8;
 
 impl BuildingKind {
     pub fn from_u8(v: u8) -> Self {
@@ -54,6 +56,7 @@ impl BuildingKind {
             3 => Self::School,
             4 => Self::Empty,
             5 => Self::Gateway,
+            7 => Self::Park,
             _ => Self::Void,
         }
     }
@@ -71,7 +74,13 @@ pub const BUDGET_INCOME_TAX: usize = 0;
 pub const BUDGET_SALES_TAX: usize = 1;
 pub const BUDGET_ROADS: usize = 2;
 pub const BUDGET_SCHOOLS: usize = 3;
-pub const BUDGET_LINES: usize = 4;
+pub const BUDGET_PARKS: usize = 4;
+pub const BUDGET_LINES: usize = 5;
+
+/// Distancia que la gente está dispuesta a andar hasta un parque (m).
+pub const PARK_WALK_M: f32 = 600.0;
+/// Coste diario de un parque (jardinería y limpieza, céntimos).
+pub const PARK_UPKEEP_DAY: i64 = 5_000;
 
 /// Parte de cada venta (ya sin impuesto) que la tienda paga a las oficinas por sus
 /// servicios: gestoría, publicidad, informática... Así las oficinas cobran de clientes reales.
@@ -250,6 +259,8 @@ pub struct City {
     pub services_owed: i64,
     /// Comercios (derivado de `b_kind`, no se guarda).
     pub shops: Vec<u32>,
+    /// Parques abiertos (derivado, no se guarda).
+    pub parks: Vec<u32>,
 }
 
 /// Registro completo de un ciudadano mientras viaja entre ciudades.
@@ -758,6 +769,7 @@ impl City {
             c_state: vec![0; n_cit],
             c_loc: c_home,
             shops: Vec::new(),
+            parks: Vec::new(),
             c_next_action: vec![0; n_cit],
             c_next_time: vec![0; n_cit],
             c_last_update: vec![0; n_cit],
@@ -795,6 +807,12 @@ impl City {
         self.shops = (0..self.num_buildings() as u32)
             .filter(|&b| self.b_kind[b as usize] == BuildingKind::Shop as u8)
             .collect();
+        self.parks = (0..self.num_buildings() as u32)
+            .filter(|&b| {
+                self.b_kind[b as usize] == BuildingKind::Park as u8
+                    && self.b_leisure_cap[b as usize] > 0
+            })
+            .collect();
     }
 
     #[inline]
@@ -816,6 +834,23 @@ impl City {
     #[inline]
     pub fn bdist(&self, a: u32, b: u32) -> f32 {
         self.b_pos[a as usize].dist(self.b_pos[b as usize])
+    }
+
+    /// Parque abierto más cercano a `b` a distancia de paseo, si hay alguno con sitio.
+    pub fn park_near(&self, b: u32) -> u32 {
+        let mut best = (PARK_WALK_M, NONE);
+        for &p in &self.parks {
+            let d = self.bdist(b, p);
+            if d < best.0 && self.b_visitors[p as usize] < self.b_leisure_cap[p as usize] {
+                best = (d, p);
+            }
+        }
+        best.1
+    }
+
+    /// ¿Hay algún parque a distancia de paseo de `b` (lleno o no)?
+    pub fn has_park_near(&self, b: u32) -> bool {
+        self.parks.iter().any(|&p| self.bdist(b, p) < PARK_WALK_M)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -905,6 +940,7 @@ impl City {
             budget: Budget::default(),
             services_owed: 0,
             shops: Vec::new(),
+            parks: Vec::new(),
         };
         c.gateway = c.push_building(BuildingKind::Gateway, 0, gw, 0.0, NONE, gw, 0.0);
         c
@@ -929,6 +965,10 @@ impl City {
                 self.b_wage[i] = rng.range(9000, 20000);
             }
             BuildingKind::School => self.b_capacity[i] = rng.range(150, 300),
+            BuildingKind::Park => {
+                self.b_leisure_cap[i] = rng.range(60, 150) as u16;
+                self.parks.push(n);
+            }
             _ => {}
         }
         if matches!(
@@ -1259,6 +1299,7 @@ impl City {
                 if self.b_kind[b] == BuildingKind::Shop as u8 {
                     self.shops.retain(|&x| x as usize != b);
                 }
+                self.parks.retain(|&x| x as usize != b);
                 self.b_kind[b] = BuildingKind::Empty as u8;
                 self.b_price[b] = 0;
                 self.b_wage[b] = 0;

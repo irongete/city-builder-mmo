@@ -51,14 +51,16 @@ pub struct CityStats {
     pub hired_elsewhere: u32,
     pub income_tax_pct: u8,
     pub sales_tax_pct: u8,
-    /// Presupuesto en céntimos: renta, ventas, calles, colegios (gastos en negativo).
-    pub budget_today: [i64; 4],
-    pub budget_yesterday: [i64; 4],
+    /// Presupuesto en céntimos: renta, ventas, calles, colegios, parques (gastos en negativo).
+    pub budget_today: [i64; 5],
+    pub budget_yesterday: [i64; 5],
     /// Demanda, en personas reales: puestos que esperan vecino porque no hay casa libre,
     /// ratos de ocio sin tienda (ayer) y parados sin ningún puesto libre.
     pub demand_homes: u32,
     pub demand_shops: u32,
     pub demand_jobs: u32,
+    /// Vecinos sin ningún parque a distancia de paseo de su casa.
+    pub demand_parks: u32,
 }
 
 /// Tipos de edificio en `Lot::kind` (bit 0x80 = en obras).
@@ -72,6 +74,7 @@ pub mod kind {
     pub const GATEWAY: u8 = 5;
     /// Solar anulado (no se dibuja).
     pub const VOID: u8 = 6;
+    pub const PARK: u8 = 7;
     pub const UNDER_CONSTRUCTION: u8 = 0x80;
     /// En demolición: se derriba cuando se vacía.
     pub const CLOSING: u8 = 0x40;

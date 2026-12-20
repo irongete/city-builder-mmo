@@ -9,7 +9,7 @@ use crate::roads::Roads;
 use bytemuck::Pod;
 use std::time::{Duration, Instant};
 
-const MAGIC: &[u8; 8] = b"CBMMO\0v8";
+const MAGIC: &[u8; 8] = b"CBMMO\0v9";
 
 fn put<T: Pod>(out: &mut Vec<u8>, col: &[T]) {
     out.extend_from_slice(&(col.len() as u64).to_le_bytes());
@@ -273,6 +273,7 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
         budget: crate::city::Budget::from_vec(&budget_v),
         services_owed: budget_v[budget_v.len() - 1],
         shops: Vec::new(),
+        parks: Vec::new(),
     };
     city.derive_caches();
     (

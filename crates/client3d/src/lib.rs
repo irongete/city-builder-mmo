@@ -148,6 +148,7 @@ impl Tool {
             "shop" => Tool::Zone(kind::SHOP),
             "office" => Tool::Zone(kind::OFFICE),
             "school" => Tool::Zone(kind::SCHOOL),
+            "park" => Tool::Zone(kind::PARK),
             _ => Tool::Look,
         }
     }
@@ -162,6 +163,7 @@ impl Tool {
             Tool::Zone(kind::RESIDENTIAL) => "residential",
             Tool::Zone(kind::SHOP) => "shop",
             Tool::Zone(kind::OFFICE) => "office",
+            Tool::Zone(kind::PARK) => "park",
             Tool::Zone(_) => "school",
         }
     }
@@ -441,7 +443,13 @@ fn material(mats: &mut Assets<StandardMaterial>, c: &str, alpha: f32) -> Handle<
 /// Lo necesario para colocar una forma del catálogo muchas veces sin repetir recursos.
 enum Shape {
     Model(Handle<WorldAsset>, f32, f32),
-    Box(Handle<Mesh>, Handle<StandardMaterial>, f32),
+    /// Caja principal (malla, material, alto) y cajas extra con su desplazamiento.
+    Box(
+        Handle<Mesh>,
+        Handle<StandardMaterial>,
+        f32,
+        Vec<(Handle<Mesh>, Handle<StandardMaterial>, Vec3)>,
+    ),
 }
 
 fn shape(
@@ -456,6 +464,17 @@ fn shape(
             meshes.add(Cuboid::new(v.r#box[0], v.r#box[1], v.r#box[2])),
             material(mats, &v.color, v.alpha),
             v.r#box[1],
+            v.parts
+                .iter()
+                .map(|p| {
+                    (
+                        meshes.add(Cuboid::new(p.r#box[0], p.r#box[1], p.r#box[2])),
+                        material(mats, &p.color, 1.0),
+                        // Centro de la caja: la base va a la altura indicada.
+                        Vec3::new(p.offset[0], p.offset[1] + p.r#box[1] / 2.0, p.offset[2]),
+                    )
+                })
+                .collect(),
         ),
     }
 }
@@ -475,14 +494,24 @@ fn place(commands: &mut Commands, s: &Shape, p: V2, rot: f32, extra: impl Bundle
                 extra,
             ));
         }
-        Shape::Box(m, mat, h) => {
+        Shape::Box(m, mat, h, parts) => {
+            let rot = Quat::from_rotation_y(yaw);
             commands.spawn((
                 Mesh3d(m.clone()),
                 MeshMaterial3d(mat.clone()),
-                Transform::from_xyz(p.x, h / 2.0, p.y).with_rotation(Quat::from_rotation_y(yaw)),
+                Transform::from_xyz(p.x, h / 2.0, p.y).with_rotation(rot),
                 CityPart,
                 extra,
             ));
+            for (pm, pmat, off) in parts {
+                let at = Vec3::new(p.x, 0.0, p.y) + rot * *off;
+                commands.spawn((
+                    Mesh3d(pm.clone()),
+                    MeshMaterial3d(pmat.clone()),
+                    Transform::from_translation(at).with_rotation(rot),
+                    CityPart,
+                ));
+            }
         }
     }
 }
@@ -660,6 +689,8 @@ fn rebuild_city(
         }
         let name = if k == kind::GATEWAY {
             "gateway"
+        } else if k == kind::PARK {
+            "park"
         } else {
             names.get(k as usize).copied().unwrap_or("residential")
         };
@@ -852,6 +883,7 @@ fn tools(
         (KeyCode::Digit8, Tool::Zone(kind::OFFICE)),
         (KeyCode::Digit9, Tool::Zone(kind::SCHOOL)),
         (KeyCode::Digit0, Tool::Demolish),
+        (KeyCode::KeyP, Tool::Zone(kind::PARK)),
     ];
     for (k, t) in shortcuts {
         if keys.just_pressed(k) {
@@ -1108,11 +1140,14 @@ fn tools(
                 r,
                 Color::WHITE,
             );
-            let names = ["Viviendas", "Comercio", "Oficinas", "Colegio (50.000 €)"];
-            web::set_html(
-                "tip",
-                &format!("{} · arrastra para pintar solares", names[k as usize]),
-            );
+            let tip = match k {
+                kind::RESIDENTIAL => "Viviendas · arrastra para pintar solares",
+                kind::SHOP => "Comercio · arrastra para pintar solares",
+                kind::OFFICE => "Oficinas · arrastra para pintar solares",
+                kind::PARK => "Parque (10.000 €) · clic en un solar",
+                _ => "Colegio (50.000 €) · clic en un solar",
+            };
+            web::set_html("tip", tip);
             web::place("tip", cursor_px.x, cursor_px.y);
             web::set_visible("tip", true);
             let under: Vec<u32> = l
@@ -1141,7 +1176,7 @@ fn tools(
             }
             if buttons.pressed(MouseButton::Left) {
                 // Un colegio por clic; las zonas se pintan arrastrando.
-                let only_one = k == kind::SCHOOL;
+                let only_one = k == kind::SCHOOL || k == kind::PARK;
                 if only_one && !buttons.just_pressed(MouseButton::Left) {
                     return;
                 }
@@ -1234,7 +1269,7 @@ fn cars(
             let v = &vs[(tr.gid % vs.len() as u64) as usize];
             let s = shape(v, &assets, &mut meshes, &mut mats);
             let e = match s {
-                Shape::Box(m, mat, _) => commands
+                Shape::Box(m, mat, _, _) => commands
                     .spawn((Mesh3d(m), MeshMaterial3d(mat), Transform::default(), Car))
                     .id(),
                 Shape::Model(h, sc, _) => commands
@@ -1320,7 +1355,7 @@ fn budget_panel(st: &CityStats) {
     };
     web::set_html("tax-income", &format!("{} %", st.income_tax_pct));
     web::set_html("tax-sales", &format!("{} %", st.sales_tax_pct));
-    for i in 0..4 {
+    for i in 0..5 {
         web::set_html(&format!("b{i}t"), &money(st.budget_today[i]));
         web::set_html(&format!("b{i}y"), &money(st.budget_yesterday[i]));
     }
@@ -1332,6 +1367,7 @@ fn budget_panel(st: &CityStats) {
         ("d-homes", st.demand_homes),
         ("d-shops", st.demand_shops),
         ("d-jobs", st.demand_jobs),
+        ("d-parks", st.demand_parks),
     ] {
         let w = (n as f32 / scale).min(1.0) * 100.0;
         web::set_style(id, "width", &format!("{w:.0}%"));

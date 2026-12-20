@@ -262,11 +262,11 @@ impl App {
                 ctx.set_line_width(1.0);
                 ctx.stroke_rect(-half, -half, 2.0 * half, 2.0 * half);
             } else if lot.kind & (kind::UNDER_CONSTRUCTION | kind::CLOSING) != 0 {
-                ctx.set_stroke_style_str(KIND_COLORS[k as usize]);
+                ctx.set_stroke_style_str(KIND_COLORS.get(k as usize).copied().unwrap_or("#4f9a3f"));
                 ctx.set_line_width((2.0 * s).max(1.0));
                 ctx.stroke_rect(-half, -half, 2.0 * half, 2.0 * half);
             } else {
-                ctx.set_fill_style_str(KIND_COLORS[k as usize]);
+                ctx.set_fill_style_str(KIND_COLORS.get(k as usize).copied().unwrap_or("#4f9a3f"));
                 ctx.fill_rect(-half, -half, 2.0 * half, 2.0 * half);
             }
             ctx.restore();
