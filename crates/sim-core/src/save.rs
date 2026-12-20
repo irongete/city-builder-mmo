@@ -70,7 +70,7 @@ impl<'a> R<'a> {
 
 /// Contadores de `SimStats` en el orden en que se guardan. Los nuevos van al final:
 /// un fichero antiguo trae menos y los que faltan quedan a cero.
-fn counters(s: &mut SimStats) -> [&mut u64; 39] {
+fn counters(s: &mut SimStats) -> [&mut u64; 42] {
     [
         &mut s.events,
         &mut s.trips,
@@ -111,6 +111,9 @@ fn counters(s: &mut SimStats) -> [&mut u64; 39] {
         &mut s.moved_out,
         &mut s.retirements,
         &mut s.business_tax,
+        &mut s.moved_in,
+        &mut s.moved_away,
+        &mut s.migrants_turned_away,
     ]
 }
 
@@ -299,6 +302,17 @@ pub fn put_msg(w: &mut W, m: &CityMsg) {
             w.u32(shipped);
             w.i64(refund);
         }
+        CityMsg::HomesNearby { to_hex, hex, free } => {
+            w.u8(8);
+            w.u32(to_hex);
+            w.u32(hex);
+            w.u32(free);
+        }
+        CityMsg::CityGone { to_hex, gone } => {
+            w.u8(9);
+            w.u32(to_hex);
+            w.u32(gone);
+        }
     }
 }
 
@@ -352,6 +366,15 @@ pub fn get_msg(r: &mut R) -> Result<CityMsg, String> {
             ordered: r.u32()?,
             shipped: r.u32()?,
             refund: r.i64()?,
+        },
+        8 => CityMsg::HomesNearby {
+            to_hex: r.u32()?,
+            hex: r.u32()?,
+            free: r.u32()?,
+        },
+        9 => CityMsg::CityGone {
+            to_hex: r.u32()?,
+            gone: r.u32()?,
         },
         t => return Err(format!("mensaje desconocido {t}")),
     })

@@ -552,6 +552,27 @@ fn network(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut globe: ResMu
                 view.owners.insert(hex, owner);
                 render_city_buttons(&view);
             }
+            ServerMsg::CityGone { hex } => {
+                let name = globe.name(hex);
+                view.cities.retain(|c| c.0 != hex);
+                view.owners.remove(&hex);
+                view.my_cities.retain(|&c| c != hex);
+                view.stats.retain(|s| s.hex != hex);
+                globe.remove_city(hex);
+                if view.hex == Some(hex) {
+                    if let Some(&(h, _, _)) = view.cities.first() {
+                        watch(&mut view, h);
+                    }
+                }
+                render_city_buttons(&view);
+                toast(
+                    &mut view,
+                    true,
+                    &format!(
+                        "{name} se ha quedado vacía y ha desaparecido: su hexágono está libre"
+                    ),
+                );
+            }
         }
     }
 }
@@ -582,9 +603,14 @@ fn account_ui(mut view: ResMut<View>, mut tool: ResMut<ToolState>, globe: Res<Gl
         .hex
         .and_then(|h| view.owners.get(&h).cloned())
         .unwrap_or_default();
+    let abandoned = view.my_stats().is_some_and(|s| s.abandoned);
     let html = match (&me, view.hex) {
         (_, None) => String::new(),
         _ if globe.on => String::new(),
+        _ if abandoned => {
+            "Ciudad abandonada: su dueño dejó de jugar y los vecinos se mudan a las ciudades de al lado"
+                .into()
+        }
         _ if can => String::new(),
         (Some(_), Some(_)) if owner.is_empty() && view.my_cities.is_empty() => {
             "Esta ciudad no tiene dueño. <button data-act='claim'>Quedármela</button>".into()
@@ -2315,6 +2341,10 @@ fn hud(mut view: ResMut<View>) {
                 thousands(st.births as i64),
                 thousands(st.deaths as i64)
             ),
+        ));
+        html.push_str(&row(
+            "Llegados de otra ciudad / idos a otra",
+            format!("{} / {}", st.moved_in, st.moved_away),
         ));
         html.push_str(&row(
             "Parejas nuevas / se independizan",

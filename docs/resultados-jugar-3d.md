@@ -261,3 +261,23 @@ El tipo se guarda en el snapshot sin cambiar el formato (segundo byte del primer
 presupuesto); las ciudades guardadas antes empiezan con el 10 %.
 Test (`taxes_pay_for_roads_and_schools`): con el 10 % se cobraron 5.317 € sobre 475.967 €
 de ventas; con el 25 %, 9.173 € sobre 549.280 €.
+
+## Abandono de ciudades
+
+Si el dueño de una ciudad pasa `--abandono-dias` días de juego (7 por defecto) sin entrar
+ni dar órdenes, la ciudad se abandona (`World::abandon`, módulo `sim-core/src/abandon.rs`):
+- Se queda sin dueño (el jugador puede fundar otra) y ya no admite órdenes.
+- Cierran a la vez empresas, colegios y servicios; quien trabajaba allí, aunque viniera
+  de otra ciudad, se queda sin puesto.
+- Cada medianoche cierra un tercio de las viviendas que quedan. Cada familia sin casa se
+  muda junta a la ciudad vecina con más viviendas libres (según el mercado de cada hora) y
+  ocupa allí una vivienda libre real, con id nuevo; si ya no queda ninguna, se va del
+  mundo. Esto vale también para las casas derribadas en cualquier ciudad sin otra libre.
+- Ya no llegan inmigrantes ni nace nadie. Las demás ciudades dejan de contarla como vecina
+  (turismo, trabajo, productos, servicios).
+- Cuando no queda nadie (ni vecinos, ni visitantes, ni nadie de camino con dinero), el
+  mundo la borra: lo que quedaba en caja sale del mundo, su hexágono queda libre para
+  fundar otra ciudad y a los clientes les llega `CityGone`.
+Test `abandoned_city_empties_into_its_neighbors_and_frees_the_hex`: de 1.180 vecinos,
+933 se mudan a las vecinas (904 consiguen casa) y 222 se van del mundo; la ciudad se borra
+el día 12 (8 días después) y el hexágono se vuelve a fundar. Dinero y personas cuadran.

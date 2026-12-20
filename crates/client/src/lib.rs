@@ -213,6 +213,10 @@ impl App {
                 self.cities.push(city);
                 self.render_city_buttons();
             }
+            ServerMsg::CityGone { hex } => {
+                self.cities.retain(|c| c.hex != hex);
+                self.render_city_buttons();
+            }
         }
     }
 

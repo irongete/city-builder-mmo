@@ -363,6 +363,14 @@ pub struct City {
     pub police_stations: Vec<u32>,
     /// Comercio con productos: existencias, fábricas y camiones (ver `goods`).
     pub goods: crate::goods::Goods,
+    /// Hora de juego a la que se abandonó la ciudad (`NONE` si no): ver `abandon`.
+    pub abandoned_at: u32,
+    /// Ciudad vecina con más viviendas libres y cuántas (según el último mercado): adonde
+    /// se mudan las familias que se van.
+    pub homes_nearby: (u32, u32),
+    /// Familias que llegan mudándose de otra ciudad: (hexágono de origen, hogar allí,
+    /// vivienda aquí, hogar aquí, hora). Los que llegan después van a la misma casa.
+    pub arrivals: Vec<[u32; 5]>,
 }
 
 /// Registro completo de un ciudadano mientras viaja entre ciudades.
@@ -900,6 +908,9 @@ impl City {
             closing: Vec::new(),
             fires: Vec::new(),
             jobs_nearby: 0,
+            abandoned_at: NONE,
+            homes_nearby: (NONE, 0),
+            arrivals: Vec::new(),
             budget: Budget::default(),
             services_owed: 0,
         };
@@ -1117,6 +1128,9 @@ impl City {
             closing: Vec::new(),
             fires: Vec::new(),
             jobs_nearby: 0,
+            abandoned_at: NONE,
+            homes_nearby: (NONE, 0),
+            arrivals: Vec::new(),
             budget: Budget::default(),
             services_owed: 0,
             shops: Vec::new(),

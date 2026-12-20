@@ -18,7 +18,7 @@ use crate::sim::{CityMsg, MarketOffer, Sim, SimStats, Transfer, TripOut, INTERCI
 use crate::snapshot;
 use crate::time::{GameTime, HOUR};
 use protocol::terrain::Landscape;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -166,6 +166,7 @@ pub struct CityReport {
     /// Viviendas cuyo contador de hogares no cuadra con las familias que viven en ellas
     /// (debe ser 0; ver `life::home_mismatches`).
     pub home_mismatch: u32,
+    pub abandoned: bool,
 }
 
 enum Reply {
@@ -401,6 +402,7 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                             demand_health: uncovered(c, |b| c.clinic_near(b, true) != NONE),
                             demand_industry: c.goods.imported[0].max(c.goods.imported[1]),
                             home_mismatch: crate::life::home_mismatches(c),
+                            abandoned: c.abandoned_at != NONE,
                             ages: {
                                 let mut a = [0u32; 3];
                                 for i in 0..c.num_citizens() {
@@ -507,6 +509,10 @@ pub struct World {
     pub trips: Vec<(u32, TripOut)>,
     /// Ciudades cuyo plano ha cambiado desde la última recogida.
     pub dirty_layouts: Vec<u32>,
+    /// Ciudades abandonadas que aún se están vaciando (se deduce de las ciudades).
+    pub abandoned: HashSet<u32>,
+    /// Ciudades borradas desde la última recogida (su hexágono queda libre).
+    pub destroyed: Vec<u32>,
 }
 
 pub struct RebalanceReport {
@@ -623,7 +629,7 @@ impl World {
             msgs_in_flight.push(get_msg(&mut r)?);
         }
         let nc = r.u32()? as usize;
-        if nc != n {
+        if nc > n {
             return Err(format!("{nc} ciudades guardadas pero {n} hexágonos"));
         }
         let workers = spawn_workers(p.workers);
@@ -650,7 +656,7 @@ impl World {
             }
             directory.insert(hex, (w, 0));
         }
-        Ok(World {
+        let mut world = World {
             planet: protocol::planet::Planet::new(p.seed),
             params: p,
             cells,
@@ -676,7 +682,21 @@ impl World {
             rebalances: Vec::new(),
             trips: Vec::new(),
             dirty_layouts: Vec::new(),
-        })
+            abandoned: HashSet::new(),
+            destroyed: Vec::new(),
+        };
+        // Ciudades abandonadas que aún se estaban vaciando: fuera de las listas de vecinas.
+        world.abandoned = world
+            .report()
+            .iter()
+            .filter(|r| r.abandoned)
+            .map(|r| r.hex)
+            .collect();
+        if !world.abandoned.is_empty() {
+            let all: Vec<u32> = world.directory.keys().copied().collect();
+            world.refresh_neighbors(&all);
+        }
+        Ok(world)
     }
 
     pub fn new(p: WorldParams) -> Self {
@@ -792,6 +812,8 @@ impl World {
             rebalances: Vec::new(),
             trips: Vec::new(),
             dirty_layouts: Vec::new(),
+            abandoned: HashSet::new(),
+            destroyed: Vec::new(),
         }
     }
 
@@ -800,7 +822,22 @@ impl World {
         let t0 = Instant::now();
         let until = self.now + self.params.step_s;
         let mut inboxes: Vec<Vec<Transfer>> = (0..self.workers.len()).map(|_| Vec::new()).collect();
-        for tr in self.in_flight.drain(..) {
+        for mut tr in std::mem::take(&mut self.in_flight) {
+            if !self.directory.contains_key(&tr.to_hex) {
+                // Iba a una ciudad que ya no existe: vuelve a casa (sin ese puesto).
+                let r = &mut tr.record;
+                if r.job_hex == tr.to_hex {
+                    r.job = NONE;
+                    r.job_hex = r.home_hex;
+                }
+                r.purpose = crate::sim::Purpose::Home as u8;
+                r.dest_hex = r.home_hex;
+                tr.to_hex = r.home_hex;
+                if !self.directory.contains_key(&tr.to_hex) {
+                    self.initial_money -= tr.record.money;
+                    continue;
+                }
+            }
             let (w, _) = self.directory[&tr.to_hex];
             inboxes[w as usize].push(tr);
         }
@@ -809,6 +846,9 @@ impl World {
         for m in self.msgs_in_flight.drain(..) {
             if let Some(&(w, _)) = self.directory.get(&m.to_hex()) {
                 msg_boxes[w as usize].push(m);
+            } else {
+                // A una ciudad que ya no existe: si llevaba dinero, sale del mundo.
+                self.initial_money -= m.money();
             }
         }
         for ((w, inbox), msgs) in inboxes.into_iter().enumerate().zip(msg_boxes) {
@@ -865,6 +905,9 @@ impl World {
         if self.now % HOUR == 0 && self.params.cities > 1 {
             self.job_market();
         }
+        if self.now % HOUR == 0 && !self.abandoned.is_empty() {
+            self.destroy_empty();
+        }
         let every = self.params.rebalance_every_s;
         if every > 0 && self.now - self.last_rebalance >= every {
             self.rebalance();
@@ -888,7 +931,15 @@ impl World {
             }
         }
         both.sort_by_key(|o| o.0.hex);
-        let (offers, exports): (Vec<MarketOffer>, Vec<i64>) = both.into_iter().unzip();
+        let (mut offers, exports): (Vec<MarketOffer>, Vec<i64>) = both.into_iter().unzip();
+        // Una ciudad abandonada no ofrece nada ni busca trabajo fuera: se está vaciando.
+        for o in offers.iter_mut().filter(|o| o.abandoned) {
+            o.unemployed.clear();
+            o.seats.clear();
+            o.office_jobs = 0;
+            o.goods_supply = [0; 3];
+            o.free_homes = 0;
+        }
         // Servicios: una ciudad sin oficinas paga a la vecina con más puestos de oficina.
         // Si no hay ninguna, el dinero vuelve a su ciudad y espera a la próxima hora.
         for (a, &cents) in exports.iter().enumerate() {
@@ -896,7 +947,8 @@ impl World {
                 continue;
             }
             let hex = offers[a].hex;
-            let best = neighbors(hex, &self.cells)
+            let best = self
+                .nbs(hex)
                 .iter()
                 .filter_map(|h| offers.iter().find(|o| o.hex == *h))
                 .filter(|o| o.office_jobs > 0)
@@ -917,7 +969,8 @@ impl World {
         let mut seats: Vec<Vec<(u32, u32)>> = offers.iter().map(|o| o.seats.clone()).collect();
         for a in 0..offers.len() {
             let hex = offers[a].hex;
-            let nbs: Vec<usize> = neighbors(hex, &self.cells)
+            let nbs: Vec<usize> = self
+                .nbs(hex)
                 .iter()
                 .filter_map(|h| idx.get(h).copied())
                 .collect();
@@ -952,7 +1005,7 @@ impl World {
         // Productos: a cada ciudad se le dice qué vecina tiene más existencias de cada uno.
         for o in &offers {
             let mut sources = [(o.hex, 0u32); 3];
-            for h in neighbors(o.hex, &self.cells) {
+            for h in self.nbs(o.hex) {
                 if let Some(&b) = idx.get(&h) {
                     for (p, src) in sources.iter_mut().enumerate() {
                         let units = offers[b].goods_supply[p];
@@ -967,10 +1020,30 @@ impl World {
                 sources,
             });
         }
+        // Vecina con más viviendas libres: adonde se mudan las familias que se quedan sin
+        // casa (por ejemplo, de una ciudad abandonada).
+        for o in &offers {
+            let best = self
+                .nbs(o.hex)
+                .iter()
+                .filter_map(|h| idx.get(h))
+                .map(|&b| (offers[b].free_homes, std::cmp::Reverse(offers[b].hex)))
+                .max();
+            let (free, hex) = match best {
+                Some((f, std::cmp::Reverse(h))) if f > 0 => (f, h),
+                _ => (0, NONE),
+            };
+            self.msgs_in_flight.push(CityMsg::HomesNearby {
+                to_hex: o.hex,
+                hex,
+                free,
+            });
+        }
         // Cuántos puestos quedan cerca de cada ciudad: sirve para dejar venir inmigrantes
         // aunque en su ciudad no haya trabajo.
         for o in &offers {
-            let free: u32 = neighbors(o.hex, &self.cells)
+            let free: u32 = self
+                .nbs(o.hex)
                 .iter()
                 .filter_map(|h| idx.get(h))
                 .map(|&b| seats[b].iter().map(|s| s.1).sum::<u32>())
@@ -1071,7 +1144,7 @@ impl World {
             .tx
             .send(Cmd::AdoptSnapshot {
                 data,
-                neighbors: neighbors(hex, &self.cells),
+                neighbors: self.nbs(hex),
                 tourism: self.params.tourism_chance,
                 refresh: self.params.congestion_refresh_s,
                 stats,
@@ -1136,7 +1209,7 @@ impl World {
             .min_by_key(|&w| (per_worker[w], w))
             .unwrap() as u32;
         let mut sim = Sim::new(city, self.now, self.params.congestion_refresh_s);
-        sim.neighbors = neighbors(hex, &self.cells);
+        sim.neighbors = self.nbs(hex);
         sim.tourism_chance = self.params.tourism_chance;
         sim.record_trips = self.params.record_trips;
         let nbs = sim.neighbors.clone();
@@ -1151,7 +1224,7 @@ impl World {
                 .tx
                 .send(Cmd::SetNeighbors {
                     hex: n,
-                    neighbors: neighbors(n, &self.cells),
+                    neighbors: self.nbs(n),
                 })
                 .unwrap();
         }
@@ -1159,8 +1232,98 @@ impl World {
         Ok(hex)
     }
 
+    /// Ciudades vecinas de `hex` que siguen vivas (sin las abandonadas).
+    fn nbs(&self, hex: u32) -> Vec<u32> {
+        let mut v = neighbors(hex, &self.cells);
+        v.retain(|h| !self.abandoned.contains(h));
+        v
+    }
+
+    /// Avisa a cada ciudad de sus vecinas actuales.
+    fn refresh_neighbors(&self, hexes: &[u32]) {
+        for &n in hexes {
+            if let Some(&(w, _)) = self.directory.get(&n) {
+                self.workers[w as usize]
+                    .tx
+                    .send(Cmd::SetNeighbors {
+                        hex: n,
+                        neighbors: self.nbs(n),
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    /// Abandona una ciudad (su dueño ya no juega): cierra, sus vecinos se mudan a las
+    /// ciudades de al lado y, cuando se vacía, desaparece (ver `abandon`).
+    pub fn abandon(&mut self, hex: u32) -> Result<String, String> {
+        let r = self.order(hex, Order::Abandon)?;
+        self.abandoned.insert(hex);
+        let mut touched = neighbors(hex, &self.cells);
+        touched.push(hex);
+        self.refresh_neighbors(&touched);
+        Ok(r)
+    }
+
+    /// Borra las ciudades abandonadas que ya no tienen a nadie (ni vecinos, ni visitantes,
+    /// ni nadie de camino) y deja libre su hexágono.
+    fn destroy_empty(&mut self) {
+        let rep = self.report();
+        let mut gone = Vec::new();
+        for r in rep.iter().filter(|r| self.abandoned.contains(&r.hex)) {
+            let busy = r.residents > 0
+                || r.visitors > 0
+                || self.in_flight.iter().any(|t| t.to_hex == r.hex)
+                || self
+                    .msgs_in_flight
+                    .iter()
+                    .any(|m| m.to_hex() == r.hex && m.money() != 0);
+            if !busy {
+                gone.push((r.hex, r.money));
+            }
+        }
+        if gone.is_empty() {
+            return;
+        }
+        for (hex, money) in gone {
+            let (w, _) = self.directory[&hex];
+            self.workers[w as usize]
+                .tx
+                .send(Cmd::Release { hex })
+                .unwrap();
+            match self.workers[w as usize].rx.recv().unwrap() {
+                Reply::Released { .. } => {}
+                _ => unreachable!(),
+            }
+            // Lo que quedaba en caja (tesorería, empresas) sale del mundo con ella.
+            self.initial_money -= money;
+            let nbs = neighbors(hex, &self.cells);
+            self.directory.remove(&hex);
+            self.abandoned.remove(&hex);
+            self.city_cost.remove(&hex);
+            self.cells[hex as usize] = 0;
+            let mut alive: Vec<u32> = self.directory.keys().copied().collect();
+            alive.sort_unstable();
+            for h in alive {
+                self.msgs_in_flight.push(CityMsg::CityGone {
+                    to_hex: h,
+                    gone: hex,
+                });
+            }
+            self.refresh_neighbors(&nbs);
+            self.destroyed.push(hex);
+        }
+        let pop: usize = self.report().iter().map(|r| r.residents).sum();
+        self.total_population = self.total_population.min(pop);
+    }
+
+    /// Hexágono (celda H3) de la ciudad, o `None` si ya no existe.
+    pub fn cell_of(&self, hex: u32) -> Option<u64> {
+        self.cells.get(hex as usize).copied().filter(|&c| c != 0)
+    }
+
     pub fn neighbors_of(&self, hex: u32) -> Vec<u32> {
-        neighbors(hex, &self.cells)
+        self.nbs(hex)
     }
 
     pub fn layout(&self, hex: u32) -> CityLayout {
@@ -1808,6 +1971,118 @@ mod tests {
     }
 
     #[test]
+    fn abandoned_city_empties_into_its_neighbors_and_frees_the_hex() {
+        // Tres pueblos vecinos con casas, trabajo y tiendas. Se abandona el 0: sus familias
+        // se mudan a casas libres reales de los otros dos (o se van del mundo), la ciudad
+        // desaparece y su hexágono vuelve a estar libre. Ni dinero ni gente se pierden.
+        let params = WorldParams {
+            cities: 3,
+            citizens_per_city: 20_000,
+            small_start: true,
+            ..p(1, 0)
+        };
+        let mut w = World::new(params);
+        for hex in 0..3 {
+            let y0 = w.layout(hex).size / 2.0;
+            for x in [450.0, 650.0] {
+                w.order(
+                    hex,
+                    Order::Road {
+                        from: P::new(x, y0 - 400.0),
+                        ctrl: None,
+                        to: P::new(x, y0 + 400.0),
+                        avenue: false,
+                    },
+                )
+                .unwrap();
+            }
+            let l = w.layout(hex);
+            let lots: Vec<u32> = (0..l.lots.len() as u32)
+                .filter(|&b| l.lots[b as usize].2 == BuildingKind::Empty as u8)
+                .collect();
+            for (k, &b) in lots.iter().enumerate() {
+                // En las vecinas sobran casas (no hay trabajo para llenarlas).
+                let homes = if hex == 0 { 2 } else { 3 };
+                let kind = match k {
+                    0 => BuildingKind::School,
+                    _ if k % 5 < homes => BuildingKind::Residential,
+                    _ if k % 5 == 4 => BuildingKind::Shop,
+                    _ => BuildingKind::Office,
+                };
+                let _ = w.order(hex, Order::Zone { lot: b, kind });
+            }
+        }
+        w.run_until(4 * DAY);
+        check(&w);
+        let before = w.report();
+        eprintln!(
+            "  antes: habitantes {} / {} / {}; casas libres en las vecinas {} / {}",
+            before[0].residents,
+            before[1].residents,
+            before[2].residents,
+            before[1].free_homes,
+            before[2].free_homes
+        );
+        assert!(before[0].residents > 100);
+        assert!(w
+            .order(
+                0,
+                Order::SetTaxes {
+                    income: 5,
+                    sales: 5,
+                    business: 5
+                }
+            )
+            .is_ok());
+        let cell = w.cells[0];
+        w.abandon(0).unwrap();
+        assert!(w
+            .order(
+                0,
+                Order::SetTaxes {
+                    income: 5,
+                    sales: 5,
+                    business: 5
+                }
+            )
+            .is_err());
+        let mut day = 4;
+        while !w.destroyed.contains(&0) {
+            day += 1;
+            assert!(day < 30, "la ciudad abandonada no se vacía");
+            w.run_until(day * DAY);
+            if w.directory.contains_key(&0) {
+                let r = &w.report()[0];
+                eprintln!(
+                    "  día {day}: quedan {} vecinos y {} visitantes; se han mudado {}, se han ido del mundo {}",
+                    r.residents, r.visitors, r.stats.moved_away, r.stats.emigrants
+                );
+                assert_eq!(r.home_mismatch, 0);
+            }
+        }
+        w.run_until((day + 1) * DAY);
+        check(&w);
+        let rep = w.report();
+        assert_eq!(rep.len(), 2);
+        let moved_in: u64 = rep.iter().map(|r| r.stats.moved_in).sum();
+        eprintln!(
+            "  ciudad borrada el día {day}; llegaron mudándose {moved_in}; habitantes ahora {} / {}",
+            rep[0].residents, rep[1].residents
+        );
+        assert!(moved_in > 0, "nadie se ha mudado a las vecinas");
+        for r in &rep {
+            assert_eq!(r.home_mismatch, 0);
+        }
+        assert!(w.cell_of(0).is_none());
+        assert_eq!(w.neighbors_of(1).contains(&0), false);
+        // El hexágono vuelve a estar libre para un jugador nuevo.
+        let hex = w.found_city(cell).unwrap();
+        w.run_until((day + 2) * DAY);
+        check(&w);
+        assert!(w.directory.contains_key(&hex));
+    }
+
+    #[test]
     fn factories_supply_shops_by_truck() {
         // Dos pueblos vecinos; solo el 0 tiene industria. Las tiendas del 1 le compran a
         // él (en camión por la carretera) y lo que no tiene lo traen de fuera del mapa.
@@ -2017,14 +2292,15 @@ mod tests {
             .filter(|&&b| l.lots[b as usize].2 != BuildingKind::Empty as u8)
             .count();
         eprintln!(
-            "contratados en la vecina: {}; ciudad 0: emigrados {}, mudanzas {}, despidos {}, edificios sin derribar {left}; propuestas {}",
-            rep[1].stats.hired_elsewhere, rep[0].stats.emigrants, rep[0].stats.relocations, rep[0].stats.layoffs, w.market_proposals
+            "contratados en la vecina: {}; ciudad 0: emigrados {}, mudanzas {}, a la vecina {}, despidos {}, edificios sin derribar {left}; propuestas {}",
+            rep[1].stats.hired_elsewhere, rep[0].stats.emigrants, rep[0].stats.relocations, rep[0].stats.moved_away, rep[0].stats.layoffs, w.market_proposals
         );
         assert!(
             rep[1].stats.hired_elsewhere > 0,
             "nadie de la ciudad 1 trabaja en la 0"
         );
-        assert!(rep[0].stats.emigrants + rep[0].stats.relocations > 0);
+        // Sin casa libre en su ciudad, se mudan a la vecina (o se van del mundo).
+        assert!(rep[0].stats.emigrants + rep[0].stats.relocations + rep[0].stats.moved_away > 0);
         eprintln!(
             "servicios pagados a oficinas de otra ciudad: {} €",
             w.services_between_cities / 100

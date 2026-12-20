@@ -37,6 +37,9 @@ pub enum Order {
     DemolishRoad { edge: u32 },
     /// Fijar los impuestos de la ciudad (porcentajes).
     SetTaxes { income: u8, sales: u8, business: u8 },
+    /// El dueño ha dejado la ciudad: cierra y sus vecinos se van (ver `abandon`). La da
+    /// el servidor, no un jugador.
+    Abandon,
 }
 
 /// Cuánto le apetece a una familia de fuera mudarse aquí según los impuestos (1 con los
@@ -84,6 +87,12 @@ impl Sim {
     /// Aplica una orden del jugador. Devuelve un texto para enseñarle, o el motivo del rechazo.
     pub fn apply_order(&mut self, order: &Order) -> Result<String, String> {
         let now = self.now();
+        if self.city.abandoned_at != crate::city::NONE {
+            return Err("Esta ciudad está abandonada: sus vecinos se están yendo".into());
+        }
+        if let Order::Abandon = order {
+            return Ok(self.abandon(now));
+        }
         let c = &mut self.city;
         match *order {
             Order::SetTaxes {
@@ -102,6 +111,7 @@ impl Sim {
                     "Impuestos: renta {income} %, ventas {sales} %, empresas {business} %"
                 ))
             }
+            Order::Abandon => unreachable!(),
             Order::Road {
                 from,
                 ctrl,
@@ -258,6 +268,9 @@ impl Sim {
     /// Búsqueda de empleo e inmigración.
     pub(crate) fn growth_tick(&mut self, t: GameTime) {
         self.city.match_seats();
+        if self.city.abandoned_at != NONE {
+            return; // nadie quiere venir a vivir aquí
+        }
         let mut rng = Rng::new(hash3(
             self.city.seed,
             self.city.hex as u64 | 0x6_0000_0000,

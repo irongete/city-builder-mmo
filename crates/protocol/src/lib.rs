@@ -108,6 +108,11 @@ pub struct CityStats {
     pub moved_out: u32,
     /// Residentes por edad: niños, en edad de trabajar y jubilados.
     pub ages: [u32; 3],
+    /// La ciudad está abandonada (su dueño dejó de jugar) y se está vaciando.
+    pub abandoned: bool,
+    /// Personas que han llegado mudándose de otra ciudad / que se han ido a vivir a otra.
+    pub moved_in: u32,
+    pub moved_away: u32,
 }
 
 /// Tipos de edificio en `Lot::kind` (bit 0x80 = en obras).
@@ -253,6 +258,11 @@ pub enum ServerMsg {
     CityOwner {
         hex: u32,
         owner: String,
+    },
+    /// Una ciudad abandonada se ha quedado vacía y ha desaparecido: su hexágono vuelve a
+    /// estar libre.
+    CityGone {
+        hex: u32,
     },
 }
 

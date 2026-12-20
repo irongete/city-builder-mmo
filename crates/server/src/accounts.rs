@@ -119,6 +119,30 @@ impl Accounts {
         self.owner.insert(hex, id);
     }
 
+    /// El jugador ha hecho algo (entrar, dar una orden): sigue activo.
+    pub fn touch(&mut self, id: usize, now: u32) {
+        self.players[id].last_seen = now;
+    }
+
+    /// Ciudades cuyo dueño lleva más de `limit` segundos de juego sin aparecer.
+    pub fn inactive(&self, now: u32, limit: u32) -> Vec<u32> {
+        let mut v: Vec<u32> = self
+            .players
+            .iter()
+            .filter(|p| now.saturating_sub(p.last_seen) > limit)
+            .flat_map(|p| p.cities.iter().copied())
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// La ciudad deja de tener dueño (se ha abandonado): el jugador puede fundar otra.
+    pub fn take_away(&mut self, hex: u32) {
+        if let Some(i) = self.owner.remove(&hex) {
+            self.players[i].cities.retain(|&c| c != hex);
+        }
+    }
+
     /// Comprueba que `player` gobierna `hex`.
     pub fn check_owner(&self, player: Option<usize>, hex: u32) -> Result<(), String> {
         match (player, self.owner(hex)) {
@@ -166,5 +190,11 @@ mod tests {
         assert_eq!(b.owner_name(0), "Ana");
         assert_eq!(b.owner_name(1), "");
         assert_eq!(b.login("nada", 50), None);
+        // Abandono: Ana no aparece en 100 s; su ciudad queda sin dueño y puede fundar otra.
+        assert_eq!(b.inactive(120, 100), Vec::<u32>::new());
+        assert_eq!(b.inactive(151, 100), vec![0]);
+        b.take_away(0);
+        assert_eq!(b.owner_name(0), "");
+        assert!(b.can_take(ana).is_ok());
     }
 }

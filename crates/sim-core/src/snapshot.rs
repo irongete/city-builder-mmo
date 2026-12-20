@@ -140,6 +140,13 @@ pub fn save(city: &City, now: u32) -> (Vec<u8>, SnapshotReport) {
     put(&mut raw, &g.imported);
     let src: Vec<u32> = g.sources.iter().flat_map(|&(h, u)| [h, u]).collect();
     put(&mut raw, &src);
+    let mut ab: Vec<u64> = vec![
+        city.abandoned_at as u64,
+        city.homes_nearby.0 as u64,
+        city.homes_nearby.1 as u64,
+    ];
+    ab.extend(city.arrivals.iter().flatten().map(|&x| x as u64));
+    put(&mut raw, &ab);
     let serialize = t0.elapsed();
     let t1 = Instant::now();
     let compressed = zstd::encode_all(&raw[..], 3).expect("zstd");
@@ -272,6 +279,12 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
         }
         g
     };
+    // Abandono (añadido después).
+    let ab: Vec<u64> = if p < raw.len() {
+        take(&raw, &mut p)
+    } else {
+        vec![crate::city::NONE as u64, crate::city::NONE as u64, 0]
+    };
     assert_eq!(p, raw.len(), "bytes sobrantes en el snapshot");
     let deserialize = t1.elapsed();
     let t2 = Instant::now();
@@ -342,6 +355,20 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
         closing,
         fires,
         jobs_nearby,
+        abandoned_at: ab[0] as u32,
+        homes_nearby: (ab[1] as u32, ab[2] as u32),
+        arrivals: ab[3..]
+            .chunks(5)
+            .map(|c| {
+                [
+                    c[0] as u32,
+                    c[1] as u32,
+                    c[2] as u32,
+                    c[3] as u32,
+                    c[4] as u32,
+                ]
+            })
+            .collect(),
         budget: crate::city::Budget::from_vec(&budget_v),
         services_owed: budget_v[budget_v.len() - 1],
         shops: Vec::new(),
@@ -402,5 +429,6 @@ pub fn fingerprint(city: &City) -> u64 {
     h = fold(h, &city.c_gid);
     h = fold(h, &city.c_flags);
     h = fold(h, &city.c_seq);
+    h = fold(h, &[city.abandoned_at]);
     h
 }
