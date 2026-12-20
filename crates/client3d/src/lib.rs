@@ -1,0 +1,1218 @@
+//! Cliente 3D (Rust → wasm con Bevy). Réplica de la ciudad que se mira: recibe del
+//! servidor el plano (cruces, calles curvas, solares) y los viajes, y los dibuja en 3D.
+//! Las herramientas de construcción solo envían órdenes: el servidor decide.
+//!
+//! Todo el arte sale de `web/assets/catalog.json` (ver `catalog.rs`) y la interfaz es
+//! HTML + `web/theme.css`, así que se puede cambiar sin tocar este código.
+
+mod catalog;
+mod geom;
+mod web;
+
+use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
+use bevy::prelude::*;
+use catalog::{rgb, Catalog, Visual};
+use geom::{bezier, V2};
+use protocol::{kind, CityStats, ClientMsg, Edge, Lot, Order, ServerMsg, Trip};
+use std::collections::{HashMap, HashSet};
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen(start)]
+pub fn start() -> Result<(), JsValue> {
+    web::start()?;
+    App::new()
+        .add_plugins(DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                canvas: Some("#game".into()),
+                fit_canvas_to_parent: true,
+                prevent_default_event_handling: true,
+                ..default()
+            }),
+            ..default()
+        }))
+        .insert_resource(ClearColor(Color::srgb(0.53, 0.70, 0.86)))
+        .init_resource::<View>()
+        .init_resource::<Rig>()
+        .init_resource::<ToolState>()
+        .init_resource::<Cars>()
+        .add_systems(Startup, setup)
+        .add_systems(
+            Update,
+            (
+                load_catalog,
+                network,
+                ui_events,
+                rebuild_city,
+                camera_control,
+                tools,
+                cars,
+                hud,
+            )
+                .chain(),
+        )
+        .run();
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Estado
+// ---------------------------------------------------------------------------
+
+#[derive(Resource)]
+struct Art(Catalog);
+
+struct LayoutData {
+    size: f32,
+    gateway: u32,
+    nodes: Vec<V2>,
+    edges: Vec<Edge>,
+    lots: Vec<Lot>,
+    /// (cruce, cruce) → (tramo, al revés)
+    edge_of: HashMap<(u32, u32), (usize, bool)>,
+    edge_len: Vec<f32>,
+}
+
+#[derive(Resource, Default)]
+struct View {
+    hex: Option<u32>,
+    layout: Option<LayoutData>,
+    dirty: bool,
+    trips: Vec<Trip>,
+    server_time: f64,
+    clock_at_ms: f64,
+    speed: f64,
+    stats: Vec<CityStats>,
+    cities: Vec<(u32, u32)>,
+    toast_until: f64,
+    last_hud: f64,
+}
+
+impl View {
+    fn game_time(&self) -> f64 {
+        let ahead = (web::now_ms() - self.clock_at_ms) / 1000.0 * self.speed;
+        self.server_time + ahead.clamp(0.0, 90.0)
+    }
+    fn my_stats(&self) -> Option<&CityStats> {
+        self.stats.iter().find(|s| Some(s.hex) == self.hex)
+    }
+}
+
+/// Cámara tipo city builder: gira alrededor de un punto del suelo.
+#[derive(Resource)]
+struct Rig {
+    focus: Vec2,
+    yaw: f32,
+    pitch: f32,
+    dist: f32,
+    centered: bool,
+}
+
+impl Default for Rig {
+    fn default() -> Self {
+        Rig {
+            focus: Vec2::ZERO,
+            yaw: 0.6,
+            pitch: 0.75,
+            dist: 700.0,
+            centered: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+enum Tool {
+    #[default]
+    Look,
+    Road,
+    Avenue,
+    Curve,
+    Zone(u8),
+}
+
+impl Tool {
+    fn from_name(s: &str) -> Tool {
+        match s {
+            "road" => Tool::Road,
+            "avenue" => Tool::Avenue,
+            "curve" => Tool::Curve,
+            "residential" => Tool::Zone(kind::RESIDENTIAL),
+            "shop" => Tool::Zone(kind::SHOP),
+            "office" => Tool::Zone(kind::OFFICE),
+            "school" => Tool::Zone(kind::SCHOOL),
+            _ => Tool::Look,
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Tool::Look => "look",
+            Tool::Road => "road",
+            Tool::Avenue => "avenue",
+            Tool::Curve => "curve",
+            Tool::Zone(kind::RESIDENTIAL) => "residential",
+            Tool::Zone(kind::SHOP) => "shop",
+            Tool::Zone(kind::OFFICE) => "office",
+            Tool::Zone(_) => "school",
+        }
+    }
+}
+
+#[derive(Resource, Default)]
+struct ToolState {
+    tool: Tool,
+    /// Puntos ya fijados de la calle en curso (inicio, y control si es curva).
+    points: Vec<V2>,
+    /// Solares ya pedidos en este trazo de pintura de zona.
+    painted: HashSet<u32>,
+}
+
+#[derive(Component)]
+struct CityPart;
+#[derive(Component)]
+struct EmptyLotMark;
+#[derive(Component)]
+struct Car;
+
+#[derive(Resource, Default)]
+struct Cars {
+    pool: Vec<Entity>,
+}
+
+// ---------------------------------------------------------------------------
+// Arranque
+// ---------------------------------------------------------------------------
+
+fn setup(mut commands: Commands) {
+    commands.spawn((
+        Camera3d::default(),
+        // Plano cercano a 1 m: más precisión de profundidad para capas finas (calles).
+        Projection::Perspective(PerspectiveProjection {
+            near: 1.0,
+            far: 60_000.0,
+            ..default()
+        }),
+        Transform::from_xyz(0.0, 500.0, 500.0),
+    ));
+    commands.spawn((
+        DirectionalLight {
+            illuminance: 9_000.0,
+            shadow_maps_enabled: true,
+            ..default()
+        },
+        Transform::from_xyz(300.0, 800.0, 200.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    commands.insert_resource(GlobalAmbientLight {
+        color: Color::WHITE,
+        brightness: 600.0,
+        ..default()
+    });
+}
+
+fn load_catalog(mut commands: Commands, art: Option<Res<Art>>, mut view: ResMut<View>) {
+    if let Some(text) = web::take_catalog() {
+        let cat = catalog::parse(&text).unwrap_or_else(|e| {
+            web::set_html(
+                "status",
+                &format!("catalog.json no es válido ({e}); uso el de reserva"),
+            );
+            catalog::parse(catalog::DEFAULT).expect("catálogo de reserva")
+        });
+        commands.insert_resource(Art(cat));
+        view.dirty = true;
+    }
+    let _ = art;
+}
+
+// ---------------------------------------------------------------------------
+// Red
+// ---------------------------------------------------------------------------
+
+fn network(mut view: ResMut<View>, mut tool: ResMut<ToolState>) {
+    for m in web::take_messages() {
+        match m {
+            ServerMsg::Hello {
+                cities,
+                speed,
+                time,
+            } => {
+                view.cities = cities.iter().map(|c| (c.hex, c.population)).collect();
+                view.speed = speed as f64;
+                view.server_time = time as f64;
+                view.clock_at_ms = web::now_ms();
+                render_city_buttons(&view);
+                if view.hex.is_none() {
+                    if let Some(&(h, _)) = view.cities.first() {
+                        watch(&mut view, h);
+                    }
+                }
+            }
+            ServerMsg::Layout {
+                hex,
+                size,
+                gateway,
+                nodes,
+                edges,
+                lots,
+            } => {
+                if Some(hex) != view.hex {
+                    continue;
+                }
+                let nodes: Vec<V2> = nodes.iter().map(|p| V2::new(p[0], p[1])).collect();
+                let mut edge_of = HashMap::new();
+                let mut edge_len = Vec::with_capacity(edges.len());
+                for (i, e) in edges.iter().enumerate() {
+                    edge_of.insert((e.a, e.b), (i, false));
+                    edge_of.insert((e.b, e.a), (i, true));
+                    edge_len.push(geom::curve_len(
+                        nodes[e.a as usize],
+                        V2::new(e.ctrl[0], e.ctrl[1]),
+                        nodes[e.b as usize],
+                    ));
+                }
+                view.layout = Some(LayoutData {
+                    size,
+                    gateway,
+                    nodes,
+                    edges,
+                    lots,
+                    edge_of,
+                    edge_len,
+                });
+                view.dirty = true;
+                tool.painted.clear();
+            }
+            ServerMsg::Trips { hex, trips } => {
+                if Some(hex) == view.hex {
+                    view.trips.extend(trips);
+                }
+            }
+            ServerMsg::Clock { time } => {
+                view.server_time = time as f64;
+                view.clock_at_ms = web::now_ms();
+            }
+            ServerMsg::Stats { cities } => {
+                for c in &cities {
+                    if let Some(x) = view.cities.iter_mut().find(|x| x.0 == c.hex) {
+                        x.1 = c.residents;
+                    }
+                }
+                view.stats = cities;
+                render_city_buttons(&view);
+            }
+            ServerMsg::OrderResult { ok, message } => {
+                let cls = if ok { "ok" } else { "err" };
+                web::set_html(
+                    "toast",
+                    &format!("<div class='{cls}'>{}</div>", esc(&message)),
+                );
+                web::set_visible("toast", true);
+                view.toast_until = web::now_ms() + 3500.0;
+            }
+        }
+    }
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn watch(view: &mut View, hex: u32) {
+    view.hex = Some(hex);
+    view.layout = None;
+    view.trips.clear();
+    view.dirty = true;
+    web::send(&ClientMsg::Watch { hex });
+    render_city_buttons(view);
+}
+
+fn render_city_buttons(view: &View) {
+    let mut html = String::new();
+    for &(hex, pop) in &view.cities {
+        let cls = if Some(hex) == view.hex {
+            "city on"
+        } else {
+            "city"
+        };
+        html.push_str(&format!(
+            "<button class='{cls}' data-hex='{hex}'>Ciudad {hex}<small>{} hab.</small></button>",
+            thousands(pop as i64)
+        ));
+    }
+    web::set_html("cities", &html);
+}
+
+fn ui_events(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut rig: ResMut<Rig>) {
+    for (k, v) in web::take_ui_events() {
+        match k.as_str() {
+            "tool" => set_tool(&mut tool, Tool::from_name(&v)),
+            "city" => {
+                if let Ok(h) = v.parse() {
+                    watch(&mut view, h);
+                    rig.centered = false;
+                }
+            }
+            _ => {}
+        }
+    }
+    if view.toast_until > 0.0 && web::now_ms() > view.toast_until {
+        web::set_visible("toast", false);
+        view.toast_until = 0.0;
+    }
+}
+
+fn set_tool(tool: &mut ToolState, t: Tool) {
+    tool.tool = t;
+    tool.points.clear();
+    tool.painted.clear();
+    web::mark_active("toolbar", "data-tool", t.name());
+    web::set_visible("tip", false);
+}
+
+// ---------------------------------------------------------------------------
+// Construir la escena a partir del plano
+// ---------------------------------------------------------------------------
+
+fn color(c: &str, alpha: f32) -> Color {
+    let (r, g, b) = rgb(c);
+    Color::srgba(r, g, b, alpha)
+}
+
+/// Material para superficies planas sobre el suelo (calles): por las dos caras.
+fn flat_material(mats: &mut Assets<StandardMaterial>, c: &str) -> Handle<StandardMaterial> {
+    mats.add(StandardMaterial {
+        base_color: color(c, 1.0),
+        perceptual_roughness: 0.95,
+        cull_mode: None,
+        double_sided: true,
+        ..default()
+    })
+}
+
+fn material(mats: &mut Assets<StandardMaterial>, c: &str, alpha: f32) -> Handle<StandardMaterial> {
+    mats.add(StandardMaterial {
+        base_color: color(c, alpha),
+        perceptual_roughness: 0.9,
+        alpha_mode: if alpha < 1.0 {
+            AlphaMode::Blend
+        } else {
+            AlphaMode::Opaque
+        },
+        ..default()
+    })
+}
+
+/// Lo necesario para colocar una forma del catálogo muchas veces sin repetir recursos.
+enum Shape {
+    Model(Handle<WorldAsset>, f32, f32),
+    Box(Handle<Mesh>, Handle<StandardMaterial>, f32),
+}
+
+fn shape(
+    v: &Visual,
+    assets: &AssetServer,
+    meshes: &mut Assets<Mesh>,
+    mats: &mut Assets<StandardMaterial>,
+) -> Shape {
+    match &v.model {
+        Some(path) => Shape::Model(assets.load(path.clone()), v.scale, v.yaw_deg.to_radians()),
+        None => Shape::Box(
+            meshes.add(Cuboid::new(v.r#box[0], v.r#box[1], v.r#box[2])),
+            material(mats, &v.color, v.alpha),
+            v.r#box[1],
+        ),
+    }
+}
+
+/// Coloca una forma en el suelo, en (x, y) del plano, con la fachada mirando a `rot`.
+fn place(commands: &mut Commands, s: &Shape, p: V2, rot: f32, extra: impl Bundle) {
+    // Los modelos miran hacia +Z: girarlos para que +Z apunte a (cos rot, sin rot).
+    let yaw = std::f32::consts::FRAC_PI_2 - rot;
+    match s {
+        Shape::Model(h, scale, yaw0) => {
+            commands.spawn((
+                WorldAssetRoot(h.clone()),
+                Transform::from_xyz(p.x, 0.0, p.y)
+                    .with_rotation(Quat::from_rotation_y(yaw + yaw0))
+                    .with_scale(Vec3::splat(*scale)),
+                CityPart,
+                extra,
+            ));
+        }
+        Shape::Box(m, mat, h) => {
+            commands.spawn((
+                Mesh3d(m.clone()),
+                MeshMaterial3d(mat.clone()),
+                Transform::from_xyz(p.x, h / 2.0, p.y).with_rotation(Quat::from_rotation_y(yaw)),
+                CityPart,
+                extra,
+            ));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rebuild_city(
+    mut commands: Commands,
+    mut view: ResMut<View>,
+    art: Option<Res<Art>>,
+    old: Query<Entity, With<CityPart>>,
+    assets: Res<AssetServer>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut rig: ResMut<Rig>,
+    tool: Res<ToolState>,
+) {
+    let Some(art) = art else { return };
+    if !view.dirty {
+        return;
+    }
+    if view.layout.is_none() {
+        return;
+    }
+    view.dirty = false;
+    let l = view.layout.as_ref().unwrap();
+    let cat = &art.0;
+    for e in &old {
+        commands.entity(e).despawn();
+    }
+
+    // Terreno de la ciudad y alrededores.
+    let size = l.size;
+    commands.spawn((
+        Mesh3d(meshes.add(Plane3d::default().mesh().size(size, size))),
+        MeshMaterial3d(material(&mut mats, &cat.terrain.color, 1.0)),
+        Transform::from_xyz(size / 2.0, 0.0, size / 2.0),
+        CityPart,
+    ));
+    commands.spawn((
+        Mesh3d(meshes.add(Plane3d::default().mesh().size(size * 5.0, size * 5.0))),
+        MeshMaterial3d(material(&mut mats, &cat.terrain.outside_color, 1.0)),
+        Transform::from_xyz(size / 2.0, -0.3, size / 2.0),
+        CityPart,
+    ));
+
+    // Calles: aceras, calzada y línea central, como mallas a lo largo de cada curva.
+    for (k, style) in [
+        (0u8, cat.roads.get("local")),
+        (1u8, cat.roads.get("avenue")),
+    ] {
+        let Some(style) = style else { continue };
+        let edges: Vec<&Edge> = l.edges.iter().filter(|e| e.kind == k).collect();
+        if edges.is_empty() {
+            continue;
+        }
+        let layers = [
+            (
+                style.width + 2.0 * style.sidewalk,
+                0.15,
+                style.sidewalk_color.as_str(),
+            ),
+            (style.width, 0.35, style.color.as_str()),
+        ];
+        for (w, y, c) in layers {
+            let mesh = geom::road_mesh(&l.nodes, &edges, w, y);
+            commands.spawn((
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(flat_material(&mut mats, c)),
+                CityPart,
+            ));
+        }
+        if !style.line_color.is_empty() {
+            let mesh = geom::road_mesh(&l.nodes, &edges, 0.3, 0.5);
+            commands.spawn((
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(flat_material(&mut mats, &style.line_color)),
+                CityPart,
+            ));
+        }
+        // Decoración a lo largo de las aceras.
+        for prop in &cat.street_props {
+            if prop.on != "all" && prop.on != if k == 1 { "avenue" } else { "local" } {
+                continue;
+            }
+            let s = shape(&prop.visual, &assets, &mut meshes, &mut mats);
+            for e in &edges {
+                let (a, c, b) = (
+                    l.nodes[e.a as usize],
+                    V2::new(e.ctrl[0], e.ctrl[1]),
+                    l.nodes[e.b as usize],
+                );
+                let len = geom::curve_len(a, c, b);
+                let n = (len / prop.every_m).floor() as i32;
+                for i in 1..n {
+                    let t = i as f32 / n as f32;
+                    let p = bezier(a, c, b, t);
+                    let d = (bezier(a, c, b, (t + 0.01).min(1.0))
+                        - bezier(a, c, b, (t - 0.01).max(0.0)))
+                    .normalize_or_zero();
+                    let nrm = V2::new(-d.y, d.x);
+                    let off = style.width / 2.0 + style.sidewalk * 0.6;
+                    for side in [1.0, -1.0] {
+                        place(&mut commands, &s, p + nrm * off * side, 0.0, ());
+                    }
+                }
+            }
+        }
+    }
+    // Cruces: un disco para tapar la unión de los tramos.
+    let mut joint_w: HashMap<u32, f32> = HashMap::new();
+    for e in &l.edges {
+        let w = cat
+            .roads
+            .get(if e.kind == 1 { "avenue" } else { "local" })
+            .map(|s| s.width)
+            .unwrap_or(8.0);
+        for n in [e.a, e.b] {
+            let x = joint_w.entry(n).or_insert(0.0);
+            *x = x.max(w);
+        }
+    }
+    let joint_style = cat.roads.get("local");
+    if let Some(js) = joint_style {
+        let mat_side = material(&mut mats, &js.sidewalk_color, 1.0);
+        let mat_road = material(&mut mats, &js.color, 1.0);
+        for (&n, &w) in &joint_w {
+            let p = l.nodes[n as usize];
+            commands.spawn((
+                Mesh3d(meshes.add(Cylinder::new(w / 2.0 + js.sidewalk, 0.3))),
+                MeshMaterial3d(mat_side.clone()),
+                Transform::from_xyz(p.x, 0.0, p.y),
+                CityPart,
+            ));
+            commands.spawn((
+                Mesh3d(meshes.add(Cylinder::new(w / 2.0, 0.7))),
+                MeshMaterial3d(mat_road.clone()),
+                Transform::from_xyz(p.x, 0.0, p.y),
+                CityPart,
+            ));
+        }
+    }
+
+    // Edificios y solares.
+    let names = ["residential", "shop", "office", "school"];
+    let mut variants: HashMap<&str, Vec<Shape>> = HashMap::new();
+    for (name, list) in &cat.buildings {
+        variants.insert(
+            name.as_str(),
+            list.iter()
+                .map(|v| shape(v, &assets, &mut meshes, &mut mats))
+                .collect(),
+        );
+    }
+    let construction = shape(&cat.construction, &assets, &mut meshes, &mut mats);
+    let empty = shape(&cat.empty_lot, &assets, &mut meshes, &mut mats);
+    let show_empty = matches!(tool.tool, Tool::Zone(_));
+    for (i, lot) in l.lots.iter().enumerate() {
+        let k = lot.kind & !kind::UNDER_CONSTRUCTION;
+        let p = V2::new(lot.pos[0], lot.pos[1]);
+        if k == kind::VOID {
+            continue;
+        }
+        if k == kind::EMPTY {
+            let vis = if show_empty {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            place(&mut commands, &empty, p, lot.rot, (EmptyLotMark, vis));
+            continue;
+        }
+        if lot.kind & kind::UNDER_CONSTRUCTION != 0 {
+            place(&mut commands, &construction, p, lot.rot, ());
+            continue;
+        }
+        let name = if k == kind::GATEWAY {
+            "gateway"
+        } else {
+            names.get(k as usize).copied().unwrap_or("residential")
+        };
+        if let Some(v) = variants.get(name).filter(|v| !v.is_empty()) {
+            // Variante fija por solar, para que no cambie al redibujar.
+            let pick = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 33;
+            place(&mut commands, &v[pick as usize % v.len()], p, lot.rot, ());
+        }
+    }
+
+    if !rig.centered {
+        // Encuadrar lo construido.
+        let pts: Vec<V2> = if l.nodes.len() > 1 {
+            l.nodes.clone()
+        } else {
+            vec![V2::ZERO, V2::splat(l.size)]
+        };
+        let (mut lo, mut hi) = (V2::splat(f32::MAX), V2::splat(f32::MIN));
+        for p in pts {
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+        rig.focus = (lo + hi) / 2.0;
+        rig.dist = ((hi - lo).length() * 0.9).clamp(250.0, 6000.0);
+        rig.centered = true;
+    }
+    let _ = l.gateway;
+}
+
+// ---------------------------------------------------------------------------
+// Cámara
+// ---------------------------------------------------------------------------
+
+fn camera_control(
+    mut rig: ResMut<Rig>,
+    keys: Res<ButtonInput<KeyCode>>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    motion: Res<AccumulatedMouseMotion>,
+    scroll: Res<AccumulatedMouseScroll>,
+    time: Res<Time>,
+    tool: Res<ToolState>,
+    mut cam: Query<&mut Transform, With<Camera3d>>,
+) {
+    let dt = time.delta_secs();
+    // Girar: botón derecho (o central) arrastrando, o Q/E.
+    if buttons.pressed(MouseButton::Right) || buttons.pressed(MouseButton::Middle) {
+        rig.yaw -= motion.delta.x * 0.005;
+        rig.pitch = (rig.pitch + motion.delta.y * 0.004).clamp(0.15, 1.5);
+    }
+    if keys.pressed(KeyCode::KeyQ) {
+        rig.yaw += 1.5 * dt;
+    }
+    if keys.pressed(KeyCode::KeyE) {
+        rig.yaw -= 1.5 * dt;
+    }
+    // Acercar con la rueda.
+    if scroll.delta.y != 0.0 {
+        let k = if scroll.delta.y > 0.0 {
+            0.88
+        } else {
+            1.0 / 0.88
+        };
+        rig.dist = (rig.dist * k).clamp(30.0, 12_000.0);
+    }
+    // Desplazar: WASD / flechas, o arrastrar con el izquierdo en el modo mirar.
+    let fwd = Vec2::new(-rig.yaw.sin(), -rig.yaw.cos());
+    let right = Vec2::new(fwd.y * -1.0, fwd.x);
+    let mut mv = Vec2::ZERO;
+    if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
+        mv += fwd;
+    }
+    if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) {
+        mv -= fwd;
+    }
+    if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) {
+        mv += right;
+    }
+    if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) {
+        mv -= right;
+    }
+    let pan_speed = rig.dist * 0.9;
+    rig.focus += mv * pan_speed * dt;
+    if tool.tool == Tool::Look && buttons.pressed(MouseButton::Left) {
+        let k = rig.dist * 0.0016;
+        rig.focus += (-right * motion.delta.x + fwd * motion.delta.y) * k;
+    }
+    let Ok(mut t) = cam.single_mut() else { return };
+    let f = Vec3::new(rig.focus.x, 0.0, rig.focus.y);
+    let off = Vec3::new(
+        rig.pitch.cos() * rig.yaw.sin(),
+        rig.pitch.sin(),
+        rig.pitch.cos() * rig.yaw.cos(),
+    ) * rig.dist;
+    *t = Transform::from_translation(f + off).looking_at(f, Vec3::Y);
+}
+
+// ---------------------------------------------------------------------------
+// Herramientas de construcción
+// ---------------------------------------------------------------------------
+
+fn cursor_ground(window: &Window, cam: (&Camera, &GlobalTransform)) -> Option<V2> {
+    let c = window.cursor_position()?;
+    let ray = cam.0.viewport_to_world(cam.1, c).ok()?;
+    let p = ray.plane_intersection_point(Vec3::ZERO, InfinitePlane3d::new(Vec3::Y))?;
+    Some(V2::new(p.x, p.z))
+}
+
+/// Engancha el cursor a un cruce o a un tramo cercano, y si no al ángulo de 15° más
+/// cercano desde el punto anterior.
+fn snap(l: &LayoutData, p: V2, from: Option<V2>, free: bool) -> (V2, bool) {
+    if free {
+        return (p, false);
+    }
+    let r = 12.0;
+    if let Some(n) = l
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(i, q)| {
+            q.distance(p) < r && l.edges.iter().any(|e| e.a == *i as u32 || e.b == *i as u32)
+        })
+        .min_by(|a, b| a.1.distance(p).total_cmp(&b.1.distance(p)))
+    {
+        return (*n.1, true);
+    }
+    let mut best = (r * 0.7, None);
+    for e in &l.edges {
+        let (a, c, b) = (
+            l.nodes[e.a as usize],
+            V2::new(e.ctrl[0], e.ctrl[1]),
+            l.nodes[e.b as usize],
+        );
+        let (d, q) = geom::closest_on_curve(a, c, b, p);
+        if d < best.0 {
+            best = (d, Some(q));
+        }
+    }
+    if let Some(q) = best.1 {
+        return (q, true);
+    }
+    if let Some(f) = from {
+        let d = p - f;
+        let ang = d.y.atan2(d.x);
+        let step = std::f32::consts::PI / 12.0;
+        let snapped = (ang / step).round() * step;
+        if (snapped - ang).abs() < 0.07 {
+            let len = (d.length() / 4.0).round() * 4.0;
+            return (f + V2::new(snapped.cos(), snapped.sin()) * len, false);
+        }
+    }
+    (p, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tools(
+    mut tool: ResMut<ToolState>,
+    view: Res<View>,
+    windows: Query<&Window>,
+    cams: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut gizmos: Gizmos,
+    mut empties: Query<&mut Visibility, With<EmptyLotMark>>,
+    mut last_tool: Local<Option<Tool>>,
+) {
+    // Mostrar los solares libres solo con las herramientas de zona.
+    if *last_tool != Some(tool.tool) {
+        let show = matches!(tool.tool, Tool::Zone(_));
+        for mut v in &mut empties {
+            *v = if show {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+        }
+        *last_tool = Some(tool.tool);
+    }
+    // Atajos de teclado.
+    let shortcuts = [
+        (KeyCode::Digit1, Tool::Look),
+        (KeyCode::Digit2, Tool::Road),
+        (KeyCode::Digit3, Tool::Avenue),
+        (KeyCode::Digit4, Tool::Curve),
+        (KeyCode::Digit5, Tool::Zone(kind::RESIDENTIAL)),
+        (KeyCode::Digit6, Tool::Zone(kind::SHOP)),
+        (KeyCode::Digit7, Tool::Zone(kind::OFFICE)),
+        (KeyCode::Digit8, Tool::Zone(kind::SCHOOL)),
+    ];
+    for (k, t) in shortcuts {
+        if keys.just_pressed(k) {
+            set_tool(&mut tool, t);
+        }
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        if tool.points.is_empty() {
+            set_tool(&mut tool, Tool::Look);
+        } else {
+            tool.points.clear();
+        }
+    }
+    let (Ok(window), Ok(cam), Some(l), Some(hex)) = (
+        windows.single(),
+        cams.single(),
+        view.layout.as_ref(),
+        view.hex,
+    ) else {
+        return;
+    };
+    let Some(raw) = cursor_ground(window, cam) else {
+        web::set_visible("tip", false);
+        return;
+    };
+    let cursor_px = window.cursor_position().unwrap_or_default();
+    let free = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
+    let treasury = view.my_stats().map(|s| s.treasury_cents).unwrap_or(0);
+    let g = |p: V2| Vec3::new(p.x, 0.6, p.y);
+
+    match tool.tool {
+        Tool::Look => web::set_visible("tip", false),
+        Tool::Road | Tool::Avenue | Tool::Curve => {
+            let avenue = tool.tool == Tool::Avenue;
+            let from = tool.points.first().copied();
+            let (p, snapped) = snap(l, raw, tool.points.last().copied(), free);
+            let ring = if snapped {
+                Color::srgb(0.3, 0.9, 1.0)
+            } else {
+                Color::WHITE
+            };
+            gizmos.circle(
+                Isometry3d::new(g(p), Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
+                5.0,
+                ring,
+            );
+            if let Some(a) = from {
+                let ctrl = if tool.tool == Tool::Curve && tool.points.len() == 2 {
+                    Some(tool.points[1])
+                } else {
+                    None
+                };
+                let c = ctrl.unwrap_or((a + p) / 2.0);
+                let len = geom::curve_len(a, c, p);
+                let cost = len as i64 * if avenue { 2000 } else { 1000 };
+                let ok = (12.0..=3000.0).contains(&len) && cost <= treasury;
+                let col = if ok {
+                    Color::srgb(0.3, 0.95, 0.4)
+                } else {
+                    Color::srgb(1.0, 0.3, 0.3)
+                };
+                let pts: Vec<Vec3> = (0..=32)
+                    .map(|i| g(bezier(a, c, p, i as f32 / 32.0)))
+                    .collect();
+                gizmos.linestrip(pts, col);
+                if tool.tool == Tool::Curve && tool.points.len() == 1 {
+                    gizmos.line(g(a), g(p), Color::srgba(1.0, 1.0, 1.0, 0.4));
+                }
+                web::set_html(
+                    "tip",
+                    &format!("{} m · {} €", len.round(), thousands(cost / 100)),
+                );
+                web::place("tip", cursor_px.x, cursor_px.y);
+                web::set_visible("tip", true);
+            } else {
+                web::set_html(
+                    "tip",
+                    if tool.tool == Tool::Curve {
+                        "Clic: inicio · clic: curva · clic: final"
+                    } else {
+                        "Clic: inicio de la calle"
+                    },
+                );
+                web::place("tip", cursor_px.x, cursor_px.y);
+                web::set_visible("tip", true);
+            }
+            if buttons.just_pressed(MouseButton::Right) {
+                tool.points.clear();
+            }
+            if buttons.just_pressed(MouseButton::Left) {
+                let need = if tool.tool == Tool::Curve { 2 } else { 1 };
+                if tool.points.len() < need {
+                    tool.points.push(p);
+                } else {
+                    let a = tool.points[0];
+                    let ctrl = if tool.tool == Tool::Curve {
+                        Some([tool.points[1].x, tool.points[1].y])
+                    } else {
+                        None
+                    };
+                    web::send(&ClientMsg::Order {
+                        hex,
+                        order: Order::Road {
+                            from: [a.x, a.y],
+                            ctrl,
+                            to: [p.x, p.y],
+                            avenue,
+                        },
+                    });
+                    // Como en Skylines: la siguiente calle empieza donde acaba esta.
+                    tool.points.clear();
+                    tool.points.push(p);
+                }
+            }
+        }
+        Tool::Zone(k) => {
+            let r = 14.0;
+            gizmos.circle(
+                Isometry3d::new(g(raw), Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
+                r,
+                Color::WHITE,
+            );
+            let names = ["Viviendas", "Comercio", "Oficinas", "Colegio (50.000 €)"];
+            web::set_html(
+                "tip",
+                &format!("{} · arrastra para pintar solares", names[k as usize]),
+            );
+            web::place("tip", cursor_px.x, cursor_px.y);
+            web::set_visible("tip", true);
+            let under: Vec<u32> = l
+                .lots
+                .iter()
+                .enumerate()
+                .filter(|(_, lot)| {
+                    lot.kind == kind::EMPTY && V2::new(lot.pos[0], lot.pos[1]).distance(raw) < r
+                })
+                .map(|(i, _)| i as u32)
+                .collect();
+            for &i in &under {
+                let lot = &l.lots[i as usize];
+                gizmos.rect(
+                    Isometry3d::new(
+                        Vec3::new(lot.pos[0], 0.4, lot.pos[1]),
+                        Quat::from_rotation_y(-lot.rot)
+                            * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+                    ),
+                    Vec2::splat(17.0),
+                    Color::srgb(1.0, 0.9, 0.3),
+                );
+            }
+            if buttons.just_released(MouseButton::Left) {
+                tool.painted.clear();
+            }
+            if buttons.pressed(MouseButton::Left) {
+                // Un colegio por clic; las zonas se pintan arrastrando.
+                let only_one = k == kind::SCHOOL;
+                if only_one && !buttons.just_pressed(MouseButton::Left) {
+                    return;
+                }
+                for i in under {
+                    if tool.painted.insert(i) {
+                        web::send(&ClientMsg::Order {
+                            hex,
+                            order: Order::Zone { lot: i, kind: k },
+                        });
+                        if only_one {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Coches: cada viaje del servidor se anima siguiendo las curvas de su ruta
+// ---------------------------------------------------------------------------
+
+const MAX_CARS: usize = 4000;
+
+fn cars(
+    mut commands: Commands,
+    mut view: ResMut<View>,
+    mut pool: ResMut<Cars>,
+    art: Option<Res<Art>>,
+    assets: Res<AssetServer>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut q: Query<(&mut Transform, &mut Visibility), With<Car>>,
+) {
+    let Some(art) = art else { return };
+    let t = view.game_time();
+    view.trips.retain(|tr| tr.arrive as f64 > t);
+    let Some(l) = &view.layout else {
+        for e in &pool.pool {
+            if let Ok((_, mut v)) = q.get_mut(*e) {
+                *v = Visibility::Hidden;
+            }
+        }
+        return;
+    };
+    let mut used = 0;
+    for tr in &view.trips {
+        if used >= MAX_CARS {
+            break;
+        }
+        let (d, a) = (tr.depart as f64, tr.arrive as f64);
+        if t < d || tr.path.iter().any(|&n| n as usize >= l.nodes.len()) {
+            continue;
+        }
+        // Parte del viaje recorrida, repartida por longitud de tramo. Los primeros y
+        // últimos 2 minutos son salir y aparcar (TRIP_OVERHEAD_S en el servidor).
+        let drive = ((a - d) - 120.0).max(1.0);
+        let frac = (((t - d) - 60.0) / drive).clamp(0.0, 1.0) as f32;
+        let segs = pieces(l, tr);
+        let total: f32 = segs.iter().map(|s| s.3).sum();
+        if segs.is_empty() || total <= 0.0 {
+            continue;
+        }
+        let mut target = frac * total;
+        let (mut pos, mut dir) = (V2::ZERO, V2::X);
+        for &(e, t0, t1, len) in &segs {
+            if target <= len + 1e-3 {
+                let ed = &l.edges[e];
+                let (pa, c, pb) = (
+                    l.nodes[ed.a as usize],
+                    V2::new(ed.ctrl[0], ed.ctrl[1]),
+                    l.nodes[ed.b as usize],
+                );
+                let u = t0 + (t1 - t0) * (target / len.max(1e-3)).clamp(0.0, 1.0);
+                pos = bezier(pa, c, pb, u);
+                let step = if t1 >= t0 { 0.02 } else { -0.02 };
+                let ahead = bezier(pa, c, pb, (u + step).clamp(0.0, 1.0));
+                let behind = bezier(pa, c, pb, (u - step).clamp(0.0, 1.0));
+                dir = (ahead - behind).normalize_or(dir);
+                let width = if ed.kind == 1 { 14.0 } else { 8.0 };
+                // Circular por la derecha.
+                pos += V2::new(-dir.y, dir.x) * (width * 0.22);
+                break;
+            }
+            target -= len;
+        }
+        if used == pool.pool.len() {
+            let vs = &art.0.vehicles;
+            let v = &vs[(tr.gid % vs.len() as u64) as usize];
+            let s = shape(v, &assets, &mut meshes, &mut mats);
+            let e = match s {
+                Shape::Box(m, mat, _) => commands
+                    .spawn((Mesh3d(m), MeshMaterial3d(mat), Transform::default(), Car))
+                    .id(),
+                Shape::Model(h, sc, _) => commands
+                    .spawn((
+                        WorldAssetRoot(h),
+                        Transform::default().with_scale(Vec3::splat(sc)),
+                        Car,
+                    ))
+                    .id(),
+            };
+            pool.pool.push(e);
+            used += 1;
+            continue;
+        }
+        if let Ok((mut tf, mut vis)) = q.get_mut(pool.pool[used]) {
+            let yaw = dir.x.atan2(dir.y);
+            *tf = Transform::from_xyz(pos.x, 1.0, pos.y)
+                .with_rotation(Quat::from_rotation_y(yaw))
+                .with_scale(tf.scale);
+            *vis = Visibility::Inherited;
+        }
+        used += 1;
+    }
+    for e in &pool.pool[used.min(pool.pool.len())..] {
+        if let Ok((_, mut v)) = q.get_mut(*e) {
+            *v = Visibility::Hidden;
+        }
+    }
+}
+
+/// Trozos de curva que recorre un viaje: (tramo, t inicial, t final, longitud). Empieza
+/// en la puerta del edificio de salida y acaba en la del de llegada.
+fn pieces(l: &LayoutData, tr: &Trip) -> Vec<(usize, f32, f32, f32)> {
+    let mut out = Vec::new();
+    let lot = |i: u32| {
+        l.lots
+            .get(i as usize)
+            .filter(|x| (x.edge as usize) < l.edges.len())
+    };
+    let mut push = |e: usize, t0: f32, t1: f32| {
+        let len = l.edge_len[e] * (t1 - t0).abs();
+        if len > 0.01 {
+            out.push((e, t0, t1, len));
+        }
+    };
+    let (from, to) = (lot(tr.from_lot), lot(tr.to_lot));
+    if tr.path.is_empty() {
+        if let (Some(a), Some(b)) = (from, to) {
+            if a.edge == b.edge {
+                push(a.edge as usize, a.t, b.t);
+            }
+        }
+        return out;
+    }
+    let end_t = |e: usize, n: u32| if l.edges[e].a == n { 0.0 } else { 1.0 };
+    if let Some(a) = from {
+        let e = a.edge as usize;
+        push(e, a.t, end_t(e, tr.path[0]));
+    }
+    for w in tr.path.windows(2) {
+        if let Some(&(e, rev)) = l.edge_of.get(&(w[0], w[1])) {
+            if rev {
+                push(e, 1.0, 0.0);
+            } else {
+                push(e, 0.0, 1.0);
+            }
+        }
+    }
+    if let Some(b) = to {
+        let e = b.edge as usize;
+        push(e, end_t(e, *tr.path.last().unwrap()), b.t);
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Panel
+// ---------------------------------------------------------------------------
+
+fn fmt_time(t: f64) -> String {
+    let t = t.max(0.0) as u64;
+    let s = t % 86_400;
+    format!(
+        "Día {} · {:02}:{:02}",
+        t / 86_400 + 1,
+        s / 3600,
+        (s % 3600) / 60
+    )
+}
+
+fn thousands(v: i64) -> String {
+    let s = v.abs().to_string();
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push('.');
+        }
+        out.push(ch);
+    }
+    if v < 0 {
+        format!("-{out}")
+    } else {
+        out
+    }
+}
+
+fn hud(mut view: ResMut<View>) {
+    let now = web::now_ms();
+    if now - view.last_hud < 300.0 {
+        return;
+    }
+    view.last_hud = now;
+    let t = view.game_time();
+    let mut html = format!(
+        "<div class='time'>{}</div><div class='speed'>×{} tiempo real</div>",
+        fmt_time(t),
+        view.speed
+    );
+    if let Some(st) = view.my_stats() {
+        let row = |k: &str, v: String| format!("<tr><td>{k}</td><td>{v}</td></tr>");
+        html.push_str("<table>");
+        html.push_str(&row(
+            "Tesorería",
+            format!("{} €", thousands(st.treasury_cents / 100)),
+        ));
+        html.push_str(&row("Habitantes", thousands(st.residents as i64)));
+        html.push_str(&row("Viviendas libres", thousands(st.free_homes as i64)));
+        html.push_str(&row(
+            "Puestos de trabajo libres",
+            thousands(st.free_jobs as i64),
+        ));
+        html.push_str(&row(
+            "Plazas de colegio libres",
+            thousands(st.free_school_seats as i64),
+        ));
+        html.push_str(&row("En paro", thousands(st.unemployed as i64)));
+        html.push_str(&row(
+            "Inmigrantes llegados",
+            thousands(st.immigrants as i64),
+        ));
+        html.push_str(&row(
+            "Visitantes de otras ciudades",
+            thousands(st.visitors as i64),
+        ));
+        html.push_str(&row("Vecinos fuera ahora", thousands(st.away as i64)));
+        html.push_str(&row(
+            "Coches en la calle",
+            thousands(view.trips.iter().filter(|x| x.depart as f64 <= t).count() as i64),
+        ));
+        html.push_str("</table>");
+    }
+    web::set_html("hud", &html);
+    if web::connected() {
+        web::set_html("status", "");
+    }
+}

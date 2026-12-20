@@ -9,7 +9,7 @@ use crate::roads::Roads;
 use bytemuck::Pod;
 use std::time::{Duration, Instant};
 
-const MAGIC: &[u8; 8] = b"CBMMO\0v4";
+const MAGIC: &[u8; 8] = b"CBMMO\0v5";
 
 fn put<T: Pod>(out: &mut Vec<u8>, col: &[T]) {
     out.extend_from_slice(&(col.len() as u64).to_le_bytes());
@@ -72,6 +72,7 @@ pub fn save(city: &City, now: u32) -> (Vec<u8>, SnapshotReport) {
     put(&mut raw, &city.b_rot);
     put(&mut raw, &city.b_edge);
     put(&mut raw, &city.b_front);
+    put(&mut raw, &city.b_t);
     put(&mut raw, &city.b_capacity);
     put(&mut raw, &city.b_used);
     put(&mut raw, &city.b_leisure_cap);
@@ -158,6 +159,7 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
     let b_rot = take(&raw, &mut p);
     let b_edge = take(&raw, &mut p);
     let b_front = take(&raw, &mut p);
+    let b_t = take(&raw, &mut p);
     let b_capacity = take(&raw, &mut p);
     let b_used = take(&raw, &mut p);
     let b_leisure_cap = take(&raw, &mut p);
@@ -218,6 +220,7 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
         b_rot,
         b_edge,
         b_front,
+        b_t,
         b_capacity,
         b_used,
         b_leisure_cap,

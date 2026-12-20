@@ -57,8 +57,9 @@ pub struct CityLayout {
     pub nodes: Vec<P>,
     /// Tramos: (cruce, cruce, punto de control de la curva, tipo de calle).
     pub edges: Vec<(u32, u32, P, u8)>,
-    /// Edificios y solares, por id: (centro, orientación, tipo con 0x80 si está en obras).
-    pub lots: Vec<(P, f32, u8)>,
+    /// Edificios y solares, por id: (centro, orientación, tipo con 0x80 si está en obras,
+    /// tramo al que da la puerta o `NONE`, posición de la puerta en ese tramo).
+    pub lots: Vec<(P, f32, u8, u32, f32)>,
 }
 
 pub const KIND_UNDER_CONSTRUCTION: u8 = 0x80;
@@ -248,7 +249,7 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                         .map(|e| (r.edge_a[e], r.edge_b[e], r.edge_ctrl[e], r.edge_kind[e]))
                         .collect(),
                     lots: (0..c.num_buildings())
-                        .map(|b| (c.b_pos[b], c.b_rot[b], kinds[b]))
+                        .map(|b| (c.b_pos[b], c.b_rot[b], kinds[b], c.b_edge[b], c.b_t[b]))
                         .collect(),
                 }))
                 .unwrap();

@@ -99,6 +99,8 @@ pub struct City {
     /// la calle frente a la fachada.
     pub b_edge: Vec<u32>,
     pub b_front: Vec<P>,
+    /// Posición de la puerta a lo largo de la curva de `b_edge` (0..1).
+    pub b_t: Vec<f32>,
     /// Viviendas, puestos de trabajo o plazas escolares, según el tipo.
     pub b_capacity: Vec<u32>,
     /// Cuántas de esas plazas están ocupadas.
@@ -638,6 +640,7 @@ impl City {
             b_rot: vec![0.0; nb],
             b_edge: vec![NONE; nb],
             b_front: b_pos.clone(),
+            b_t: vec![0.0; nb],
             b_node,
             b_pos,
             roads,
@@ -701,11 +704,23 @@ impl City {
         self.b_node[b as usize]
     }
 
+    /// Por dónde se entra al edificio desde la red de calles.
+    #[inline]
+    pub fn access(&self, b: u32) -> crate::roads::Access {
+        let i = b as usize;
+        if self.b_edge[i] == NONE {
+            crate::roads::Access::Node(self.b_node[i])
+        } else {
+            crate::roads::Access::Edge(self.b_edge[i], self.b_t[i])
+        }
+    }
+
     #[inline]
     pub fn bdist(&self, a: u32, b: u32) -> f32 {
         self.b_pos[a as usize].dist(self.b_pos[b as usize])
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push_building(
         &mut self,
         kind: BuildingKind,
@@ -714,6 +729,7 @@ impl City {
         rot: f32,
         edge: u32,
         front: P,
+        t: f32,
     ) -> u32 {
         self.b_kind.push(kind as u8);
         self.b_node.push(node);
@@ -721,6 +737,7 @@ impl City {
         self.b_rot.push(rot);
         self.b_edge.push(edge);
         self.b_front.push(front);
+        self.b_t.push(t);
         self.b_capacity.push(0);
         self.b_used.push(0);
         self.b_leisure_cap.push(0);
@@ -746,6 +763,7 @@ impl City {
             b_rot: Vec::new(),
             b_edge: Vec::new(),
             b_front: Vec::new(),
+            b_t: Vec::new(),
             b_capacity: Vec::new(),
             b_used: Vec::new(),
             b_leisure_cap: Vec::new(),
@@ -784,7 +802,7 @@ impl City {
             next_household: 0,
             shops: Vec::new(),
         };
-        c.gateway = c.push_building(BuildingKind::Gateway, 0, gw, 0.0, NONE, gw);
+        c.gateway = c.push_building(BuildingKind::Gateway, 0, gw, 0.0, NONE, gw, 0.0);
         c
     }
 
@@ -981,10 +999,11 @@ impl City {
             for b in 0..self.num_buildings() {
                 if self.b_edge[b] == e1 {
                     let f = self.b_front[b];
-                    let (d1, _) = self.roads.dist_to_edge(f, e1 as usize);
-                    let (d2, _) = self.roads.dist_to_edge(f, e2 as usize);
-                    let e = if d2 < d1 { e2 } else { e1 };
+                    let (d1, t1) = self.roads.dist_to_edge(f, e1 as usize);
+                    let (d2, t2) = self.roads.dist_to_edge(f, e2 as usize);
+                    let (e, t) = if d2 < d1 { (e2, t2) } else { (e1, t1) };
                     self.b_edge[b] = e;
+                    self.b_t[b] = t;
                     self.b_node[b] = self.nearest_end(e, f);
                 }
             }
@@ -1050,7 +1069,7 @@ impl City {
                     // La fachada mira a la calle.
                     let rot = (-ny).atan2(-nx);
                     let node = self.nearest_end(e, p);
-                    self.push_building(BuildingKind::Empty, node, c, rot, e, p);
+                    self.push_building(BuildingKind::Empty, node, c, rot, e, p, t);
                 }
             }
         }

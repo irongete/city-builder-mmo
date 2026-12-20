@@ -3,39 +3,37 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>City Builder MMO · visor</title>
-<style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1117; color: #e6edf3;
-    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  #map { position: fixed; inset: 0; width: 100vw; height: 100vh; cursor: grab; }
-  #map:active { cursor: grabbing; }
-  .panel { position: fixed; background: rgba(13, 17, 23, 0.86); border: 1px solid #30363d;
-    border-radius: 10px; padding: 12px 14px; backdrop-filter: blur(6px); }
-  #hud { top: 16px; left: 16px; min-width: 270px; }
-  #hud .time { font-size: 22px; font-weight: 650; }
-  #hud .speed { color: #8b949e; margin-bottom: 8px; }
-  #hud table { border-collapse: collapse; width: 100%; }
-  #hud td { padding: 2px 0; }
-  #hud td:last-child { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; padding-left: 16px; }
-  #hud .legend { margin-top: 10px; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; color: #8b949e; font-size: 12px; }
-  #hud .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
-  #cities { top: 16px; right: 16px; display: flex; flex-direction: column; gap: 6px; }
-  #cities .title { color: #8b949e; font-size: 12px; margin-bottom: 2px; }
-  .city { background: #161b22; color: #e6edf3; border: 1px solid #30363d; border-radius: 8px;
-    padding: 6px 12px; text-align: left; font: inherit; cursor: pointer; }
-  .city small { display: block; color: #8b949e; font-size: 12px; }
-  .city.on { border-color: #58a6ff; background: #0d2a4a; }
-  #help { bottom: 16px; left: 16px; color: #8b949e; font-size: 12px; padding: 8px 12px; }
-</style>
+<title>City Builder MMO</title>
+<link rel="stylesheet" href="theme.css">
 </head>
 <body>
-<canvas id="map"></canvas>
+<canvas id="game" tabindex="0"></canvas>
+<div id="status">Cargando…</div>
 <div id="hud" class="panel"><div class="time">Conectando…</div></div>
 <div id="cities" class="panel"></div>
-<div id="help" class="panel">Arrastra para moverte · rueda para hacer zoom · cada punto es un ciudadano real de camino a algún sitio</div>
+<div id="toast" class="panel" style="display:none"></div>
+<div id="tip" style="display:none"></div>
+<div id="toolbar" class="panel">
+  <button data-tool="look" class="on"><img src="" alt="">Mirar<small>1</small></button>
+  <div class="sep"></div>
+  <button data-tool="road"><img src="" alt="">Calle<small>2 · 10 €/m</small></button>
+  <button data-tool="avenue"><img src="" alt="">Avenida<small>3 · 20 €/m</small></button>
+  <button data-tool="curve"><img src="" alt="">Curva<small>4</small></button>
+  <div class="sep"></div>
+  <button data-tool="residential"><img src="" alt="">Viviendas<small>5</small></button>
+  <button data-tool="shop"><img src="" alt="">Comercio<small>6</small></button>
+  <button data-tool="office"><img src="" alt="">Oficinas<small>7</small></button>
+  <button data-tool="school"><img src="" alt="">Colegio<small>8 · 50.000 €</small></button>
+</div>
+<div id="help" class="panel">Botón derecho: girar · rueda: zoom · WASD o arrastrar: moverse · Esc: cancelar · Ctrl: sin enganche · <a href="2d.html" style="color:inherit">vista 2D</a></div>
 <script type="module">
-  import init from "./pkg/client.js";
-  init();
+  import init from "./pkg3d/client3d.js";
+  init().catch(e => {
+    // Bevy usa una excepción para tomar el control del bucle: no es un error.
+    if (!String(e).includes("Using exceptions for control flow")) {
+      document.getElementById("status").textContent = "Error al arrancar: " + e;
+    }
+  });
 </script>
 </body>
 </html>

@@ -1,0 +1,44 @@
+/* Tema de la interfaz. Cambia colores, tipografía o iconos aquí sin tocar el código.
+   Los iconos de la barra son imágenes en assets/ui/ (vacío = solo texto). */
+:root {
+  --panel-bg: rgba(18, 22, 28, 0.86);
+  --panel-border: #2f3742;
+  --text: #e8edf2;
+  --muted: #9aa6b2;
+  --accent: #4fb3ff;
+  --ok: #3fb950;
+  --err: #f85149;
+  --radius: 10px;
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: var(--text); }
+#game { position: fixed; inset: 0; width: 100vw; height: 100vh; outline: none; }
+.panel { position: fixed; background: var(--panel-bg); border: 1px solid var(--panel-border);
+  border-radius: var(--radius); padding: 12px 14px; backdrop-filter: blur(6px); }
+#hud { top: 16px; left: 16px; min-width: 270px; }
+#hud .time { font-size: 22px; font-weight: 650; }
+#hud .speed { color: var(--muted); margin-bottom: 8px; }
+#hud table { border-collapse: collapse; width: 100%; }
+#hud td { padding: 2px 0; }
+#hud td:last-child { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; padding-left: 16px; }
+#cities { top: 16px; right: 16px; display: flex; flex-direction: column; gap: 6px; }
+.city { background: #1b222b; color: var(--text); border: 1px solid var(--panel-border); border-radius: 8px;
+  padding: 6px 12px; text-align: left; font: inherit; cursor: pointer; }
+.city small { display: block; color: var(--muted); font-size: 12px; }
+.city.on { border-color: var(--accent); background: #0d2a4a; }
+#toolbar { bottom: 16px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; padding: 8px; }
+#toolbar button { background: #1b222b; color: var(--text); border: 1px solid var(--panel-border);
+  border-radius: 8px; padding: 8px 12px; font: inherit; cursor: pointer; min-width: 84px; }
+#toolbar button img { display: block; width: 28px; height: 28px; margin: 0 auto 4px; }
+#toolbar button img[src=""] { display: none; }
+#toolbar button small { display: block; color: var(--muted); font-size: 11px; }
+#toolbar button.on { border-color: var(--accent); background: #0d2a4a; }
+#toolbar .sep { width: 1px; background: var(--panel-border); margin: 2px 4px; }
+#tip { position: fixed; pointer-events: none; background: rgba(0,0,0,0.75); color: #fff; padding: 4px 8px;
+  border-radius: 6px; font-size: 12px; white-space: nowrap; }
+#toast { top: 16px; left: 50%; transform: translateX(-50%); padding: 0; overflow: hidden; }
+#toast div { padding: 8px 14px; }
+#toast .ok { border-left: 4px solid var(--ok); }
+#toast .err { border-left: 4px solid var(--err); }
+#help { bottom: 16px; left: 16px; color: var(--muted); font-size: 12px; padding: 8px 12px; max-width: 260px; }
+#status { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); font-size: 18px; }

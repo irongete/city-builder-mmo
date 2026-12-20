@@ -21,8 +21,13 @@ pub struct Trip {
     pub gid: u64,
     pub depart: GameTime,
     pub arrive: GameTime,
-    /// Cruces por los que pasa (índices de `Layout::nodes`).
+    /// Cruces por los que pasa (índices de `Layout::nodes`). Vacía si va directo por
+    /// el mismo tramo.
     pub path: Vec<u32>,
+    /// Edificios de salida y llegada (índices de `Layout::lots`): el viaje empieza y
+    /// acaba en su puerta.
+    pub from_lot: u32,
+    pub to_lot: u32,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -74,6 +79,9 @@ pub struct Lot {
     /// Orientación de la fachada, en radianes.
     pub rot: f32,
     pub kind: u8,
+    /// Tramo al que da la puerta (`u32::MAX` si ninguno) y posición en su curva (0..1).
+    pub edge: u32,
+    pub t: f32,
 }
 
 /// Lo que un jugador pide construir. El servidor decide si se puede.
@@ -160,6 +168,8 @@ mod tests {
                 depart: 100,
                 arrive: 400,
                 path: vec![1, 2, 3],
+                from_lot: 4,
+                to_lot: 5,
             }],
         };
         assert_eq!(decode::<ServerMsg>(&encode(&m)), Some(m));

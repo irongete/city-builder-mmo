@@ -115,6 +115,15 @@ fn samples_for(len: f32) -> usize {
     ((len / 10.0).ceil() as usize).clamp(1, 64)
 }
 
+/// Desde dónde sale o adónde llega un viaje: un cruce, o un punto de un tramo (la
+/// puerta de un edificio que da a esa calle).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Access {
+    Node(u32),
+    /// Tramo y posición en la curva (0 = cruce `a`, 1 = cruce `b`).
+    Edge(u32, f32),
+}
+
 pub struct Roads {
     /// Si la red se generó como rejilla, su tamaño (solo informativo).
     pub w: u32,
@@ -380,6 +389,75 @@ impl Roads {
         self.stats.query_total += t0.elapsed();
         self.stats.queries += 1;
         secs
+    }
+
+    /// Ruta entre dos puntos de acceso: se prueba a salir por cada extremo del tramo de
+    /// origen y a entrar por cada extremo del de destino, y se queda la más rápida. Si
+    /// los dos están en el mismo tramo, puede ir directo sin pasar por ningún cruce
+    /// (entonces `last_path` queda vacía).
+    pub fn route_access(&mut self, from: Access, to: Access) -> u32 {
+        let ends = |r: &Roads, a: Access| -> [(u32, u32); 2] {
+            match a {
+                Access::Node(n) => [(n, 0), (u32::MAX, 0)],
+                Access::Edge(e, t) => {
+                    let w = r.weight[e as usize] as f32;
+                    [
+                        (r.edge_a[e as usize], (w * t) as u32),
+                        (r.edge_b[e as usize], (w * (1.0 - t)) as u32),
+                    ]
+                }
+            }
+        };
+        if let (Access::Node(a), Access::Node(b)) = (from, to) {
+            return self.route(a, b);
+        }
+        let t0 = Instant::now();
+        let mut best = (cch::INF, u32::MAX, u32::MAX, 0u32, 0u32);
+        if let (Access::Edge(e1, t1), Access::Edge(e2, t2)) = (from, to) {
+            if e1 == e2 {
+                let d = (self.weight[e1 as usize] as f32 * (t1 - t2).abs()) as u32;
+                best = (d, u32::MAX, u32::MAX, 0, 0);
+            }
+        }
+        let (fa, ta) = (ends(self, from), ends(self, to));
+        for &(n1, c1) in fa.iter().filter(|x| x.0 != u32::MAX) {
+            for &(n2, c2) in ta.iter().filter(|x| x.0 != u32::MAX) {
+                let d = if n1 == n2 {
+                    0
+                } else {
+                    self.cch.distance(n1, n2)
+                };
+                if d < cch::INF && c1 + d + c2 < best.0 {
+                    best = (c1 + d + c2, n1, n2, c1, c2);
+                }
+            }
+        }
+        self.stats.query_total += t0.elapsed();
+        if best.0 >= cch::INF {
+            self.path.clear();
+            return TRIP_OVERHEAD_S;
+        }
+        if best.1 == u32::MAX {
+            // Directo por el mismo tramo.
+            if let Access::Edge(e, _) = from {
+                self.load[e as usize] += 1;
+            }
+            self.path.clear();
+            return best.0 / 10 + TRIP_OVERHEAD_S;
+        }
+        for (acc, n) in [(from, best.1), (to, best.2)] {
+            if let Access::Edge(e, _) = acc {
+                let _ = n;
+                self.load[e as usize] += 1;
+            }
+        }
+        if best.1 == best.2 {
+            self.path.clear();
+            self.path.push(best.1);
+            return best.0 / 10 + TRIP_OVERHEAD_S;
+        }
+        let mid = self.route(best.1, best.2) - TRIP_OVERHEAD_S;
+        mid + (best.3 + best.4) / 10 + TRIP_OVERHEAD_S
     }
 
     /// Convierte la carga de la ventana en tiempos nuevos (curva BPR) y vuelve a preparar.

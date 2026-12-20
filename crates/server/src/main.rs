@@ -67,10 +67,12 @@ fn layout_msg(l: CityLayout) -> Vec<u8> {
         lots: l
             .lots
             .iter()
-            .map(|&(p, rot, kind)| Lot {
+            .map(|&(p, rot, kind, edge, t)| Lot {
                 pos: [p.x, p.y],
                 rot,
                 kind,
+                edge,
+                t,
             })
             .collect(),
     })
@@ -213,7 +215,7 @@ fn main() {
     rt.block_on(async move {
         let app = Router::new()
             .route("/ws", get(ws_handler))
-            .fallback_service(ServeDir::new(&a.web))
+            .fallback_service(ServeDir::new(&a.web).precompressed_gzip())
             .with_state(shared);
         let addr = SocketAddr::from(([0, 0, 0, 0], a.port));
         println!("Listo: abre http://localhost:{} en el navegador", a.port);
@@ -246,6 +248,8 @@ fn simulate(mut world: World, sh: Arc<Shared>, speed: f32, orders: mpsc::Receive
                 depart: t.depart,
                 arrive: t.arrive,
                 path: t.path,
+                from_lot: t.from,
+                to_lot: t.to,
             });
         }
         {

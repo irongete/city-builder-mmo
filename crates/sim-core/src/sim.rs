@@ -60,7 +60,11 @@ pub struct TripOut {
     pub gid: u64,
     pub depart: GameTime,
     pub arrive: GameTime,
+    /// Cruces por los que pasa (puede estar vacía si va por el mismo tramo).
     pub path: Vec<u32>,
+    /// Edificios de salida y llegada (para dibujar el trozo hasta la puerta).
+    pub from: u32,
+    pub to: u32,
 }
 
 /// Un ciudadano que sale hacia otra ciudad.
@@ -266,14 +270,20 @@ impl Sim {
     }
 
     pub(crate) fn travel(&mut self, c: u32, t: GameTime, from: u32, to: u32, arrive: Action) {
-        let (fnode, tnode) = (self.city.bnode(from), self.city.bnode(to));
-        let secs = self.city.roads.route(fnode, tnode);
-        if self.record_trips && fnode != tnode {
+        let (fa, ta) = (self.city.access(from), self.city.access(to));
+        let secs = if from == to {
+            crate::roads::TRIP_OVERHEAD_S
+        } else {
+            self.city.roads.route_access(fa, ta)
+        };
+        if self.record_trips && from != to {
             self.trips_out.push(TripOut {
                 gid: self.city.c_gid[c as usize],
                 depart: t,
                 arrive: t + secs,
                 path: self.city.roads.last_path().to_vec(),
+                from,
+                to,
             });
         }
         self.stats.trips += 1;
