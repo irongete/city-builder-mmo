@@ -73,6 +73,14 @@ pub const BUDGET_ROADS: usize = 2;
 pub const BUDGET_SCHOOLS: usize = 3;
 pub const BUDGET_LINES: usize = 4;
 
+/// Parte de cada venta (ya sin impuesto) que la tienda paga a las oficinas por sus
+/// servicios: gestoría, publicidad, informática... Así las oficinas cobran de clientes reales.
+pub const SERVICE_PCT: i64 = 40;
+
+/// Sueldo mínimo y máximo que fijan las empresas al ajustar (céntimos al día).
+pub const MIN_WAGE: u32 = 3_000;
+pub const MAX_WAGE: u32 = 40_000;
+
 /// Mantenimiento diario de calles: 1 % de lo que costaron (céntimos por metro y día).
 pub const ROAD_UPKEEP_PER_M_DAY: i64 = 10;
 /// Coste diario de un colegio: fijo más una parte por alumno (céntimos).
@@ -181,6 +189,8 @@ pub struct City {
     /// Sueldo diario bruto por puesto, en céntimos.
     pub b_wage: Vec<u32>,
     pub b_cash: Vec<i64>,
+    /// Caja al empezar el día: las empresas comparan para saber si ganan o pierden.
+    pub b_cash_prev: Vec<i64>,
 
     /// Tesorería de la ciudad, en céntimos.
     pub treasury: i64,
@@ -235,6 +245,9 @@ pub struct City {
     /// Puestos libres en las ciudades vecinas, según el último mercado de trabajo.
     pub jobs_nearby: u32,
     pub budget: Budget,
+    /// Lo que las tiendas deben a las oficinas por sus servicios (céntimos), pendiente de
+    /// repartir cada hora entre las oficinas de la ciudad o de una vecina.
+    pub services_owed: i64,
     /// Comercios (derivado de `b_kind`, no se guarda).
     pub shops: Vec<u32>,
 }
@@ -420,7 +433,10 @@ impl City {
 
     /// Dinero total: ciudadanos + empresas + tesorería. Debe ser constante (libro cerrado).
     pub fn total_money(&self) -> i64 {
-        self.c_money.iter().sum::<i64>() + self.b_cash.iter().sum::<i64>() + self.treasury
+        self.c_money.iter().sum::<i64>()
+            + self.b_cash.iter().sum::<i64>()
+            + self.treasury
+            + self.services_owed
     }
 
     /// Nombre determinista, sin guardar nada en memoria.
@@ -728,6 +744,7 @@ impl City {
             b_leisure_cap,
             b_price,
             b_wage,
+            b_cash_prev: b_cash.clone(),
             b_cash,
             treasury: 0,
             c_home: c_home.clone(),
@@ -762,6 +779,7 @@ impl City {
             closing: Vec::new(),
             jobs_nearby: 0,
             budget: Budget::default(),
+            services_owed: 0,
         };
         city.derive_caches();
         (city, report)
@@ -825,6 +843,7 @@ impl City {
         self.b_price.push(0);
         self.b_wage.push(0);
         self.b_cash.push(0);
+        self.b_cash_prev.push(0);
         (self.b_kind.len() - 1) as u32
     }
 
@@ -851,6 +870,7 @@ impl City {
             b_price: Vec::new(),
             b_wage: Vec::new(),
             b_cash: Vec::new(),
+            b_cash_prev: Vec::new(),
             treasury: 0,
             c_home: Vec::new(),
             c_household: Vec::new(),
@@ -883,6 +903,7 @@ impl City {
             closing: Vec::new(),
             jobs_nearby: 0,
             budget: Budget::default(),
+            services_owed: 0,
             shops: Vec::new(),
         };
         c.gateway = c.push_building(BuildingKind::Gateway, 0, gw, 0.0, NONE, gw, 0.0);
@@ -917,6 +938,7 @@ impl City {
             let capital = self.b_capacity[i] as i64 * self.b_wage[i] as i64 * 60;
             self.b_cash[i] += capital;
             self.external_net += capital;
+            self.b_cash_prev[i] = self.b_cash[i];
         }
     }
 

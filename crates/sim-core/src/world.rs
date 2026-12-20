@@ -132,6 +132,10 @@ pub struct CityReport {
     pub stats: SimStats,
     pub cch_refresh_avg: Duration,
     pub budget: crate::city::Budget,
+    /// Caja de las empresas por tipo (viviendas, comercio, oficinas, colegios) y ahorros
+    /// de los vecinos presentes, en céntimos.
+    pub cash_by_kind: [i64; 4],
+    pub citizen_money: i64,
     /// Ver `protocol::CityStats`.
     pub demand_homes: u32,
     pub demand_shops: u32,
@@ -152,7 +156,7 @@ enum Reply {
         dirty: Vec<u32>,
         msgs: Vec<CityMsg>,
     },
-    Market(Vec<MarketOffer>),
+    Market(Vec<(MarketOffer, i64)>),
     Layout(CityLayout),
     OrderResult(Result<String, String>),
     Released {
@@ -245,8 +249,11 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                 .unwrap();
             }
             Cmd::Market => {
-                let mut v: Vec<MarketOffer> = sims.values().map(|s| s.market_offer()).collect();
-                v.sort_by_key(|o| o.hex);
+                let mut v: Vec<(MarketOffer, i64)> = sims
+                    .values_mut()
+                    .map(|s| (s.market_offer(), s.take_services_export()))
+                    .collect();
+                v.sort_by_key(|o| o.0.hex);
                 tx.send(Reply::Market(v)).unwrap();
             }
             Cmd::Release { hex } => {
@@ -329,6 +336,16 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                             stats: s.stats.clone(),
                             cch_refresh_avg: rs.refresh_total / rs.refreshes.max(1),
                             budget: c.budget.clone(),
+                            cash_by_kind: {
+                                let mut k = [0i64; 4];
+                                for b in 0..c.num_buildings() {
+                                    if (c.b_kind[b] as usize) < 4 {
+                                        k[c.b_kind[b] as usize] += c.b_cash[b];
+                                    }
+                                }
+                                k
+                            },
+                            citizen_money: c.c_money.iter().sum(),
                             demand_homes: if free_homes == 0 {
                                 (free_jobs + c.jobs_nearby as u64) as u32
                             } else {
@@ -373,6 +390,8 @@ pub struct World {
     in_flight: Vec<Transfer>,
     /// Mensajes entre ciudades pendientes de entregar en el próximo paso.
     msgs_in_flight: Vec<CityMsg>,
+    /// Pagos por servicios de tiendas de una ciudad a oficinas de otra (céntimos).
+    pub services_between_cities: i64,
     /// Contrataciones propuestas por el mercado de trabajo entre ciudades.
     pub market_proposals: u64,
     pub now: GameTime,
@@ -501,6 +520,7 @@ impl World {
             directory,
             in_flight: Vec::new(),
             msgs_in_flight: Vec::new(),
+            services_between_cities: 0,
             market_proposals: 0,
             now: 0,
             initial_money,
@@ -606,14 +626,38 @@ impl World {
         for w in &self.workers {
             w.tx.send(Cmd::Market).unwrap();
         }
-        let mut offers: Vec<MarketOffer> = Vec::new();
+        let mut both: Vec<(MarketOffer, i64)> = Vec::new();
         for w in &self.workers {
             match w.rx.recv().unwrap() {
-                Reply::Market(v) => offers.extend(v),
+                Reply::Market(v) => both.extend(v),
                 _ => unreachable!(),
             }
         }
-        offers.sort_by_key(|o| o.hex);
+        both.sort_by_key(|o| o.0.hex);
+        let (offers, exports): (Vec<MarketOffer>, Vec<i64>) = both.into_iter().unzip();
+        // Servicios: una ciudad sin oficinas paga a la vecina con más puestos de oficina.
+        // Si no hay ninguna, el dinero vuelve a su ciudad y espera a la próxima hora.
+        for (a, &cents) in exports.iter().enumerate() {
+            if cents == 0 {
+                continue;
+            }
+            let hex = offers[a].hex;
+            let best = neighbors(hex, self.params.cities)
+                .iter()
+                .filter_map(|h| offers.iter().find(|o| o.hex == *h))
+                .filter(|o| o.office_jobs > 0)
+                .max_by_key(|o| (o.office_jobs, std::cmp::Reverse(o.hex)))
+                .map(|o| o.hex)
+                .unwrap_or(hex);
+            if best != hex {
+                self.services_between_cities += cents;
+            }
+            self.msgs_in_flight.push(CityMsg::ServicePayment {
+                to_hex: best,
+                from_hex: hex,
+                cents,
+            });
+        }
         let idx: HashMap<u32, usize> = offers.iter().enumerate().map(|(i, o)| (o.hex, i)).collect();
         // Puestos que quedan en cada ciudad, en orden.
         let mut seats: Vec<Vec<(u32, u32)>> = offers.iter().map(|o| o.seats.clone()).collect();
@@ -835,6 +879,11 @@ impl World {
             if seen.insert((tr.record.gid, tr.record.seq)) {
                 n += 1;
                 money += tr.record.money;
+            }
+        }
+        for m in &self.msgs_in_flight {
+            if let CityMsg::ServicePayment { cents, .. } = m {
+                money += cents;
             }
         }
         (n, money)
@@ -1142,7 +1191,22 @@ mod tests {
             )
             .unwrap();
         }
-        w.run_until(3 * DAY + HOUR);
+        let mut last = (0i64, 0i64);
+        for d in [1u32, 2, 3, 6, 10, 20] {
+            w.run_until(d * DAY + HOUR);
+            let r = &w.report()[0];
+            if d == 20 {
+                // Del día 10 al 20 los vecinos gastan casi todo lo que cobran.
+                let (dw, ds) = (r.stats.wages_paid - last.0, r.stats.sales - last.1);
+                assert!(ds as f64 > 0.8 * dw as f64, "gastan {ds} de {dw}");
+            }
+            last = (r.stats.wages_paid, r.stats.sales);
+            eprintln!(
+                "día {d}: hab {} · caja tiendas {} € · oficinas {} € · vecinos {} € · sueldos {} € · ventas {} €",
+                r.residents, r.cash_by_kind[1] / 100, r.cash_by_kind[2] / 100, r.citizen_money / 100,
+                r.stats.wages_paid / 100, r.stats.sales / 100
+            );
+        }
         check(&w);
         let rep = w.report();
         for r in &rep {
@@ -1194,8 +1258,15 @@ mod tests {
                 )
                 .unwrap();
             }
-            // Ciudad 0: solo oficinas. Ciudad 1: solo viviendas. La gente de la 1 tendrá
-            // que trabajar en la 0.
+            // Ciudad 0: solo oficinas. Ciudad 1: solo viviendas, y se derriba su única
+            // oficina. La gente de la 1 tendrá que trabajar en la 0, y sus tiendas pagarán
+            // los servicios a las oficinas de la 0.
+            let l1 = w.layout(1);
+            for b in 0..l1.lots.len() as u32 {
+                if l1.lots[b as usize].2 == BuildingKind::Office as u8 {
+                    w.order(1, Order::DemolishLot { lot: b }).unwrap();
+                }
+            }
             for b in lots_near(w, 0, 450.0) {
                 w.order(
                     0,
@@ -1250,6 +1321,11 @@ mod tests {
             "nadie de la ciudad 1 trabaja en la 0"
         );
         assert!(rep[0].stats.emigrants + rep[0].stats.relocations > 0);
+        eprintln!(
+            "servicios pagados a oficinas de otra ciudad: {} €",
+            w.services_between_cities / 100
+        );
+        assert!(w.services_between_cities > 0);
         assert_eq!(left, 0, "las viviendas vacías se derriban");
 
         // Calles: no se puede quitar una con edificios; una suelta sí, con reembolso.

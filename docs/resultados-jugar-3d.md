@@ -76,6 +76,18 @@ desactiva el enganche.
   sigue cuadrando. Cada familia de fuera decide si viene según los impuestos: con 25 % de
   renta y 20 % de ventas, el test `taxes_pay_for_roads_and_schools` acaba con 118 vecinos
   frente a 567 con los tipos de partida, aunque cobra más por cada euro de sueldo.
+- **Las oficinas cobran de clientes reales.** Cada venta de una tienda (ya sin impuesto)
+  paga un 40 % en servicios a las oficinas (gestoría, publicidad, informática…). Cada hora ese
+  dinero se reparte entre las oficinas de la ciudad según su plantilla; si la ciudad no tiene
+  ninguna, el mercado lo manda a la vecina con más puestos de oficina, como mensaje
+  determinista (el dinero en camino cuenta en el libro).
+- **El gasto sigue a los ingresos.** En cada visita a una tienda se compran más o menos cosas
+  según los ahorros (1 a 20 unidades). Del día 10 al 20 del test los vecinos gastan en tiendas
+  el 94 % de lo que cobran (antes, un 6 %).
+- **Sueldos que se ajustan solos.** Cada noche cada empresa compara su caja con la del día
+  anterior: si pierde baja sueldos un 3 %, si gana y tiene 30 días de nómina de colchón los
+  sube un 3 % (entre 30 y 400 € al día). En una ciudad con muchas oficinas y pocas tiendas los
+  sueldos de oficina bajan, que es la señal para zonificar comercio.
 - **Demanda real**, en personas y no en un índice: viviendas = puestos libres que esperan
   vecino porque no queda casa; comercio = ratos de ocio que no encontraron tienda (llena,
   ninguna o sin dinero); trabajo = parados sin ningún puesto libre.
@@ -132,7 +144,7 @@ están en `web/theme.css`.
 - Calles con desnivel y puentes; terreno con relieve.
 - Malla de calle a partir de un modelo del catálogo (ahora el perfil son colores).
 - Más servicios que pidan los vecinos (parques, bomberos, policía, sanidad) y que afecten a
-  sus decisiones; las oficinas aún no venden nada y viven de su capital inicial (llegará con
-  el comercio).
+  sus decisiones.
+- Productos concretos y cadenas de suministro entre empresas (módulo de comercio).
 - Ver en el mapa la carretera entre ciudades por la que van y vuelven quienes trabajan en otra.
 - Mandar solo los cambios del plano en vez del plano entero.

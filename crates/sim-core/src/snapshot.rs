@@ -9,7 +9,7 @@ use crate::roads::Roads;
 use bytemuck::Pod;
 use std::time::{Duration, Instant};
 
-const MAGIC: &[u8; 8] = b"CBMMO\0v7";
+const MAGIC: &[u8; 8] = b"CBMMO\0v8";
 
 fn put<T: Pod>(out: &mut Vec<u8>, col: &[T]) {
     out.extend_from_slice(&(col.len() as u64).to_le_bytes());
@@ -52,7 +52,9 @@ pub fn save(city: &City, now: u32) -> (Vec<u8>, SnapshotReport) {
         ],
     );
     put(&mut raw, &[city.treasury, city.external_net]);
-    put(&mut raw, &city.budget.to_vec());
+    let mut bv = city.budget.to_vec();
+    bv.push(city.services_owed);
+    put(&mut raw, &bv);
     let pending: Vec<u32> = city
         .pending_builds
         .iter()
@@ -83,6 +85,7 @@ pub fn save(city: &City, now: u32) -> (Vec<u8>, SnapshotReport) {
     put(&mut raw, &city.b_price);
     put(&mut raw, &city.b_wage);
     put(&mut raw, &city.b_cash);
+    put(&mut raw, &city.b_cash_prev);
     put(&mut raw, &city.c_home);
     put(&mut raw, &city.c_household);
     put(&mut raw, &city.c_job);
@@ -173,6 +176,7 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
     let b_price = take(&raw, &mut p);
     let b_wage = take(&raw, &mut p);
     let b_cash = take(&raw, &mut p);
+    let b_cash_prev = take(&raw, &mut p);
     let c_home = take(&raw, &mut p);
     let c_household = take(&raw, &mut p);
     let c_job = take(&raw, &mut p);
@@ -234,6 +238,7 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
         b_price,
         b_wage,
         b_cash,
+        b_cash_prev,
         treasury: treasury[0],
         c_home,
         c_household,
@@ -266,6 +271,7 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
         closing,
         jobs_nearby,
         budget: crate::city::Budget::from_vec(&budget_v),
+        services_owed: budget_v[budget_v.len() - 1],
         shops: Vec::new(),
     };
     city.derive_caches();
@@ -294,12 +300,14 @@ pub fn fingerprint(city: &City) -> u64 {
     }
     let mut h = fold(city.seed, &[city.treasury, city.external_net]);
     h = fold(h, &city.budget.to_vec());
+    h = fold(h, &[city.services_owed]);
     h = fold(h, &city.b_kind);
     h = fold(h, &city.roads.node_pos);
     h = fold(h, &city.b_pos);
     h = fold(h, &city.b_capacity);
     h = fold(h, city.roads.weights());
     h = fold(h, &city.b_cash);
+    h = fold(h, &city.b_wage);
     h = fold(h, &city.b_visitors);
     h = fold(h, &city.b_used);
     h = fold(h, &city.c_job);

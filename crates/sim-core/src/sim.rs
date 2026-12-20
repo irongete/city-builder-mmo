@@ -77,6 +77,12 @@ pub enum CityMsg {
     },
     /// Puestos libres que quedan en las ciudades vecinas.
     JobsNearby { to_hex: u32, free: u32 },
+    /// Pago de las tiendas de otra ciudad a las oficinas de esta (céntimos).
+    ServicePayment {
+        to_hex: u32,
+        from_hex: u32,
+        cents: i64,
+    },
 }
 
 impl CityMsg {
@@ -85,7 +91,8 @@ impl CityMsg {
             CityMsg::ReleaseSeat { to_hex, .. }
             | CityMsg::ReserveSeat { to_hex, .. }
             | CityMsg::SeatReserved { to_hex, .. }
-            | CityMsg::JobsNearby { to_hex, .. } => to_hex,
+            | CityMsg::JobsNearby { to_hex, .. }
+            | CityMsg::ServicePayment { to_hex, .. } => to_hex,
         }
     }
     fn order_key(&self) -> (u8, u64, u32) {
@@ -94,6 +101,7 @@ impl CityMsg {
             CityMsg::ReserveSeat { building, gid, .. } => (1, gid, building),
             CityMsg::SeatReserved { gid, building, .. } => (2, gid, building),
             CityMsg::JobsNearby { free, .. } => (3, 0, free),
+            CityMsg::ServicePayment { from_hex, .. } => (4, from_hex as u64, 0),
         }
     }
 }
@@ -104,6 +112,8 @@ pub struct MarketOffer {
     pub hex: u32,
     pub unemployed: Vec<u64>,
     pub seats: Vec<(u32, u32)>,
+    /// Puestos en oficinas que funcionan (para elegir a quién comprar servicios).
+    pub office_jobs: u32,
 }
 
 /// Tiempo por carretera entre dos ciudades vecinas, de punto de paso a punto de paso.
@@ -286,6 +296,7 @@ impl Sim {
         let hex = self.city.hex;
         for m in msgs {
             match m {
+                CityMsg::ServicePayment { cents, .. } => self.city.services_owed += cents,
                 CityMsg::ReleaseSeat { building, .. } => {
                     let b = building as usize;
                     self.city.b_used[b] = self.city.b_used[b].saturating_sub(1);
@@ -363,6 +374,7 @@ impl Sim {
             hex: c.hex,
             unemployed,
             seats,
+            office_jobs: self.working_offices().map(|b| c.b_capacity[b]).sum(),
         }
     }
 
@@ -458,6 +470,10 @@ impl Sim {
             }
             if t > 0 && t % DAY == 0 {
                 self.city.budget.roll_day();
+                self.review_wages();
+            }
+            if t % HOUR == 0 {
+                self.pay_services();
             }
             if self.city.growth {
                 if t % HOUR == 0 {
@@ -507,6 +523,77 @@ impl Sim {
         c.external_net -= roads + schools;
         c.budget.today[BUDGET_ROADS] -= roads;
         c.budget.today[BUDGET_SCHOOLS] -= schools;
+    }
+
+    /// Cada empresa mira cada noche cómo le ha ido el día: si pierde dinero baja sueldos
+    /// un 3 %; si gana y tiene colchón (30 días de nómina) los sube. Así los sueldos se
+    /// ajustan a lo que de verdad venden, sin fijarlos a mano.
+    fn review_wages(&mut self) {
+        use crate::city::{BuildingKind, MAX_WAGE, MIN_WAGE};
+        let c = &mut self.city;
+        for b in 0..c.num_buildings() {
+            let firm = matches!(
+                BuildingKind::from_u8(c.b_kind[b]),
+                BuildingKind::Shop | BuildingKind::Office
+            );
+            if firm && c.b_capacity[b] > 0 && c.b_used[b] > 0 {
+                let payroll = c.b_used[b] as i64 * c.b_wage[b] as i64;
+                let delta = c.b_cash[b] - c.b_cash_prev[b];
+                let w = c.b_wage[b];
+                if delta < -payroll / 20 {
+                    c.b_wage[b] = (w - w * 3 / 100).max(MIN_WAGE);
+                } else if delta > payroll / 20 && c.b_cash[b] > 30 * payroll {
+                    c.b_wage[b] = (w + w * 3 / 100).min(MAX_WAGE);
+                }
+            }
+            c.b_cash_prev[b] = c.b_cash[b];
+        }
+    }
+
+    /// Oficinas construidas y abiertas.
+    fn working_offices(&self) -> impl Iterator<Item = usize> + '_ {
+        let c = &self.city;
+        (0..c.num_buildings()).filter(move |&b| {
+            c.b_kind[b] == crate::city::BuildingKind::Office as u8
+                && c.b_capacity[b] > 0
+                && !c.is_under_construction(b as u32)
+        })
+    }
+
+    /// Reparte lo que deben las tiendas entre las oficinas de la ciudad, según su plantilla.
+    /// Si no hay ninguna, el dinero espera a que el mercado lo mande a una vecina.
+    fn pay_services(&mut self) {
+        let owed = self.city.services_owed;
+        if owed <= 0 {
+            return;
+        }
+        let offices: Vec<usize> = self.working_offices().collect();
+        let staff: i64 = offices
+            .iter()
+            .map(|&b| self.city.b_capacity[b] as i64)
+            .sum();
+        if staff == 0 {
+            return;
+        }
+        let mut left = owed;
+        for (k, &b) in offices.iter().enumerate() {
+            let share = if k + 1 == offices.len() {
+                left
+            } else {
+                owed * self.city.b_capacity[b] as i64 / staff
+            };
+            self.city.b_cash[b] += share;
+            left -= share;
+        }
+        self.city.services_owed = 0;
+    }
+
+    /// Lo que se debe a oficinas de fuera porque aquí no hay ninguna (lo saca de la ciudad).
+    pub fn take_services_export(&mut self) -> i64 {
+        if self.working_offices().next().is_some() {
+            return 0;
+        }
+        std::mem::take(&mut self.city.services_owed)
     }
 
     #[inline]
@@ -720,10 +807,16 @@ impl Sim {
             Action::ArriveLeisure => {
                 let v = self.city.c_loc[i] as usize;
                 if self.city.b_visitors[v] < self.city.b_leisure_cap[v] {
-                    let price = self.city.b_price[v] as i64;
+                    // Cuánto compra depende de lo que tiene ahorrado: con más ahorros, más
+                    // cosas (hasta 20). Así el gasto sigue a los ingresos y el dinero circula.
+                    let unit = self.city.b_price[v] as i64;
+                    let items = (self.city.c_money[i] / (unit * 8)).clamp(1, 20);
+                    let price = unit * items;
                     let tax = price * self.city.budget.sales_tax_pct as i64 / 100;
+                    let fee = (price - tax) * crate::city::SERVICE_PCT / 100;
                     self.city.c_money[i] -= price;
-                    self.city.b_cash[v] += price - tax;
+                    self.city.b_cash[v] += price - tax - fee;
+                    self.city.services_owed += fee;
                     self.city.treasury += tax;
                     self.city.budget.today[BUDGET_SALES_TAX] += tax;
                     self.stats.sales += price;
