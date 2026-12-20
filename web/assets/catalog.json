@@ -40,8 +40,12 @@
   "fire": { "box": [17, 16, 17], "color": "#ff6a1a", "alpha": 0.55 },
   "empty_lot": { "box": [17, 0.05, 17], "color": "#ffffff", "alpha": 0.16 },
   "roads": {
-    "local":  { "width": 8,  "color": "#3b3f45", "sidewalk": 2.0, "sidewalk_color": "#9a9da1", "line_color": "" },
-    "avenue": { "width": 14, "color": "#34383d", "sidewalk": 2.5, "sidewalk_color": "#9a9da1", "line_color": "#e8e2c8" }
+    "local":  { "width": 8,  "color": "#3b3f45", "sidewalk": 2.0, "sidewalk_color": "#9a9da1", "line_color": "",
+                "texture": "textures/calzada.png", "sidewalk_texture": "textures/acera.png", "texture_length_m": 8 },
+    "avenue": { "width": 14, "color": "#34383d", "sidewalk": 2.5, "sidewalk_color": "#9a9da1", "line_color": "#e8e2c8",
+                "texture": "textures/avenida.png", "sidewalk_texture": "textures/acera.png", "texture_length_m": 8,
+                "_ejemplo_pieza_modelada": "Renombra esta clave a 'segment' para usar una malla glTF doblada por la curva en vez de la textura",
+                "_segment": { "mesh": "models/ejemplo_bulevar.gltf#Mesh0/Primitive0", "material": "models/ejemplo_bulevar.gltf#Material0", "length_m": 12 } }
   },
   "vehicles": [
     { "box": [1.9, 1.5, 4.3], "color": "#e8e8e8" },

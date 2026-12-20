@@ -34,6 +34,7 @@ pub fn start() -> Result<(), JsValue> {
         .init_resource::<View>()
         .init_resource::<Rig>()
         .init_resource::<ToolState>()
+        .init_resource::<WaitingAssets>()
         .init_resource::<Cars>()
         .add_systems(Startup, setup)
         .add_systems(
@@ -60,6 +61,10 @@ pub fn start() -> Result<(), JsValue> {
 
 #[derive(Resource)]
 struct Art(Catalog);
+
+/// Piezas del catálogo que se esperan para redibujar la ciudad.
+#[derive(Resource, Default)]
+struct WaitingAssets(Vec<UntypedHandle>);
 
 struct LayoutData {
     size: f32,
@@ -419,6 +424,30 @@ fn color(c: &str, alpha: f32) -> Color {
 }
 
 /// Material para superficies planas sobre el suelo (calles): por las dos caras.
+/// Material con imagen que se repite (para calzadas y aceras).
+fn textured_material(
+    mats: &mut Assets<StandardMaterial>,
+    assets: &AssetServer,
+    path: &str,
+) -> Handle<StandardMaterial> {
+    use bevy::image::{ImageAddressMode, ImageLoaderSettings};
+    let img: Handle<Image> = assets
+        .load_builder()
+        .with_settings(|s: &mut ImageLoaderSettings| {
+            s.sampler
+                .get_or_init_descriptor()
+                .set_address_mode(ImageAddressMode::Repeat);
+        })
+        .load(path.to_string());
+    mats.add(StandardMaterial {
+        base_color_texture: Some(img),
+        perceptual_roughness: 0.95,
+        cull_mode: None,
+        double_sided: true,
+        ..default()
+    })
+}
+
 fn flat_material(mats: &mut Assets<StandardMaterial>, c: &str) -> Handle<StandardMaterial> {
     mats.add(StandardMaterial {
         base_color: color(c, 1.0),
@@ -529,8 +558,20 @@ fn rebuild_city(
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut rig: ResMut<Rig>,
     tool: Res<ToolState>,
+    mut waiting: ResMut<WaitingAssets>,
+    gltf_mats: Res<Assets<bevy::gltf::GltfMaterial>>,
 ) {
     let Some(art) = art else { return };
+    // Piezas del catálogo que aún se están cargando: al llegar, se redibuja la ciudad.
+    if !waiting.0.is_empty()
+        && waiting
+            .0
+            .iter()
+            .all(|h| assets.is_loaded_with_dependencies(h.id()))
+    {
+        waiting.0.clear();
+        view.dirty = true;
+    }
     if !view.dirty {
         return;
     }
@@ -569,24 +610,72 @@ fn rebuild_city(
         if edges.is_empty() {
             continue;
         }
+        // Pieza modelada del catálogo, si la hay y ya está cargada.
+        let mut modelled = false;
+        if let Some(seg) = &style.segment {
+            let h: Handle<Mesh> = assets.load(seg.mesh.clone());
+            let src = meshes.get(&h).cloned();
+            match src.and_then(|m| geom::deform_along(&l.nodes, &edges, &m, seg.length_m)) {
+                Some(mesh) => {
+                    // El material del glTF se copia a uno estándar cuando ha cargado.
+                    let gm = (!seg.material.is_empty())
+                        .then(|| assets.load::<bevy::gltf::GltfMaterial>(seg.material.clone()));
+                    let mat = match gm.as_ref().and_then(|h| gltf_mats.get(h)) {
+                        Some(g) => mats.add(StandardMaterial {
+                            base_color: g.base_color,
+                            base_color_texture: g.base_color_texture.clone(),
+                            perceptual_roughness: g.perceptual_roughness,
+                            metallic: g.metallic,
+                            cull_mode: None,
+                            double_sided: true,
+                            ..default()
+                        }),
+                        None => {
+                            if let Some(h) = gm {
+                                waiting.0.push(h.untyped());
+                            }
+                            flat_material(&mut mats, &style.color)
+                        }
+                    };
+                    commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat), CityPart));
+                    modelled = true;
+                }
+                None => waiting.0.push(h.untyped()),
+            }
+        }
+        let v_len = if style.texture_length_m > 0.0 {
+            style.texture_length_m
+        } else {
+            style.width
+        };
         let layers = [
             (
                 style.width + 2.0 * style.sidewalk,
                 0.15,
                 style.sidewalk_color.as_str(),
+                style.sidewalk_texture.as_str(),
             ),
-            (style.width, 0.35, style.color.as_str()),
+            (
+                style.width,
+                0.35,
+                style.color.as_str(),
+                style.texture.as_str(),
+            ),
         ];
-        for (w, y, c) in layers {
-            let mesh = geom::road_mesh(&l.nodes, &edges, w, y);
-            commands.spawn((
-                Mesh3d(meshes.add(mesh)),
-                MeshMaterial3d(flat_material(&mut mats, c)),
-                CityPart,
-            ));
+        for (w, y, c, tex) in layers {
+            if modelled {
+                break;
+            }
+            let mesh = geom::road_mesh(&l.nodes, &edges, w, y, v_len);
+            let mat = if tex.is_empty() {
+                flat_material(&mut mats, c)
+            } else {
+                textured_material(&mut mats, &assets, tex)
+            };
+            commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat), CityPart));
         }
-        if !style.line_color.is_empty() {
-            let mesh = geom::road_mesh(&l.nodes, &edges, 0.3, 0.5);
+        if !style.line_color.is_empty() && !modelled && style.texture.is_empty() {
+            let mesh = geom::road_mesh(&l.nodes, &edges, 0.3, 0.5, v_len);
             commands.spawn((
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(flat_material(&mut mats, &style.line_color)),
@@ -639,8 +728,16 @@ fn rebuild_city(
     if let Some(js) = joint_style {
         let mat_side = material(&mut mats, &js.sidewalk_color, 1.0);
         let mat_road = material(&mut mats, &js.color, 1.0);
+        let piece = js
+            .junction
+            .as_ref()
+            .map(|v| shape(v, &assets, &mut meshes, &mut mats));
         for (&n, &w) in &joint_w {
             let p = l.nodes[n as usize];
+            if let Some(s) = &piece {
+                place(&mut commands, s, p, 0.0, ());
+                continue;
+            }
             commands.spawn((
                 Mesh3d(meshes.add(Cylinder::new(w / 2.0 + js.sidewalk, 0.3))),
                 MeshMaterial3d(mat_side.clone()),

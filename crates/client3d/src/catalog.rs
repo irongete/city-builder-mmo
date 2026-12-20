@@ -73,6 +73,33 @@ pub struct RoadStyle {
     /// Línea central (vacío = sin línea).
     #[serde(default)]
     pub line_color: String,
+    /// Imagen de la calzada y de la acera (ruta dentro de `assets/`; vacío = color liso).
+    /// En la calzada, el ancho de la imagen va de acera a acera.
+    #[serde(default)]
+    pub texture: String,
+    #[serde(default)]
+    pub sidewalk_texture: String,
+    /// Cada cuántos metros se repite la imagen a lo largo de la calle (0 = el ancho).
+    #[serde(default)]
+    pub texture_length_m: f32,
+    /// Pieza de calle modelada que se repite y se dobla por la curva. Si está, sustituye a
+    /// las tiras de colores.
+    #[serde(default)]
+    pub segment: Option<RoadSegment>,
+    /// Pieza que se pone en cada cruce (si no, un disco del color de la calzada).
+    #[serde(default)]
+    pub junction: Option<Visual>,
+}
+
+/// Malla de un tramo de calle: x de lado a lado (0 en el centro), y hacia arriba y z a lo
+/// largo, de 0 a `length_m`. Ejemplo: `models/calle.glb#Mesh0/Primitive0` y
+/// `models/calle.glb#Material0`.
+#[derive(Deserialize, Clone, Debug)]
+pub struct RoadSegment {
+    pub mesh: String,
+    #[serde(default)]
+    pub material: String,
+    pub length_m: f32,
 }
 
 #[derive(Deserialize, Clone, Debug)]
