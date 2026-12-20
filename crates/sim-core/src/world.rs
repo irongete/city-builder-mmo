@@ -1829,6 +1829,19 @@ mod tests {
             v.push(0);
             assert_eq!(crate::city::Budget::from_vec(&v), r.budget);
         }
+        // Tiempo libre por necesidades: se eligen todas las opciones reales.
+        for r in &rep {
+            eprintln!(
+                "  ciudad {}: tiempo libre {:?} = {:?}",
+                r.hex,
+                crate::needs::CHOICE_NAMES,
+                r.stats.choices
+            );
+            assert!(
+                r.stats.choices.iter().all(|&n| n > 0),
+                "alguna opción nunca se elige"
+            );
+        }
         let per_sale = |r: &CityReport| r.stats.business_tax as f64 / r.stats.sales.max(1) as f64;
         assert!(per_sale(&rep[1]) > per_sale(&rep[0]));
     }
@@ -1982,6 +1995,9 @@ mod tests {
         assert!(r.stats.couples > 0, "nadie se empareja");
         assert!(r.stats.moved_out > 0, "nadie se independiza");
         assert!(r.stats.retirements > 0, "nadie se jubila");
+        // Sin parques ni vecinas, nadie elige parque ni turismo.
+        assert_eq!(r.stats.choices[3] + r.stats.choices[4], 0);
+        assert!(r.stats.choices[1] > 0 && r.stats.choices[2] > 0);
     }
 
     #[test]

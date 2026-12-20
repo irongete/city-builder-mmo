@@ -295,3 +295,21 @@ Test `families_move_to_the_city_where_they_work`: un pueblo con casas y sin trab
 a otro con oficinas; cuando el segundo construye viviendas, 340 personas se mudan a él en
 5 días (336 consiguen casa; 4 llegan cuando un inmigrante ya la había ocupado y se van del
 mundo).
+
+## Decisiones por necesidades
+
+Módulo `sim-core/src/needs.rs`. En su tiempo libre (al salir del trabajo o del colegio, o
+en un día libre) cada vecino puntúa las opciones reales que tiene a mano y elige la de
+más utilidad:
+- Casa: cansancio, y más de noche (antes de las 7 o desde las 21).
+- Comer: hambre; solo una tienda de alimentación con género y aforo libre.
+- Compras (ropa, hogar): falta de diversión; con dinero para pagarlo.
+- Parque: falta de diversión, gratis; peor con mucha hambre. También niños desde 6 años.
+- Turismo en una vecina: falta de diversión, con ahorros; se le ocurre con la
+  probabilidad de turismo de la ciudad y compite con lo demás.
+La distancia (0,25 por km) y no poder gastar mucho restan; cada rasgo de personalidad
+(`c_traits`) multiplica el gusto por cada opción entre 0,7 y 1,3; un poco de azar evita que
+todos elijan igual. Lo que se compra tiene efecto: comer quita mucha hambre, ropa y hogar
+divierten más. En el trabajo ya solo se toma un bocadillo, así que al salir hay hambre de
+verdad. El panel muestra el reparto de lo que eligen.
+Pendiente: una necesidad de salud continua (hoy se enferma al azar al despertar).

@@ -302,6 +302,9 @@ pub struct SimStats {
     pub migrants_turned_away: u64,
     /// Personas que se han mudado a la ciudad donde trabajaban.
     pub moved_for_work: u64,
+    /// Qué eligen en su tiempo libre: casa, comer, compras, parque, turismo
+    /// (ver `needs::CHOICE_NAMES`).
+    pub choices: [u64; 5],
     pub sim_wall: Duration,
 }
 
@@ -1047,7 +1050,7 @@ impl Sim {
     }
 
     /// Vuelve a casa, esté en su ciudad o en otra.
-    fn go_home(&mut self, c: u32, t: GameTime, from: u32) {
+    pub(crate) fn go_home(&mut self, c: u32, t: GameTime, from: u32) {
         let i = c as usize;
         if self.city.c_home_hex[i] == self.city.hex {
             let home = self.city.c_home[i];
@@ -1062,63 +1065,9 @@ impl Sim {
         }
     }
 
-    /// Busca un comercio real con aforo libre cerca del edificio `near`: mira unos
-    /// cuantos al azar y se queda con el más cercano.
-    fn find_venue(&self, rng: &mut Rng, near: u32) -> u32 {
-        let c = &self.city;
-        if c.shops.is_empty() {
-            return NONE;
-        }
-        let mut best = NONE;
-        let mut best_d = f32::MAX;
-        for _ in 0..16 {
-            let b = c.shops[rng.below(c.shops.len() as u32) as usize];
-            let i = b as usize;
-            if c.b_visitors[i] < c.b_leisure_cap[i] && c.b_price[i] > 0 {
-                let d = c.bdist(near, b);
-                if d < best_d {
-                    best = b;
-                    best_d = d;
-                }
-            }
-        }
-        best
-    }
-
-    /// Decide si va a hacer algo de ocio desde `from` o vuelve a casa.
-    fn leisure_or_home(&mut self, c: u32, t: GameTime, from: u32, rng: &mut Rng, p: f32) {
-        let i = c as usize;
-        let wants = self.city.c_age[i] >= ADULT_AGE
-            && (self.city.c_fun[i] < 150 || self.city.c_hunger[i] > 150)
-            && rng.chance(p);
-        if wants {
-            // Turismo: solo desde su propia ciudad, hacia una vecina.
-            if self.city.c_home_hex[i] == self.city.hex
-                && !self.neighbors.is_empty()
-                && rng.chance(self.tourism_chance)
-            {
-                let dest = self.neighbors[rng.below(self.neighbors.len() as u32) as usize];
-                self.stats.tourist_trips += 1;
-                self.leave_city(c, t, from, dest, Purpose::Leisure);
-                return;
-            }
-            // Sin hambre, a veces prefiere un paseo por un parque cercano (gratis).
-            if self.city.c_hunger[i] <= 150 && rng.chance(0.5) {
-                let p = self.city.park_near(from);
-                if p != NONE {
-                    self.travel(c, t, from, p, Action::ArriveLeisure);
-                    return;
-                }
-            }
-            let v = self.find_venue(rng, from);
-            if v != NONE && self.city.c_money[i] >= self.city.b_price[v as usize] as i64 {
-                self.travel(c, t, from, v, Action::ArriveLeisure);
-                return;
-            }
-            self.stats.leisure_no_venue += 1;
-            self.city.budget.unmet_leisure[0] += 1;
-        }
-        self.go_home(c, t, from);
+    /// Tiempo libre desde `from`: lo decide por sus necesidades (ver `needs`).
+    fn leisure_or_home(&mut self, c: u32, t: GameTime, from: u32, rng: &mut Rng, _p: f32) {
+        self.free_time(c, t, from, rng);
     }
 
     fn arrive_home(&mut self, c: u32, t: GameTime) {
@@ -1217,7 +1166,7 @@ impl Sim {
                     self.stats.wages_paid += wage;
                     self.stats.taxes += tax;
                 }
-                self.city.c_hunger[i] = self.city.c_hunger[i].saturating_sub(100); // comida en el trabajo
+                self.city.c_hunger[i] = self.city.c_hunger[i].saturating_sub(40); // bocadillo en el trabajo
                 self.leisure_or_home(c, t, job, &mut rng, 0.5);
             }
             Action::ArriveLeisure => {
@@ -1258,8 +1207,17 @@ impl Sim {
                     self.stats.taxes += tax;
                     self.stats.leisure_visits += 1;
                     self.city.b_visitors[v] += 1;
-                    self.city.c_fun[i] = self.city.c_fun[i].saturating_add(120);
-                    self.city.c_hunger[i] = self.city.c_hunger[i].saturating_sub(80);
+                    // Comer quita el hambre; ropa y cosas de casa divierten más. Sin
+                    // productos, cada tienda da un poco de las dos cosas.
+                    let (fun, food) = match self.city.goods.product.get(v) {
+                        Some(&p) if self.uses_goods() && p == crate::needs::FOOD_PRODUCT => {
+                            (50, 160)
+                        }
+                        Some(_) if self.uses_goods() => (160, 20),
+                        _ => (120, 80),
+                    };
+                    self.city.c_fun[i] = self.city.c_fun[i].saturating_add(fun);
+                    self.city.c_hunger[i] = self.city.c_hunger[i].saturating_sub(food);
                     self.city.c_state[i] = State::AtLeisure as u8;
                     self.schedule(c, t + rng.range(45, 150) * MINUTE, Action::EndLeisure);
                 } else {
@@ -1347,7 +1305,7 @@ impl Sim {
                     p if p == Purpose::Migrate as u8 => self.settle(i, t),
                     p if p == Purpose::Leisure as u8 => {
                         // Busca un comercio de la ciudad que visita.
-                        let v = self.find_venue(&mut rng, gw);
+                        let v = self.find_shop(&mut rng, gw, None);
                         if v != NONE && self.city.c_money[i] >= self.city.b_price[v as usize] as i64
                         {
                             self.travel(c, t, gw, v, Action::ArriveLeisure);

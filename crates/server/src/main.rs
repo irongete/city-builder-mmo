@@ -578,6 +578,7 @@ fn simulate(
                     abandoned: r.abandoned,
                     moved_in: r.stats.moved_in as u32,
                     moved_away: r.stats.moved_away as u32,
+                    choices: r.stats.choices.map(|n| n as u32),
                 })
                 .collect();
             let bytes = encode(&ServerMsg::Stats { cities: stats });
