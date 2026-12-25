@@ -1,0 +1,7 @@
+.git
+target
+web/pkg3d
+docs
+observabilidad
+mundo.bin*
+*.snap

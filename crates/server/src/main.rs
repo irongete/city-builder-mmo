@@ -4,7 +4,10 @@
 //! Uso: cargo run --release -p server -- [--cities 3] [--citizens 30000] [--workers 2]
 //!                                       [--speed 60] [--start 6.5] [--port 8080] [--web web]
 //!                                       [--big] [--mundo mundo.bin] [--nuevo]
-//!                                       [--abandono-dias 7]
+//!                                       [--abandono-dias 7] [--base /ruta]
+//!
+//! `--base /city-builder-mmo` sirve el juego bajo esa subruta (detrás de un proxy que no
+//! la quita), como en irongete.com. Ver `docs/despliegue.md`.
 //!
 //! Por defecto cada ciudad empieza como un pueblo de unos 10 vecinos y crece con lo que
 //! se construye desde el navegador. `--citizens` es entonces el tamaño máximo del terreno.
@@ -28,7 +31,8 @@ use accounts::Accounts;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
-use axum::response::IntoResponse;
+use axum::http::{header, HeaderValue};
+use axum::response::{IntoResponse, Redirect};
 use axum::routing::get;
 use axum::Router;
 use protocol::{decode, encode, CityInfo, CityStats, ClientMsg, Edge, Lot, Order, ServerMsg, Trip};
@@ -45,6 +49,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use tower_http::services::ServeDir;
+use tower_http::set_header::SetResponseHeaderLayer;
 
 /// Un mensaje ya codificado, con la ciudad a la que se refiere (None = para todos).
 type Outgoing = Arc<(Option<u32>, Vec<u8>)>;
@@ -247,6 +252,8 @@ struct Args {
     fresh: bool,
     /// Días de juego sin entrar tras los que una ciudad se abandona.
     abandon_days: f32,
+    /// Subruta pública sin barra final ("/city-builder-mmo"), o vacía si es la raíz.
+    base: String,
 }
 
 fn args() -> Args {
@@ -262,6 +269,7 @@ fn args() -> Args {
         save: None,
         fresh: false,
         abandon_days: 7.0,
+        base: String::new(),
     };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -286,6 +294,14 @@ fn args() -> Args {
             "--web" => a.web = val.clone(),
             "--mundo" => a.save = Some(val.clone()),
             "--abandono-dias" => a.abandon_days = val.parse().expect("--abandono-dias"),
+            "--base" => {
+                let b = val.trim_matches('/');
+                a.base = if b.is_empty() {
+                    String::new()
+                } else {
+                    format!("/{b}")
+                };
+            }
             other => panic!("opción desconocida: {other}"),
         }
         i += 2;
@@ -369,6 +385,15 @@ fn main() {
         other => {
             if let Some(Err(e)) = other {
                 eprintln!("No se pudo cargar el mundo ({e}); empiezo uno nuevo");
+                // El mundo nuevo se guardará encima: dejar una copia del que no se entiende.
+                if let Some(p) = &a.save {
+                    let secs = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    let copy = format!("{p}.sin-cargar-{secs}");
+                    std::fs::copy(p, &copy).expect("no se pudo copiar el mundo anterior");
+                    eprintln!("El fichero anterior queda en {copy}");
+                }
             }
             println!("Generando {} ciudades...", a.cities);
             let mut w = World::new(params);
@@ -458,12 +483,44 @@ fn main() {
         }
         let app = app
             .fallback_service(ServeDir::new(&a.web).precompressed_gzip())
+            // Navegadores y CDN preguntan siempre si hay versión nueva: el .js y el .wasm
+            // tienen que ser de la misma compilación.
+            .layer(SetResponseHeaderLayer::if_not_present(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-cache"),
+            ))
             .with_state(shared);
+        let app = under_base(app, &a.base);
         let addr = SocketAddr::from(([0, 0, 0, 0], a.port));
-        println!("Listo: abre http://localhost:{} en el navegador", a.port);
+        println!(
+            "Listo: abre http://localhost:{}{}/ en el navegador",
+            a.port, a.base
+        );
         let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
         axum::serve(listener, app).await.unwrap();
     });
+}
+
+/// Cuelga el juego de `base`. Sin la barra final se redirige, porque las rutas de la página
+/// son relativas.
+fn under_base(app: Router, base: &str) -> Router {
+    if base.is_empty() {
+        return app;
+    }
+    let bare = base.to_string();
+    Router::new()
+        .nest_service(base, app)
+        .layer(axum::middleware::from_fn(
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                let to = (req.uri().path() == bare).then(|| format!("{bare}/"));
+                async move {
+                    match to {
+                        Some(to) => Redirect::temporary(&to).into_response(),
+                        None => next.run(req).await,
+                    }
+                }
+            },
+        ))
 }
 
 fn simulate(

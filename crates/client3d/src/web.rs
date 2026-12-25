@@ -152,7 +152,10 @@ pub fn start() -> Result<(), JsValue> {
     } else {
         "ws"
     };
-    let ws = WebSocket::new(&format!("{}://{}/ws", proto, loc.host()?))?;
+    // Relativo a la página, para poder publicar el juego bajo una subruta.
+    let path = loc.pathname()?;
+    let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
+    let ws = WebSocket::new(&format!("{}://{}{}/ws", proto, loc.host()?, dir))?;
     ws.set_binary_type(BinaryType::Arraybuffer);
     {
         let cb = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {

@@ -29,6 +29,11 @@ Y abrir http://localhost:8080. Cada ciudad empieza como un pueblo y crece con lo
 calles rectas y curvas, zonas y colegios. Todo el arte se cambia en `web/assets/catalog.json`.
 Más en [docs/resultados-jugar-3d.md](docs/resultados-jugar-3d.md).
 
+## Publicar
+
+El juego está en <https://irongete.com/city-builder-mmo/>. Para subir una versión nueva, ver
+[docs/despliegue.md](docs/despliegue.md).
+
 ## Medir el rendimiento
 
 Las builds de desarrollo miden cada bloque de la simulación y lo exponen en
