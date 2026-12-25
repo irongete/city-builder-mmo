@@ -1,14 +1,14 @@
-//! Customizable Contraction Hierarchies (CCH), versión básica para grafos no dirigidos.
+//! Customizable Contraction Hierarchies (CCH), basic version for undirected graphs.
 //!
-//! La idea clave, la misma del documento de diseño:
-//! - **Estructura** (orden de nodos + atajos): depende solo de la forma de la red de
-//!   calles. Se calcula al construir o demoler calles.
-//! - **Personalización** (pesos de los atajos): depende de los tiempos de recorrido.
-//!   Es una pasada lineal sobre los triángulos de la estructura, así que refrescar el
-//!   tráfico cuesta siempre lo mismo, haya atasco o no.
+//! The key idea, the same as in the design document:
+//! - **Structure** (node order + shortcuts): depends only on the shape of the street
+//!   network. It is computed when streets are built or demolished.
+//! - **Customization** (shortcut weights): depends on travel times.
+//!   It is a linear pass over the triangles of the structure, so refreshing
+//!   traffic always costs the same, jam or no jam.
 //!
-//! A diferencia de una CH clásica, el coste de refrescar no se dispara cuando la
-//! congestión cambia mucho los pesos.
+//! Unlike a classic CH, the refresh cost does not blow up when
+//! congestion changes the weights a lot.
 
 pub const INF: u32 = u32::MAX / 4;
 const NONE: u32 = u32::MAX;
@@ -17,18 +17,18 @@ pub struct Cch {
     n: usize,
     rank_of: Vec<u32>,
     node_of: Vec<u32>,
-    /// CSR por rango: vecinos de rango superior, ordenados.
+    /// CSR by rank: neighbors of higher rank, sorted.
     first: Vec<u32>,
     head: Vec<u32>,
-    /// Padre en el árbol de eliminación (el vecino superior de menor rango).
+    /// Parent in the elimination tree (the lowest-ranked upper neighbor).
     parent: Vec<u32>,
-    /// Para cada arista de entrada, el arco que la representa.
+    /// For each input edge, the arc that represents it.
     edge_arc: Vec<u32>,
-    // --- Métrica ---
+    // --- Metric ---
     w: Vec<u32>,
-    /// Nodo intermedio que da el peso del arco (NONE = tramo original).
+    /// Middle node that gives the arc its weight (NONE = original segment).
     mid: Vec<u32>,
-    // --- Memoria de consulta reutilizable ---
+    // --- Reusable query memory ---
     ds: Vec<u32>,
     dt: Vec<u32>,
     ps: Vec<u32>,
@@ -38,7 +38,7 @@ pub struct Cch {
 }
 
 impl Cch {
-    /// `edges` son pares de nodos (no dirigidos); `order[rango] = nodo`.
+    /// `edges` are pairs of nodes (undirected); `order[rank] = node`.
     pub fn build(n: usize, edges: &[(u32, u32)], order: &[u32]) -> Self {
         assert_eq!(order.len(), n);
         let mut rank_of = vec![0u32; n];
@@ -51,7 +51,7 @@ impl Cch {
             let (lo, hi) = if ra < rb { (ra, rb) } else { (rb, ra) };
             up[lo as usize].push(hi);
         }
-        // Contracción simbólica: los vecinos superiores de cada nodo quedan unidos entre sí.
+        // Symbolic contraction: the upper neighbors of each node become linked to each other.
         for v in 0..n {
             let mut ns = std::mem::take(&mut up[v]);
             ns.sort_unstable();
@@ -113,11 +113,11 @@ impl Cch {
         let e = self.first[lo as usize + 1] as usize;
         match self.head[s..e].binary_search(&hi) {
             Ok(i) => (s + i) as u32,
-            Err(_) => panic!("arco inexistente {lo}->{hi}"),
+            Err(_) => panic!("no such arc {lo}->{hi}"),
         }
     }
 
-    /// Aplica nuevos pesos (uno por arista de entrada).
+    /// Applies new weights (one per input edge).
     pub fn customize(&mut self, edge_w: &[u32]) {
         self.w.fill(INF);
         self.mid.fill(NONE);
@@ -134,7 +134,7 @@ impl Cch {
                     continue;
                 }
                 let a = self.head[i];
-                // Arcos de `a` hacia arriba, para buscar (a, b) con un recorrido de mezcla.
+                // Arcs of `a` upwards, to look up (a, b) with a merge scan.
                 let mut k = self.first[a as usize] as usize;
                 let ke = self.first[a as usize + 1] as usize;
                 for j in i + 1..e {
@@ -195,7 +195,7 @@ impl Cch {
         }
     }
 
-    /// Solo la distancia, sin reconstruir la ruta.
+    /// Distance only, without rebuilding the route.
     pub fn distance(&mut self, s: u32, t: u32) -> u32 {
         let (rs, rt) = (self.rank_of[s as usize], self.rank_of[t as usize]);
         self.walk(rs, true);
@@ -215,7 +215,7 @@ impl Cch {
         best
     }
 
-    /// Ruta más corta de `s` a `t` (ids de nodo originales). Devuelve el peso y llena `path`.
+    /// Shortest route from `s` to `t` (original node ids). Returns the weight and fills `path`.
     pub fn query(&mut self, s: u32, t: u32, path: &mut Vec<u32>) -> Option<u32> {
         path.clear();
         let (rs, rt) = (self.rank_of[s as usize], self.rank_of[t as usize]);
@@ -231,7 +231,7 @@ impl Cch {
             }
         }
         if meet != NONE {
-            // Subida de s hasta el punto de encuentro, y bajada hasta t.
+            // Climb from s to the meeting point, and descend to t.
             let mut up_s = vec![meet];
             let mut v = meet;
             while v != rs {
@@ -257,14 +257,14 @@ impl Cch {
             self.dt[x as usize] = INF;
             self.pt[x as usize] = NONE;
         }
-        // Los nodos tocados que no están en la cadena también se limpian: en una CCH
-        // todos los vecinos superiores son ancestros, así que la cadena los cubre.
+        // Touched nodes that are not in the chain are also cleaned: in a CCH
+        // all upper neighbors are ancestors, so the chain covers them.
         (meet != NONE).then_some(best)
     }
 }
 
-/// Orden por disección anidada para una rejilla W×H: se parte por la mitad, primero
-/// las dos mitades y al final la línea separadora.
+/// Nested dissection order for a W×H grid: split in half, first
+/// the two halves and finally the separating line.
 pub fn grid_nested_dissection(w: u32, h: u32) -> Vec<u32> {
     fn rec(x0: u32, x1: u32, y0: u32, y1: u32, w: u32, out: &mut Vec<u32>) {
         if x0 >= x1 || y0 >= y1 {
@@ -361,7 +361,7 @@ mod tests {
                 let t = rng.below(n as u32);
                 let got = cch.query(s, t, &mut path).unwrap();
                 assert_eq!(got, dijkstra(n, &edges, &w, s, t));
-                // La ruta desempaquetada es un camino real con ese mismo peso.
+                // The unpacked route is a real path with that same weight.
                 assert_eq!(path[0], s);
                 assert_eq!(*path.last().unwrap(), t);
                 let mut sum = 0;

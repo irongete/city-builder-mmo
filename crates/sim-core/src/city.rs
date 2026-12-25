@@ -1,7 +1,7 @@
-//! Estado de una ciudad: edificios y ciudadanos en columnas (SoA).
+//! State of a city: buildings and citizens in columns (SoA).
 //!
-//! En el prototipo cada cruce de la rejilla tiene exactamente un edificio, así que el
-//! id de edificio coincide con el id de nodo de la red de calles.
+//! In the prototype each grid junction has exactly one building, so the
+//! building id matches the node id in the street network.
 
 use crate::rng::{hash3, Rng};
 use crate::roads::{bezier, curve_len, RoadBuilt, Roads, P};
@@ -10,10 +10,10 @@ use std::collections::HashSet;
 
 pub const NONE: u32 = u32::MAX;
 
-/// Bits de `c_flags`.
-pub const FLAG_AWAY: u8 = 1; // residente fuera: aquí solo queda la ficha de ausente
-pub const FLAG_VISITOR: u8 = 2; // ciudadano de otra ciudad que está aquí
-pub const FLAG_FREE: u8 = 4; // hueco libre para visitantes
+/// Bits of `c_flags`.
+pub const FLAG_AWAY: u8 = 1; // resident away: only the absence record remains here
+pub const FLAG_VISITOR: u8 = 2; // citizen of another city who is here
+pub const FLAG_FREE: u8 = 4; // free slot for visitors
 
 #[inline]
 pub fn gid(hex: u32, slot: u32) -> u64 {
@@ -32,32 +32,32 @@ pub fn gid_slot(g: u64) -> u32 {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BuildingKind {
     Residential = 0,
-    /// Comercio: da empleo y ocio (tiendas, restaurantes).
+    /// Shops: provide jobs and leisure (stores, restaurants).
     Shop = 1,
-    /// Oficinas e industria: solo empleo.
+    /// Offices and industry: jobs only.
     Office = 2,
     School = 3,
-    /// Solar vacío junto a una calle: aún no se ha construido nada.
+    /// Empty lot along a street: nothing has been built yet.
     Empty = 4,
-    /// Punto de entrada y salida de la ciudad (conexión con otros hexágonos).
+    /// Entrance and exit of the city (connection to other hexagons).
     Gateway = 5,
-    /// Solar que ha quedado anulado (por ejemplo, una calle nueva pasa por encima).
+    /// Lot that was voided (for example, a new street goes over it).
     Void = 6,
-    /// Parque: ocio gratis que paga la ciudad.
+    /// Park: free leisure paid by the city.
     Park = 7,
-    /// Parque de bomberos: puestos pagados por la ciudad; apaga los incendios cercanos.
+    /// Fire station: jobs paid by the city; puts out nearby fires.
     FireStation = 8,
-    /// Centro de salud: médicos pagados por la ciudad; atiende a los vecinos que enferman.
+    /// Clinic: doctors paid by the city; treats residents who fall ill.
     Clinic = 9,
-    /// Comisaría: policías pagados por la ciudad; paran los robos cercanos.
+    /// Police station: officers paid by the city; they stop nearby robberies.
     PoliceStation = 10,
-    /// Fábrica: produce un tipo de producto con su plantilla y lo vende a las tiendas.
+    /// Factory: makes one type of product with its staff and sells it to shops.
     Factory = 11,
 }
 pub const NUM_KINDS: usize = 12;
 
 impl BuildingKind {
-    /// ¿Da puestos de trabajo a adultos?
+    /// Does it provide jobs for adults?
     pub fn is_workplace(self) -> bool {
         matches!(
             self,
@@ -92,12 +92,12 @@ pub const ADULT_AGE: u8 = 18;
 pub const RETIRE_AGE: u8 = 67;
 pub const INCOME_TAX_PCT: u8 = 10;
 pub const SALES_TAX_PCT: u8 = 8;
-/// Impuesto sobre el beneficio diario de las empresas (tiendas, oficinas, fábricas).
+/// Tax on the daily profit of businesses (shops, offices, factories).
 pub const BUSINESS_TAX_PCT: u8 = 10;
-/// Tipo máximo que puede fijar el alcalde.
+/// Maximum rate the mayor can set.
 pub const MAX_TAX_PCT: u8 = 30;
 
-/// Partidas del presupuesto municipal (céntimos; gastos en negativo).
+/// City budget lines (cents; expenses are negative).
 pub const BUDGET_INCOME_TAX: usize = 0;
 pub const BUDGET_SALES_TAX: usize = 1;
 pub const BUDGET_ROADS: usize = 2;
@@ -109,56 +109,56 @@ pub const BUDGET_HEALTH: usize = 7;
 pub const BUDGET_BUSINESS_TAX: usize = 8;
 pub const BUDGET_LINES: usize = 9;
 
-/// Hasta dónde llegan a tiempo los bomberos (m).
+/// How far firefighters arrive in time (m).
 pub const FIRE_COVER_M: f32 = 1500.0;
-/// Probabilidad de que un edificio empiece a arder en un día.
+/// Chance that a building catches fire in a day.
 pub const FIRE_CHANCE_PER_DAY: f32 = 1.0 / 300.0;
-/// Coste fijo diario de un parque de bomberos además de los sueldos (céntimos).
+/// Fixed daily cost of a fire station on top of wages (cents).
 pub const FIRE_STATION_UPKEEP_DAY: i64 = 10_000;
 
-/// Hasta dónde llega una patrulla a tiempo de parar un robo (m).
+/// How far a patrol arrives in time to stop a robbery (m).
 pub const POLICE_COVER_M: f32 = 1500.0;
-/// Probabilidad de que un adulto en paro robe en una tienda en un día.
+/// Chance that an unemployed adult robs a shop in a day.
 pub const CRIME_CHANCE_PER_DAY: f32 = 1.0 / 20.0;
 pub const POLICE_STATION_UPKEEP_DAY: i64 = 8_000;
-/// Hasta dónde va un vecino enfermo a su centro de salud (m).
+/// How far a sick resident goes to their clinic (m).
 pub const CLINIC_COVER_M: f32 = 2000.0;
 pub const CLINIC_UPKEEP_DAY: i64 = 15_000;
 
-/// Probabilidad de levantarse enfermo un día según la edad.
-/// Probabilidad de levantarse enfermo según la salud (0-255): con buena salud casi
-/// nunca (1 de cada 150 días), con mala salud casi la mitad de los días.
+/// Chance of waking up ill on a given day by age.
+/// Chance of waking up ill by health (0-255): almost never in good health
+/// (1 in 150 days), almost half of the days in poor health.
 pub fn sick_chance(health: u8) -> f32 {
     let bad = (220.0 - health as f32).max(0.0) / 220.0;
     0.004 + 0.45 * bad * bad
 }
 
-/// Salud con la que llega alguien nuevo (inmigrante o recién nacido).
+/// Health a newcomer arrives with (immigrant or newborn).
 pub fn initial_health(rng: &mut Rng) -> u8 {
     rng.range(190, 250) as u8
 }
 
-/// Los rasgos (`c_traits`) guardan la personalidad en los 24 bits bajos y la salud
-/// (0-255) en el byte alto: así viaja con el ciudadano y se guarda sin columnas nuevas.
+/// Traits (`c_traits`) hold the personality in the low 24 bits and health
+/// (0-255) in the high byte: it travels with the citizen and is saved without new columns.
 #[inline]
 pub fn with_health(traits: u32, health: u8) -> u32 {
     traits & 0x00FF_FFFF | (health as u32) << 24
 }
 
-/// Distancia que la gente está dispuesta a andar hasta un parque (m).
+/// Distance people are willing to walk to a park (m).
 pub const PARK_WALK_M: f32 = 600.0;
-/// Coste diario de un parque (jardinería y limpieza, céntimos).
+/// Daily cost of a park (gardening and cleaning, cents).
 pub const PARK_UPKEEP_DAY: i64 = 5_000;
 
-/// Parte de cada venta (ya sin impuesto) que la tienda paga a las oficinas por sus
-/// servicios: gestoría, publicidad, informática... Así las oficinas cobran de clientes reales.
+/// Part of each sale (after tax) that the shop pays offices for their
+/// services: accounting, advertising, IT... So offices earn from real customers.
 pub const SERVICE_PCT: i64 = 40;
 
-/// Sueldo mínimo y máximo que fijan las empresas al ajustar (céntimos al día).
+/// Minimum and maximum wage businesses set when adjusting (cents per day).
 pub const MIN_WAGE: u32 = 3_000;
 pub const MAX_WAGE: u32 = 40_000;
 
-/// Un edificio cabe en el solar de centro `c`: ni agua ni más de 3 m de desnivel.
+/// A building fits on the lot centered at `c`: no water and no more than 3 m of slope.
 fn lot_ground_ok(t: &Terrain, c: P) -> bool {
     let mut lo = f32::MAX;
     let mut hi = f32::MIN;
@@ -179,13 +179,13 @@ fn lot_ground_ok(t: &Terrain, c: P) -> bool {
     hi - lo <= 3.0
 }
 
-/// Mantenimiento diario de calles: 1 % de lo que costaron (céntimos por metro y día).
+/// Daily street maintenance: 1% of what they cost (cents per meter and day).
 pub const ROAD_UPKEEP_PER_M_DAY: i64 = 10;
-/// Coste diario de un colegio: fijo más una parte por alumno (céntimos).
+/// Daily cost of a school: fixed plus a part per student (cents).
 pub const SCHOOL_UPKEEP_DAY: i64 = 10_000;
 pub const SCHOOL_UPKEEP_PER_STUDENT_DAY: i64 = 500;
 
-/// Cuentas de la ciudad: impuestos que fija el jugador y lo cobrado y gastado hoy y ayer.
+/// City accounts: taxes set by the player and what was collected and spent today and yesterday.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Budget {
     pub income_tax_pct: u8,
@@ -193,7 +193,7 @@ pub struct Budget {
     pub business_tax_pct: u8,
     pub today: [i64; BUDGET_LINES],
     pub yesterday: [i64; BUDGET_LINES],
-    /// Ratos de ocio que no se pudieron hacer (tienda llena, ninguna tienda o sin dinero).
+    /// Outings that could not happen (shop full, no shop or no money).
     pub unmet_leisure: [u32; 2],
 }
 
@@ -217,8 +217,8 @@ impl Budget {
         self.unmet_leisure = [0, self.unmet_leisure[0]];
     }
     pub fn to_vec(&self) -> Vec<i64> {
-        // El impuesto a empresas va en el segundo byte del primer valor (+1, para que un
-        // snapshot antiguo, con 0, use el de por defecto).
+        // The business tax goes in the second byte of the first value (+1, so that an
+        // old snapshot, with 0, uses the default).
         let first = self.income_tax_pct as i64 | (self.business_tax_pct as i64 + 1) << 8;
         let mut v = vec![first, self.sales_tax_pct as i64];
         v.extend_from_slice(&self.today);
@@ -236,8 +236,8 @@ impl Budget {
         if business > 0 {
             b.business_tax_pct = (business - 1) as u8;
         }
-        // `v` lleva detrás lo que deben las tiendas (ver snapshot): las partidas que haya
-        // (los snapshots antiguos tienen menos) se leen y el resto queda a cero.
+        // `v` is followed by what the shops owe (see snapshot): the lines present
+        // (old snapshots have fewer) are read and the rest stay at zero.
         let n = (v.len() - 5) / 2;
         let k = n.min(BUDGET_LINES);
         b.today[..k].copy_from_slice(&v[2..2 + k]);
@@ -251,63 +251,63 @@ impl Budget {
 pub struct CityParams {
     pub citizens: u32,
     pub seed: u64,
-    /// Id del hexágono que ocupa la ciudad.
+    /// Id of the hexagon the city occupies.
     pub hex: u32,
-    /// Empezar como un pueblo (unas pocas casas, una calle) y crecer con lo que construya
-    /// el jugador. `citizens` es entonces el tamaño máximo para el que se reserva terreno.
+    /// Start as a village (a few homes, one street) and grow with what the player
+    /// builds. `citizens` is then the maximum size for which land is reserved.
     pub small: bool,
-    /// Paisaje del hexágono del planeta (costa, río, colinas).
+    /// Landscape of the planet hexagon (coast, river, hills).
     pub landscape: Landscape,
 }
 
-/// Obras en curso: (hora de fin, edificio).
+/// Construction in progress: (end time, building).
 pub type PendingBuild = (u32, u32);
 
 pub struct City {
     pub seed: u64,
     pub hex: u32,
-    /// Edificio especial por el que se entra y se sale de la ciudad.
+    /// Special building used to enter and leave the city.
     pub gateway: u32,
-    /// Lado del terreno de la ciudad, en metros.
+    /// Side of the city's land, in meters.
     pub size: f32,
     pub roads: Roads,
 
-    // --- Edificios y solares ---
+    // --- Buildings and lots ---
     pub b_kind: Vec<u8>,
-    /// Cruce por el que se llega al edificio (las rutas van de cruce a cruce).
+    /// Junction from which the building is reached (routes go from junction to junction).
     pub b_node: Vec<u32>,
-    /// Centro del solar, en metros.
+    /// Center of the lot, in meters.
     pub b_pos: Vec<P>,
-    /// Orientación (radianes): hacia dónde mira la fachada.
+    /// Orientation (radians): where the facade faces.
     pub b_rot: Vec<f32>,
-    /// Tramo de calle al que da el solar (`NONE` en las ciudades en rejilla) y punto de
-    /// la calle frente a la fachada.
+    /// Street segment the lot faces (`NONE` in grid cities) and point of
+    /// the street in front of the facade.
     pub b_edge: Vec<u32>,
     pub b_front: Vec<P>,
-    /// Posición de la puerta a lo largo de la curva de `b_edge` (0..1).
+    /// Position of the door along the curve of `b_edge` (0..1).
     pub b_t: Vec<f32>,
-    /// Viviendas, puestos de trabajo o plazas escolares, según el tipo.
+    /// Homes, jobs or school places, depending on the kind.
     pub b_capacity: Vec<u32>,
-    /// Cuántas de esas plazas están ocupadas.
+    /// How many of those places are taken.
     pub b_used: Vec<u32>,
-    /// Aforo de ocio (solo comercios) y visitantes presentes ahora.
+    /// Leisure capacity (shops only) and visitors present now.
     pub b_leisure_cap: Vec<u16>,
     pub b_visitors: Vec<u16>,
-    /// Precio de una visita de ocio, en céntimos.
+    /// Price of a leisure visit, in cents.
     pub b_price: Vec<u32>,
-    /// Sueldo diario bruto por puesto, en céntimos.
+    /// Gross daily wage per job, in cents.
     pub b_wage: Vec<u32>,
     pub b_cash: Vec<i64>,
-    /// Caja al empezar el día: las empresas comparan para saber si ganan o pierden.
+    /// Cash at the start of the day: businesses compare to know if they win or lose.
     pub b_cash_prev: Vec<i64>,
 
-    /// Tesorería de la ciudad, en céntimos.
+    /// City treasury, in cents.
     pub treasury: i64,
 
-    // --- Ciudadanos ---
+    // --- Citizens ---
     pub c_home: Vec<u32>,
     pub c_household: Vec<u32>,
-    /// Edificio de trabajo (adultos) o colegio (niños). `NONE` si no tiene.
+    /// Work building (adults) or school (children). `NONE` if none.
     pub c_job: Vec<u32>,
     pub c_age: Vec<u8>,
     pub c_money: Vec<i64>,
@@ -315,77 +315,77 @@ pub struct City {
     pub c_energy: Vec<u8>,
     pub c_fun: Vec<u8>,
     pub c_state: Vec<u8>,
-    /// Edificio donde está, o destino si está de viaje.
+    /// Building where they are, or destination if traveling.
     pub c_loc: Vec<u32>,
     pub c_next_action: Vec<u8>,
     pub c_next_time: Vec<u32>,
     pub c_last_update: Vec<u32>,
-    /// Hora habitual de levantarse, en minutos desde medianoche.
+    /// Usual wake-up time, in minutes from midnight.
     pub c_wake_min: Vec<u16>,
-    /// Rasgos de personalidad empaquetados; el nombre se deriva del id y la semilla.
+    /// Packed personality traits; the name derives from the id and the seed.
     pub c_traits: Vec<u32>,
-    /// Id global estable: hexágono de residencia + hueco en su ciudad.
+    /// Stable global id: hexagon of residence + slot in their city.
     pub c_gid: Vec<u64>,
     pub c_home_hex: Vec<u32>,
     pub c_job_hex: Vec<u32>,
     pub c_flags: Vec<u8>,
-    /// Para qué viaja cuando cruza a otra ciudad (ver `Purpose`).
+    /// Why they travel when crossing to another city (see `Purpose`).
     pub c_purpose: Vec<u8>,
     pub c_dest_hex: Vec<u32>,
-    /// Número de traspaso: se incrementa en cada salida y sirve para descartar duplicados.
+    /// Transfer number: increases on each departure and is used to discard duplicates.
     pub c_seq: Vec<u32>,
 
-    /// Huecos libres para alojar visitantes.
+    /// Free slots to host visitors.
     pub free_slots: Vec<u32>,
-    /// Traspasos ya recibidos (gid, seq), para que recibir dos veces no duplique a nadie.
+    /// Transfers already received (gid, seq), so receiving twice duplicates nobody.
     pub seen: HashSet<(u64, u32)>,
 
-    // --- Crecimiento ---
-    /// La ciudad crece: inmigración, búsqueda de empleo y obras.
+    // --- Growth ---
+    /// The city grows: immigration, job hunting and construction.
     pub growth: bool,
-    /// Paisaje del terreno (sale del hexágono del planeta; se guarda en el snapshot para
-    /// que el terreno de una ciudad no cambie nunca).
+    /// Landscape of the terrain (comes from the planet hexagon; kept in the snapshot so
+    /// that a city's terrain never changes).
     pub landscape: Landscape,
     pub pending_builds: Vec<PendingBuild>,
-    /// Dinero que ha entrado de fuera del mundo menos el que ha salido (inmigrantes que
-    /// traen ahorros, subvención inicial, capital de empresas nuevas, pagos de obras).
-    /// `total_money() - external_net` es constante: el libro sigue cerrado.
+    /// Money that came into the world minus what left it (immigrants bringing
+    /// savings, initial grant, capital of new businesses, construction payments).
+    /// `total_money() - external_net` is constant: the ledger stays closed.
     pub external_net: i64,
     pub next_household: u32,
-    /// Edificios en demolición: no admiten a nadie nuevo y se derriban cuando se vacían.
+    /// Buildings being demolished: they admit nobody new and are torn down once empty.
     pub closing: Vec<u32>,
-    /// Incendios en curso: (edificio, hora a la que se apaga o se derrumba, apagado a tiempo).
+    /// Fires in progress: (building, time it is put out or collapses, put out in time).
     pub fires: Vec<(u32, u32, bool)>,
-    /// Puestos libres en las ciudades vecinas, según el último mercado de trabajo.
+    /// Job openings in neighboring cities, as of the last job market.
     pub jobs_nearby: u32,
     pub budget: Budget,
-    /// Lo que las tiendas deben a las oficinas por sus servicios (céntimos), pendiente de
-    /// repartir cada hora entre las oficinas de la ciudad o de una vecina.
+    /// What shops owe offices for their services (cents), waiting to be
+    /// split every hour among offices in the city or in a neighbor.
     pub services_owed: i64,
-    /// Comercios (derivado de `b_kind`, no se guarda).
+    /// Shops (derived from `b_kind`, not saved).
     pub shops: Vec<u32>,
-    /// Parques abiertos (derivado, no se guarda).
+    /// Open parks (derived, not saved).
     pub parks: Vec<u32>,
-    /// Parques de bomberos construidos (derivado, no se guarda).
+    /// Built fire stations (derived, not saved).
     pub fire_stations: Vec<u32>,
-    /// Centros de salud y comisarías construidos (derivado, no se guarda).
+    /// Built clinics and police stations (derived, not saved).
     pub clinics: Vec<u32>,
     pub police_stations: Vec<u32>,
-    /// Comercio con productos: existencias, fábricas y camiones (ver `goods`).
+    /// Trade with products: stock, factories and trucks (see `goods`).
     pub goods: crate::goods::Goods,
-    /// Hora de juego a la que se abandonó la ciudad (`NONE` si no): ver `abandon`.
+    /// Game time at which the city was abandoned (`NONE` if not): see `abandon`.
     pub abandoned_at: u32,
-    /// Ciudad vecina con más viviendas libres y cuántas (según el último mercado): adonde
-    /// se mudan las familias que se van.
+    /// Neighboring city with the most vacant homes and how many (as of the last market): where
+    /// leaving families move to.
     pub homes_nearby: (u32, u32),
-    /// Viviendas libres en cada ciudad vecina (según el último mercado).
+    /// Vacant homes in each neighboring city (as of the last market).
     pub homes_in: Vec<(u32, u32)>,
-    /// Familias que llegan mudándose de otra ciudad: (hexágono de origen, hogar allí,
-    /// vivienda aquí, hogar aquí, hora). Los que llegan después van a la misma casa.
+    /// Families moving in from another city: (origin hexagon, household there,
+    /// home here, household here, time). Those who arrive later go to the same home.
     pub arrivals: Vec<[u32; 5]>,
 }
 
-/// Registro completo de un ciudadano mientras viaja entre ciudades.
+/// Full record of a citizen while traveling between cities.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CitizenRecord {
     pub gid: u64,
@@ -428,11 +428,11 @@ impl City {
         self.b_kind.len()
     }
 
-    /// Bytes por ciudadano en las columnas de estado.
+    /// Bytes per citizen in the state columns.
     pub const CITIZEN_BYTES: usize =
         4 + 4 + 4 + 1 + 8 + 1 + 1 + 1 + 1 + 4 + 1 + 4 + 4 + 2 + 4 + 8 + 4 + 4 + 1 + 1 + 4 + 4;
 
-    /// Ciudadanos físicamente presentes (residentes en casa o por aquí, y visitantes).
+    /// Citizens physically present (residents at home or around, and visitors).
     pub fn present(&self) -> usize {
         self.c_flags
             .iter()
@@ -456,8 +456,8 @@ impl City {
         self.c_flags[i] & (FLAG_AWAY | FLAG_FREE) == 0
     }
 
-    /// Saca a un ciudadano de esta ciudad: devuelve su registro y deja ficha de ausente
-    /// (residentes) o hueco libre (visitantes). Su dinero viaja con él.
+    /// Takes a citizen out of this city: returns their record and leaves an absence record
+    /// (residents) or a free slot (visitors). Their money travels with them.
     pub fn export(&mut self, i: usize) -> CitizenRecord {
         self.c_seq[i] += 1;
         let r = CitizenRecord {
@@ -489,7 +489,7 @@ impl City {
         r
     }
 
-    /// Recibe un ciudadano. Devuelve el hueco que ocupa, o `None` si es un duplicado.
+    /// Receives a citizen. Returns the slot they take, or `None` if it is a duplicate.
     pub fn import(&mut self, r: &CitizenRecord) -> Option<usize> {
         if !self.seen.insert((r.gid, r.seq)) {
             return None;
@@ -498,7 +498,7 @@ impl City {
             let i = gid_slot(r.gid) as usize;
             assert!(
                 self.c_flags[i] & FLAG_AWAY != 0,
-                "vuelve un residente que no estaba fuera"
+                "a resident who was not away is coming back"
             );
             self.c_flags[i] = 0;
             i
@@ -516,8 +516,8 @@ impl City {
         self.c_gid[i] = r.gid;
         self.c_seq[i] = r.seq;
         self.c_home_hex[i] = r.home_hex;
-        // La casa de un residente la decide su ciudad (puede haberse mudado mientras
-        // estaba fuera); la de un visitante viene en su registro.
+        // A resident's home is decided by their city (they may have moved while
+        // away); a visitor's comes in their record.
         if gid_hex(r.gid) != self.hex {
             self.c_home[i] = r.home;
             self.c_household[i] = r.household;
@@ -564,7 +564,7 @@ impl City {
     }
     pub const BUILDING_BYTES: usize = 1 + 4 + 4 + 2 + 2 + 4 + 4 + 8;
 
-    /// Dinero total: ciudadanos + empresas + tesorería. Debe ser constante (libro cerrado).
+    /// Total money: citizens + businesses + treasury. Must be constant (closed ledger).
     pub fn total_money(&self) -> i64 {
         self.c_money.iter().sum::<i64>()
             + self.b_cash.iter().sum::<i64>()
@@ -572,7 +572,7 @@ impl City {
             + self.services_owed
     }
 
-    /// Salud del ciudadano `i` (0-255; ver `with_health`).
+    /// Health of citizen `i` (0-255; see `with_health`).
     #[inline]
     pub fn health(&self, i: usize) -> u8 {
         (self.c_traits[i] >> 24) as u8
@@ -583,7 +583,7 @@ impl City {
         self.c_traits[i] = with_health(self.c_traits[i], h);
     }
 
-    /// Nombre determinista, sin guardar nada en memoria.
+    /// Deterministic name, without storing anything in memory.
     pub fn citizen_name(&self, c: u32) -> String {
         const FIRST: [&str; 16] = [
             "Lucía", "Hugo", "Martina", "Mateo", "Sofía", "Leo", "Julia", "Daniel", "Paula",
@@ -607,10 +607,10 @@ impl City {
             "Moreno",
             "Álvarez",
         ];
-        // El nombre sale del id global (igual en cualquier ciudad) y va con el sexo
-        // (`life::is_female`): los nombres pares son de mujer.
+        // The name comes from the global id (the same in any city) and goes with the sex
+        // (`life::is_female`): the even names are women's.
         let h = hash3(0x5E_C5, self.c_gid[c as usize], 1);
-        // El apellido sale del hogar, así la familia comparte apellido.
+        // The surname comes from the household, so the family shares it.
         let hh = hash3(self.seed, self.c_household[c as usize] as u64, 2);
         format!("{} {}", FIRST[(h % 16) as usize], LAST[(hh % 16) as usize])
     }
@@ -620,8 +620,8 @@ impl City {
             return Self::generate_small(p);
         }
         let mut rng = Rng::new(hash3(p.seed, p.hex as u64, 0));
-        // Cada cruce da para unas 40 personas de media; con 30 por cruce queda un 25 %
-        // de viviendas libres para que la ciudad pueda crecer.
+        // Each junction holds about 40 people on average; with 30 per junction, 25%
+        // of homes are left vacant so the city can grow.
         let side = ((p.citizens as f64 / 30.0).sqrt().ceil() as u32).max(20);
         let roads = Roads::grid(side, side);
         let nb = (side * side) as usize;
@@ -695,7 +695,7 @@ impl City {
             }
         }
 
-        // --- Hogares: solo se crean ciudadanos donde hay vivienda real ---
+        // --- Households: citizens are only created where there is real housing ---
         let mut res: Vec<u32> = (0..nb as u32)
             .filter(|&n| b_kind[n as usize] == BuildingKind::Residential as u8)
             .collect();
@@ -753,7 +753,7 @@ impl City {
         report.households = household;
         let n_cit = c_home.len();
 
-        // --- Puestos de trabajo y plazas escolares reales, a escala de la población ---
+        // --- Real jobs and school places, scaled to the population ---
         let workers = c_age
             .iter()
             .filter(|&&a| (ADULT_AGE..RETIRE_AGE).contains(&a))
@@ -777,7 +777,7 @@ impl City {
             match BuildingKind::from_u8(b_kind[i]) {
                 BuildingKind::Shop | BuildingKind::Office => {
                     b_capacity[i] = ((weight[i] as u64 * job_target).div_ceil(job_w.max(1))) as u32;
-                    // Caja inicial: 60 días de nóminas.
+                    // Initial cash: 60 days of payroll.
                     b_cash[i] = b_capacity[i] as i64 * b_wage[i] as i64 * 60;
                 }
                 BuildingKind::School => {
@@ -817,7 +817,7 @@ impl City {
             if pool.is_empty() {
                 continue;
             }
-            // Busca entre varias ofertas con plaza libre y se queda con la más cercana.
+            // Looks among several offers with a free place and keeps the nearest.
             let mut best = NONE;
             let mut best_d = u32::MAX;
             for attempt in 0..64 {
@@ -858,7 +858,7 @@ impl City {
             c_traits.push(with_health(tr, initial_health(&mut rng)));
         }
 
-        // Un edificio por cruce, y el punto de entrada como edificio aparte.
+        // One building per junction, and the entrance as a separate building.
         let gw_node = roads.node(0, side / 2);
         let mut b_node: Vec<u32> = (0..nb as u32).collect();
         let mut b_pos: Vec<P> = roads.node_pos.clone();
@@ -943,13 +943,13 @@ impl City {
         (city, report)
     }
 
-    /// Dinero del libro cerrado: lo que hay menos lo que entró de fuera del mundo.
+    /// Money in the closed ledger: what there is minus what came from outside the world.
     pub fn ledger_money(&self) -> i64 {
         self.total_money() - self.external_net
     }
 
-    /// Terreno de la ciudad: sale de la semilla, no se guarda. Solo las ciudades que crecen
-    /// con el jugador tienen relieve.
+    /// City terrain: comes from the seed, not saved. Only cities that grow
+    /// with the player have relief.
     pub fn terrain(&self) -> Terrain {
         Terrain::with(
             self.seed ^ (self.hex as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
@@ -959,14 +959,14 @@ impl City {
         )
     }
 
-    /// Perfil de altura de un tramo existente.
+    /// Height profile of an existing segment.
     pub fn edge_profile(&self, e: usize) -> Profile {
         let r = &self.roads;
         let (a, c, b) = (r.pos(r.edge_a[e]), r.edge_ctrl[e], r.pos(r.edge_b[e]));
         Profile::of(&self.terrain(), [a.x, a.y], [c.x, c.y], [b.x, b.y])
     }
 
-    /// Recalcula los datos derivados que no se guardan en el snapshot.
+    /// Recomputes the derived data that is not kept in the snapshot.
     pub fn derive_caches(&mut self) {
         self.shops = (0..self.num_buildings() as u32)
             .filter(|&b| self.b_kind[b as usize] == BuildingKind::Shop as u8)
@@ -1001,7 +1001,7 @@ impl City {
         self.b_node[b as usize]
     }
 
-    /// Por dónde se entra al edificio desde la red de calles.
+    /// Where the building is entered from in the street network.
     #[inline]
     pub fn access(&self, b: u32) -> crate::roads::Access {
         let i = b as usize;
@@ -1017,7 +1017,7 @@ impl City {
         self.b_pos[a as usize].dist(self.b_pos[b as usize])
     }
 
-    /// Parque abierto más cercano a `b` a distancia de paseo, si hay alguno con sitio.
+    /// Nearest open park to `b` within walking distance, if any has room.
     pub fn park_near(&self, b: u32) -> u32 {
         let mut best = (PARK_WALK_M, NONE);
         for &p in &self.parks {
@@ -1029,18 +1029,18 @@ impl City {
         best.1
     }
 
-    /// Parque de bomberos con gente contratada más cercano a `b` dentro de su alcance.
+    /// Nearest staffed fire station to `b` within its reach.
     pub fn fire_station_near(&self, b: u32) -> u32 {
         self.staffed_near(&self.fire_stations, b, FIRE_COVER_M, false)
     }
 
-    /// Comisaría con policías contratados más cercana a `b` dentro de su alcance.
+    /// Nearest staffed police station to `b` within its reach.
     pub fn police_near(&self, b: u32) -> u32 {
         self.staffed_near(&self.police_stations, b, POLICE_COVER_M, false)
     }
 
-    /// Centro de salud con médicos y sitio libre más cercano a `b` dentro de su alcance
-    /// (con `any`, aunque esté lleno).
+    /// Nearest clinic to `b` with doctors and a free place within its reach
+    /// (with `any`, even if it is full).
     pub fn clinic_near(&self, b: u32, any: bool) -> u32 {
         self.staffed_near(&self.clinics, b, CLINIC_COVER_M, !any)
     }
@@ -1062,7 +1062,7 @@ impl City {
         best.1
     }
 
-    /// ¿Hay algún parque a distancia de paseo de `b` (lleno o no)?
+    /// Is there a park within walking distance of `b` (full or not)?
     pub fn has_park_near(&self, b: u32) -> bool {
         self.parks.iter().any(|&p| self.bdist(b, p) < PARK_WALK_M)
     }
@@ -1096,7 +1096,7 @@ impl City {
         (self.b_kind.len() - 1) as u32
     }
 
-    /// Ciudad vacía: terreno de `size` metros con el punto de entrada en el borde oeste.
+    /// Empty city: land of `size` meters with the entrance on the west edge.
     fn empty(seed: u64, hex: u32, size: f32) -> City {
         let gw = P::new(0.0, size / 2.0);
         let mut c = City {
@@ -1170,8 +1170,8 @@ impl City {
         c
     }
 
-    /// Termina un edificio: fija viviendas, puestos o plazas. El capital inicial de un
-    /// negocio llega de inversores de fuera del mundo.
+    /// Finishes a building: sets homes, jobs or places. A business's initial
+    /// capital comes from investors outside the world.
     pub fn finish_building(&mut self, n: u32) {
         let i = n as usize;
         let mut rng = Rng::new(hash3(self.seed, ((self.hex as u64) << 32) | n as u64, 7));
@@ -1212,7 +1212,7 @@ impl City {
             BuildingKind::Clinic => {
                 self.b_capacity[i] = rng.range(8, 16);
                 self.b_wage[i] = rng.range(14000, 20000);
-                // Pacientes a la vez.
+                // Patients at a time.
                 self.b_leisure_cap[i] = rng.range(20, 40) as u16;
                 self.clinics.push(n);
             }
@@ -1238,7 +1238,7 @@ impl City {
         self.pending_builds.iter().any(|&(_, b)| b == n)
     }
 
-    /// El puesto (o plaza escolar) libre más cercano al edificio `near`, en esta ciudad.
+    /// The free job (or school place) nearest to building `near`, in this city.
     pub fn find_free_seat(&self, near: u32, school: bool) -> u32 {
         let mut best = NONE;
         let mut best_d = f32::MAX;
@@ -1250,8 +1250,8 @@ impl City {
             };
             if ok && self.b_used[b] < self.b_capacity[b] {
                 let mut d = self.bdist(near, b as u32);
-                // Los servicios de emergencia (bomberos, policía, sanidad) contratan antes
-                // que nadie: sin plantilla no sirven de nada.
+                // Emergency services (fire, police, health) hire before
+                // anyone else: without staff they are useless.
                 if matches!(
                     BuildingKind::from_u8(self.b_kind[b]),
                     BuildingKind::FireStation | BuildingKind::PoliceStation | BuildingKind::Clinic
@@ -1268,8 +1268,8 @@ impl City {
         best
     }
 
-    /// Da trabajo (adultos) o colegio (niños) a un residente que no tiene. Devuelve si lo
-    /// ha conseguido. Solo hay puestos reales: si no queda ninguno libre, sigue sin.
+    /// Gives a job (adults) or school (children) to a resident without one. Returns whether it
+    /// succeeded. There are only real jobs: if none is free, they go on without.
     pub fn assign_seat(&mut self, i: usize) -> bool {
         let age = self.c_age[i];
         let school = if (ADULT_AGE..RETIRE_AGE).contains(&age) {
@@ -1289,7 +1289,7 @@ impl City {
         true
     }
 
-    /// Vivienda libre más cercana al punto de entrada, si hay alguna.
+    /// Vacant home nearest to the entrance, if any.
     pub fn find_free_home(&self) -> u32 {
         let mut best = NONE;
         let mut best_d = f32::MAX;
@@ -1307,9 +1307,9 @@ impl City {
         best
     }
 
-    /// Crea un hogar de inmigrantes en la vivienda `home`. Llegan con sus ahorros (dinero
-    /// de fuera del mundo) y buscan trabajo y colegio reales. Devuelve los nuevos huecos.
-    /// Con `need_job`, no viene nadie si no hay al menos un puesto libre para un adulto.
+    /// Creates an immigrant household in home `home`. They arrive with their savings (money
+    /// from outside the world) and look for real jobs and schools. Returns the new slots.
+    /// With `need_job`, nobody comes unless there is at least one job opening for an adult.
     pub fn add_household(&mut self, home: u32, rng: &mut Rng, need_job: bool) -> Vec<usize> {
         let size = match rng.below(100) {
             0..=29 => 1,
@@ -1325,8 +1325,8 @@ impl City {
         };
         let elderly = rng.chance(0.15);
         if need_job && !elderly && self.find_free_seat(home, false) == NONE {
-            // Sin puesto aquí: vienen solo si hay trabajo en una ciudad vecina (lo
-            // conseguirán en el próximo mercado de trabajo).
+            // No job here: they come only if there is work in a neighboring city (they
+            // will get it at the next job market).
             if self.jobs_nearby == 0 {
                 return Vec::new();
             }
@@ -1372,7 +1372,7 @@ impl City {
         out
     }
 
-    /// Cada pocos minutos: los residentes presentes sin trabajo o sin colegio buscan uno.
+    /// Every few minutes: residents present without a job or school look for one.
     pub fn match_seats(&mut self) -> u32 {
         let mut n = 0;
         for i in 0..self.num_citizens() {
@@ -1387,9 +1387,9 @@ impl City {
         n
     }
 
-    // --- Solares a lo largo de las calles, como las celdas de zona de Skylines ---
+    // --- Lots along the streets, like Skylines zone cells ---
 
-    /// ¿Hay algún edificio (construido o en obras) en el camino de esta curva?
+    /// Is there any building (built or under construction) in the way of this curve?
     pub fn road_blocked_by_building(&self, p0: P, ctrl: P, p1: P) -> bool {
         let k = ((curve_len(p0, ctrl, p1) / 5.0).ceil() as usize).clamp(2, 600);
         let pts: Vec<P> = (0..=k)
@@ -1404,8 +1404,8 @@ impl City {
         })
     }
 
-    /// Después de construir una calle: recoloca los solares de los tramos partidos, anula
-    /// los vacíos que han quedado debajo y crea solares nuevos a ambos lados.
+    /// After building a street: reassigns the lots of split segments, voids
+    /// the empty ones left underneath and creates new lots on both sides.
     pub fn on_road_built(&mut self, r: &RoadBuilt) {
         for &(e1, e2) in &r.split {
             for b in 0..self.num_buildings() {
@@ -1473,7 +1473,7 @@ impl City {
                 if c.x < 0.0 || c.y < 0.0 || c.x > self.size || c.y > self.size {
                     continue;
                 }
-                // Ni en el agua, ni en cuesta fuerte, ni junto a un puente.
+                // Not in the water, nor on a steep slope, nor next to a bridge.
                 let k = (t * (profile.bridge.len() - 1) as f32).round() as usize;
                 if terrain.relief && (profile.bridge[k] || !lot_ground_ok(&terrain, c)) {
                     continue;
@@ -1485,7 +1485,7 @@ impl City {
                     self.b_kind[o] == BuildingKind::Void as u8 || self.b_pos[o].dist(c) >= LOT_SEP_M
                 });
                 if clear_roads && clear_lots {
-                    // La fachada mira a la calle.
+                    // The facade faces the street.
                     let rot = (-ny).atan2(-nx);
                     let node = self.nearest_end(e, p);
                     self.push_building(BuildingKind::Empty, node, c, rot, e, p, t);
@@ -1494,8 +1494,8 @@ impl City {
         }
     }
 
-    /// Construye una calle (comprobando que no pasa por encima de edificios) y crea sus
-    /// solares. No cambia nada si devuelve error.
+    /// Builds a street (checking that it does not go over buildings) and creates its
+    /// lots. Changes nothing if it returns an error.
     pub fn build_road(
         &mut self,
         p0: P,
@@ -1505,26 +1505,26 @@ impl City {
     ) -> Result<RoadBuilt, String> {
         for p in [p0, p1] {
             if p.x < 0.0 || p.y < 0.0 || p.x > self.size || p.y > self.size {
-                return Err("Fuera del terreno de la ciudad".into());
+                return Err("Outside the city limits".into());
             }
         }
         let c = ctrl.unwrap_or(P::new((p0.x + p1.x) / 2.0, (p0.y + p1.y) / 2.0));
         if self.road_blocked_by_building(p0, c, p1) {
-            return Err("Hay edificios en medio".into());
+            return Err("There are buildings in the way".into());
         }
         let terrain = self.terrain();
         if terrain.is_water(p0.x, p0.y) || terrain.is_water(p1.x, p1.y) {
-            return Err("Una calle no puede empezar ni acabar en el agua".into());
+            return Err("A street can't start or end in the water".into());
         }
         let profile = Profile::of(&terrain, [p0.x, p0.y], [c.x, c.y], [p1.x, p1.y]);
         if profile.bridge_m() > MAX_BRIDGE_M {
             return Err(format!(
-                "Puente demasiado largo: {} m (máximo {} m)",
+                "Bridge too long: {} m (maximum {} m)",
                 profile.bridge_m().round(),
                 MAX_BRIDGE_M
             ));
         }
-        // No se puede cruzar otra calle encima del agua (no hay dónde poner el cruce).
+        // Another street can't be crossed over water (there is nowhere to put the junction).
         let n = profile.elev.len() - 1;
         for i in 0..=n {
             let q = bezier(p0, c, p1, i as f32 / n as f32);
@@ -1532,7 +1532,7 @@ impl City {
                 && (0..self.roads.num_edges())
                     .any(|o| !self.roads.is_dead(o) && self.roads.dist_to_edge(q, o).0 < 6.0)
             {
-                return Err("No se pueden cruzar calles encima del agua".into());
+                return Err("Streets can't cross over water".into());
             }
         }
         let r = self.roads.build_road(p0, ctrl, p1, kind)?;
@@ -1540,29 +1540,27 @@ impl City {
         Ok(r)
     }
 
-    /// Demoler un edificio. Si hay gente dentro, deja de admitir a nadie y se derriba cuando
-    /// se vacía: los vecinos se mudan o se van, y los empleados se quedan sin trabajo.
+    /// Demolish a building. If there are people inside, it stops admitting anyone and is torn
+    /// down once empty: residents move or leave, and employees lose their jobs.
     pub fn demolish_lot(&mut self, b: u32) -> Result<String, String> {
         let i = b as usize;
         if i >= self.num_buildings() {
-            return Err("Edificio no válido".into());
+            return Err("Invalid building".into());
         }
         match BuildingKind::from_u8(self.b_kind[i]) {
             BuildingKind::Empty | BuildingKind::Void => {
-                return Err("Ahí no hay nada que demoler".into())
+                return Err("There is nothing to demolish there".into())
             }
-            BuildingKind::Gateway => {
-                return Err("La entrada de la ciudad no se puede demoler".into())
-            }
+            BuildingKind::Gateway => return Err("The city entrance can't be demolished".into()),
             _ => {}
         }
         if let Some(k) = self.pending_builds.iter().position(|&(_, x)| x == b) {
             self.pending_builds.remove(k);
             self.b_kind[i] = BuildingKind::Empty as u8;
-            return Ok("Obra cancelada".into());
+            return Ok("Construction cancelled".into());
         }
         if self.closing.contains(&b) {
-            return Err("Ya se está demoliendo".into());
+            return Err("It is already being demolished".into());
         }
         let users = self.b_used[i];
         self.b_capacity[i] = 0;
@@ -1570,22 +1568,22 @@ impl City {
         self.closing.push(b);
         self.finish_closings();
         Ok(if users == 0 {
-            "Edificio demolido".into()
+            "Building demolished".into()
         } else if self.b_kind[i] == BuildingKind::Residential as u8 {
-            format!("Demolición en marcha: {users} hogares se mudarán o se irán de la ciudad")
+            format!("Demolition under way: {users} households will move or leave the city")
         } else {
-            format!("Demolición en marcha: {users} personas pierden su plaza")
+            format!("Demolition under way: {users} people lose their place")
         })
     }
 
-    /// Derriba los edificios en demolición que ya se han quedado vacíos. Devuelve si alguno.
+    /// Tears down the closing buildings that are now empty. Returns whether there were any.
     pub fn finish_closings(&mut self) -> bool {
         let mut any = false;
         let mut k = 0;
         while k < self.closing.len() {
             let b = self.closing[k] as usize;
             if self.b_used[b] == 0 && self.b_visitors[b] == 0 {
-                // Lo que quede en caja se lo llevan los dueños, que son de fuera.
+                // Whatever cash is left goes to the owners, who are from outside.
                 self.external_net -= self.b_cash[b];
                 self.b_cash[b] = 0;
                 if self.b_kind[b] == BuildingKind::Shop as u8 {
@@ -1611,12 +1609,12 @@ impl City {
         any
     }
 
-    /// Demoler un tramo de calle, si ningún edificio da a él y nadie se queda aislado.
-    /// Devuelve la longitud demolida.
+    /// Demolish a street segment, if no building faces it and nobody is cut off.
+    /// Returns the demolished length.
     pub fn demolish_road(&mut self, e: u32) -> Result<f32, String> {
         let ei = e as usize;
         if ei >= self.roads.num_edges() || self.roads.is_dead(ei) {
-            return Err("Ahí no hay calle".into());
+            return Err("There is no street there".into());
         }
         let blocked = (0..self.num_buildings()).any(|b| {
             self.b_edge[b] == e
@@ -1626,9 +1624,9 @@ impl City {
                 )
         });
         if blocked {
-            return Err("Hay edificios que dan a esta calle: demuélelos antes".into());
+            return Err("There are buildings on this street: demolish them first".into());
         }
-        // Cada edificio debe seguir llegando a la entrada por algún extremo de su calle.
+        // Every building must still reach the entrance from some end of its street.
         let seen = self.roads.reached_without(self.bnode(self.gateway), e);
         let ok = (0..self.num_buildings()).all(|b| {
             if matches!(
@@ -1646,7 +1644,7 @@ impl City {
             }
         });
         if !ok {
-            return Err("Dejaría edificios sin acceso a la entrada de la ciudad".into());
+            return Err("It would cut buildings off from the city entrance".into());
         }
         let len = self.roads.edge_len[ei];
         for b in 0..self.num_buildings() {
@@ -1658,8 +1656,8 @@ impl City {
         Ok(len)
     }
 
-    /// Un pueblo: una avenida desde el punto de entrada y una calle que la cruza, unas
-    /// casas, un comercio y una oficina, y unos pocos vecinos. El resto es terreno libre.
+    /// A village: an avenue from the entrance and a street crossing it, a few
+    /// homes, a shop and an office, and a few residents. The rest is free land.
     fn generate_small(p: &CityParams) -> (City, GenReport) {
         let mut rng = Rng::new(hash3(p.seed, p.hex as u64, 0));
         let side = ((p.citizens as f64 / 30.0).sqrt().ceil() as u32).max(24);
@@ -1673,14 +1671,14 @@ impl City {
             P::new(600.0, y0),
             crate::roads::KIND_AVENUE,
         )
-        .expect("avenida inicial");
+        .expect("initial avenue");
         c.build_road(
             P::new(300.0, y0 - 200.0),
             None,
             P::new(300.0, y0 + 200.0),
             crate::roads::KIND_LOCAL,
         )
-        .expect("calle inicial");
+        .expect("initial street");
         let mut lots: Vec<u32> = (0..c.num_buildings() as u32)
             .filter(|&b| c.b_kind[b as usize] == BuildingKind::Empty as u8)
             .collect();
@@ -1705,17 +1703,17 @@ impl City {
             schooled: 0,
             retired: 0,
         };
-        // Se salta uno de cada dos solares para que el pueblo no quede apelotonado.
+        // Skips every other lot so the village is not cramped.
         for (k, &kind) in start.iter().enumerate() {
             let b = lots[k * 2];
             c.b_kind[b as usize] = kind as u8;
             c.finish_building(b);
             report.buildings_by_kind[kind as usize] += 1;
         }
-        // Subvención inicial del gobierno: viene de fuera del mundo.
+        // Initial government grant: it comes from outside the world.
         c.treasury += START_GRANT;
         c.external_net += START_GRANT;
-        // Los primeros vecinos: inmigrantes llegados de fuera del mapa.
+        // The first residents: immigrants from off the map.
         for _ in 0..3 {
             let home = c.find_free_home();
             if home == NONE {
@@ -1745,15 +1743,15 @@ impl City {
     }
 }
 
-/// Subvención inicial de una ciudad nueva, en céntimos.
+/// Initial grant for a new city, in cents.
 pub const START_GRANT: i64 = 500_000 * 100;
-/// Frente de cada solar a lo largo de la calle.
+/// Frontage of each lot along the street.
 pub const LOT_W_M: f32 = 20.0;
-/// Distancia del eje de la calle al centro del solar.
+/// Distance from the street axis to the center of the lot.
 pub const LOT_OFFSET_M: f32 = 18.0;
-/// Distancia mínima del centro de un solar a cualquier otra calle.
+/// Minimum distance from the center of a lot to any other street.
 pub const LOT_CLEAR_M: f32 = 16.0;
-/// Distancia mínima entre centros de solares.
+/// Minimum distance between lot centers.
 pub const LOT_SEP_M: f32 = 19.0;
-/// Hueco sin solares en cada extremo de un tramo (los cruces).
+/// Gap without lots at each end of a segment (the junctions).
 pub const LOT_END_GAP_M: f32 = 8.0;

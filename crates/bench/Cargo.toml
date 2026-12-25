@@ -5,9 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-# Imprime la tabla de tiempos por bloque al final.
-default = ["metricas"]
-metricas = ["sim-core/metricas"]
+# Prints the table of times per block at the end.
+default = ["metrics"]
+metrics = ["sim-core/metrics"]
 
 [dependencies]
 sim-core = { path = "../sim-core" }

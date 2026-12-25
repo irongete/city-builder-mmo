@@ -68,7 +68,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color:
 #exit-label { padding: 6px 10px; font-size: 12px; pointer-events: none; transform: translate(-50%, -100%); white-space: nowrap; }
 #exit-label small { display: block; color: var(--muted); font-size: 11px; }
 
-/* Vista del planeta */
+/* Planet view */
 #planet-labels { position: fixed; inset: 0; pointer-events: none; }
 .plabel { position: absolute; transform: translate(-50%, -120%); pointer-events: auto; cursor: pointer;
   background: rgba(20, 26, 34, 0.85); color: var(--text); border: 1px solid var(--panel-border);
@@ -83,7 +83,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color:
 #found button[data-act="found"] { border-color: var(--accent); background: #145058; }
 #planet-help { bottom: 24px; left: 16px; color: var(--muted); font-size: 12px; padding: 8px 12px; max-width: 300px; }
 
-/* Cuenta y dueño de la ciudad */
+/* Account and city owner */
 #account { top: 16px; right: 16px; padding: 8px 10px; }
 #account form { display: flex; gap: 6px; margin: 0; }
 #account input { background: #1b3546; color: var(--text); border: 1px solid var(--panel-border);
@@ -94,7 +94,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color:
 #owner { bottom: 122px; left: 50%; transform: translateX(-50%); padding: 8px 14px; font-size: 13px; white-space: nowrap; }
 #owner button { margin-left: 8px; }
 .city.mine small::after { content: " ★"; color: var(--accent); }
-/* Sin permiso para construir: solo mirar */
+/* No permission to build: look only */
 body.readonly #toolbar button:not([data-tool="look"]):not([data-act="planet"]),
 body.readonly #toolbar .sep, body.readonly #budget .tax button { display: none; }
 
@@ -135,7 +135,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
   #hud { max-height: 32vh; overflow-y: auto; }
 }
 
-/* El resumen permanece visible aunque se actualicen los datos de la simulación. */
+/* The summary stays visible even while the simulation data updates. */
 .panel summary { cursor: pointer; color: var(--accent); font-weight: 600; padding: 5px 0; }
 .panel summary:hover { color: white; }
 #hud details { margin-top: 6px; border-top: 1px solid var(--panel-border); }

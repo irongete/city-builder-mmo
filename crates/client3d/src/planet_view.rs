@@ -1,9 +1,9 @@
-//! Vista del planeta: la esfera de hexágonos con las ciudades. Se llega alejando la
-//! cámara desde una ciudad (o con la tecla M) y se vuelve acercándose a una.
+//! Planet view: the sphere of hexagons with the cities. You reach it by moving the
+//! camera away from a city (or with the M key) and go back by approaching one.
 //!
-//! Lejos se ve el globo entero (tierra y mar desde la semilla del planeta). Cerca se
-//! dibujan los hexágonos de alrededor: ciudades, huecos donde se puede fundar una ciudad
-//! nueva y los que aún están cerrados.
+//! From afar you see the whole globe (land and sea from the planet seed). Up close the
+//! surrounding hexagons are drawn: cities, spots where a new city can be founded
+//! and the ones that are still closed.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
@@ -16,31 +16,31 @@ use std::collections::HashSet;
 
 use crate::web;
 
-/// Radio del globo en unidades de dibujo (km de la rejilla H3).
+/// Globe radius in drawing units (km of the H3 grid).
 pub const R: f64 = 6371.0;
-/// Por debajo de esta altura se dibujan los hexágonos uno a uno.
+/// Below this altitude hexagons are drawn one by one.
 const PATCH_ALT: f32 = 70.0;
 const MIN_ALT: f32 = 2.5;
 const MAX_ALT: f32 = 22_000.0;
-/// Altura al salir de una ciudad.
+/// Altitude when leaving a city.
 pub const ENTER_ALT: f32 = 30.0;
 
 #[derive(Resource)]
 pub struct Globe {
-    /// Mirando el planeta (si no, una ciudad).
+    /// Looking at the planet (otherwise, a city).
     pub on: bool,
     applied: Option<bool>,
     pub planet: Option<Planet>,
-    /// Punto del globo al que mira la cámara (vector unitario).
+    /// Point of the globe the camera looks at (unit vector).
     pub focus: [f64; 3],
     pub alt: f32,
     pub yaw: f32,
     pub cities: Vec<CityInfo>,
-    /// Sube cada vez que cambia la lista de ciudades.
+    /// Goes up each time the list of cities changes.
     pub version: u64,
     offered: HashSet<u64>,
     offered_version: u64,
-    /// Hexágonos dibujados: centro, radio en anillos, resolución y versión de la lista.
+    /// Drawn hexagons: center, radius in rings, resolution and list version.
     patch: Option<(u64, u32, u8, u64)>,
     sphere_built: bool,
     labels_version: u64,
@@ -48,7 +48,7 @@ pub struct Globe {
     pub pending_found: Option<u64>,
     press: Option<Vec2>,
     moved: f32,
-    /// Ciudad en la que entrar (la atiende el resto del cliente).
+    /// City to enter (handled by the rest of the client).
     pub enter_request: Option<u32>,
 }
 
@@ -99,10 +99,10 @@ impl Globe {
             .iter()
             .find(|c| c.hex == hex)
             .map(|c| c.name.clone())
-            .unwrap_or_else(|| format!("Ciudad {hex}"))
+            .unwrap_or_else(|| format!("City {hex}"))
     }
 
-    /// Pasa a ver el planeta, encima de la ciudad `hex`.
+    /// Switches to the planet view, above city `hex`.
     pub fn enter(&mut self, hex: Option<u32>) {
         if let Some(c) = hex.and_then(|h| self.cities.iter().find(|c| c.hex == h)) {
             if let Some(cell) = planet::cell(c.cell) {
@@ -126,7 +126,7 @@ pub struct PatchPart;
 #[derive(Component)]
 pub struct CityMarker(u32);
 
-/// Coordenadas del planeta (z hacia el norte) a las de Bevy (y hacia arriba).
+/// Planet coordinates (z to the north) to Bevy's (y up).
 fn to_world(p: [f64; 3], r: f64) -> Vec3 {
     Vec3::new((p[0] * r) as f32, (p[2] * r) as f32, (-p[1] * r) as f32)
 }
@@ -140,7 +140,7 @@ fn norm(p: [f64; 3]) -> [f64; 3] {
     [p[0] / l, p[1] / l, p[2] / l]
 }
 
-/// Ejes locales en un punto: arriba, este y norte (en coordenadas de Bevy).
+/// Local axes at a point: up, east and north (in Bevy coordinates).
 fn frame(f: [f64; 3]) -> (Vec3, Vec3, Vec3) {
     let up = to_world(f, 1.0).normalize();
     let pole = Vec3::Y;
@@ -193,7 +193,7 @@ fn unlit(mats: &mut Assets<StandardMaterial>) -> Handle<StandardMaterial> {
     })
 }
 
-/// Hexágono bajo el cursor (rayo contra la esfera).
+/// Hexagon under the cursor (ray against the sphere).
 fn pick(window: &Window, cam: (&Camera, &GlobalTransform)) -> Option<CellIndex> {
     let c = window.cursor_position()?;
     let ray = cam.0.viewport_to_world(cam.1, c).ok()?;
@@ -235,7 +235,7 @@ pub fn planet_system(
     scroll: Res<AccumulatedMouseScroll>,
     mut gizmos: Gizmos,
 ) {
-    // Mostrar u ocultar lo de cada vista al cambiar.
+    // Show or hide what belongs to each view when switching.
     if globe.applied != Some(globe.on) {
         let on = globe.on;
         globe.applied = Some(on);
@@ -286,14 +286,14 @@ pub fn planet_system(
     }
     let Some(pl) = globe.planet else { return };
 
-    // Globo entero, una vez.
+    // Whole globe, once.
     if !globe.sphere_built {
         globe.sphere_built = true;
-        // Un poco por debajo: de fondo, para que los hexágonos queden siempre encima.
+        // Slightly below: as a background, so the hexagons are always on top.
         let mut mesh = Sphere::new(R as f32 - 8.0)
             .mesh()
             .ico(48)
-            .expect("icosfera");
+            .expect("icosphere");
         let colors: Vec<[f32; 4]> = match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
             Some(bevy::mesh::VertexAttributeValues::Float32x3(v)) => v
                 .iter()
@@ -315,7 +315,7 @@ pub fn planet_system(
         globe.offered_version = globe.version;
     }
 
-    // Cámara: arrastrar mueve el globo, la rueda acerca y el botón derecho gira.
+    // Camera: dragging moves the globe, the wheel zooms and the right button rotates.
     let mut enter_city = None;
     let (_, east, north) = frame(globe.focus);
     let (sy, cy) = globe.yaw.sin_cos();
@@ -328,7 +328,7 @@ pub fn planet_system(
             1.0 / 0.85
         };
         globe.alt = (globe.alt * k).clamp(MIN_ALT, MAX_ALT);
-        // Al acercarse del todo a una ciudad, se entra en ella.
+        // Getting all the way close to a city enters it.
         if scroll.delta.y > 0.0 && globe.alt <= MIN_ALT {
             let here = planet::cell_at(globe.focus);
             if let Some(c) = globe.city_at(u64::from(here)) {
@@ -368,7 +368,7 @@ pub fn planet_system(
         let f = to_world(globe.focus, 1.0) + mv * step * 0.03;
         globe.focus = norm(from_world(f));
     }
-    // Inclinación: mirando hacia abajo desde lejos, de lado al acercarse.
+    // Tilt: looking down from afar, sideways when close.
     let (lo, hi) = (40f32.ln(), 3000f32.ln());
     let k = ((globe.alt.ln() - lo) / (hi - lo)).clamp(0.0, 1.0);
     let tilt = 0.85 * (1.0 - k * k * (3.0 - 2.0 * k));
@@ -385,8 +385,8 @@ pub fn planet_system(
         p.far = globe.alt + 2.2 * R as f32;
     }
 
-    // Hexágonos de alrededor, más grandes cuanto más lejos (niveles de detalle de la
-    // propia rejilla H3: resolución 7 de cerca, 5, 3 y 2 de lejos).
+    // Surrounding hexagons, larger the farther away (levels of detail of the
+    // H3 grid itself: resolution 7 up close, 5, 3 and 2 from afar).
     let (res, spacing) = match globe.alt {
         a if a < PATCH_ALT => (7u8, 2.65f32),
         a if a < 600.0 => (5, 18.5),
@@ -395,7 +395,7 @@ pub fn planet_system(
     };
     let center = planet::cell_at(globe.focus);
     let center_r = center
-        .parent(h3o::Resolution::try_from(res).expect("resolución"))
+        .parent(h3o::Resolution::try_from(res).expect("resolution"))
         .unwrap_or(center);
     let want_k = ((globe.alt * 1.6 / spacing) as u32 + 4).min(if res == 2 { 24 } else { 40 });
     let need = match globe.patch {
@@ -432,7 +432,7 @@ pub fn planet_system(
         globe.patch = Some((u64::from(center_r), k, res, globe.version));
     }
 
-    // Una columna por ciudad, más alta cuanto más lejos se mira (para verla siempre).
+    // One column per city, taller the farther you look from (so it is always visible).
     let mut have: HashSet<u32> = HashSet::new();
     let h = (globe.alt * 0.05).clamp(0.8, 400.0);
     for (e, m, mut tf) in &mut markers {
@@ -472,7 +472,7 @@ pub fn planet_system(
         }
     }
 
-    // Nombres de las ciudades encima de su columna.
+    // City names above their column.
     if globe.labels_version != globe.version {
         globe.labels_version = globe.version;
         let mut html = String::new();
@@ -496,7 +496,7 @@ pub fn planet_system(
         let n = to_world(planet::unit(cell), 1.0);
         let base = n * R as f32;
         let top = n * (R as f32 + h * (1.0 + (c.population as f32 + 1.0).log10() * 0.5));
-        // Oculto si queda al otro lado del globo.
+        // Hidden if it is on the far side of the globe.
         let facing = (cam_world - base).dot(n) > 0.0;
         match cam.world_to_viewport(cam_gt, top) {
             Ok(px) if facing => {
@@ -505,14 +505,14 @@ pub fn planet_system(
                 web::set_visible(&id, true);
                 web::set_html(
                     &format!("{id}-n"),
-                    &format!("{} hab.", crate::thousands(c.population as i64)),
+                    &format!("Pop. {}", crate::thousands(c.population as i64)),
                 );
             }
             _ => web::set_visible(&id, false),
         }
     }
 
-    // Hexágono bajo el cursor: qué es y qué se puede hacer.
+    // Hexagon under the cursor: what it is and what can be done.
     let Ok(window) = windows.single() else {
         globe.enter_request = enter_city;
         return;
@@ -530,26 +530,26 @@ pub fn planet_system(
         gizmos.linestrip(ring, Color::WHITE);
         let tip = if let Some(c) = globe.city_at(id) {
             format!(
-                "<b>{}</b> · {} hab.<br>Clic: entrar en la ciudad",
+                "<b>{}</b> · Pop. {}<br>Click: enter the city",
                 crate::esc(&c.name),
                 crate::thousands(c.population as i64)
             )
         } else if globe.offered.contains(&id) {
             format!(
-                "Hexágono libre · clic: fundar <b>{}</b> aquí",
+                "Free hexagon · click: found <b>{}</b> here",
                 crate::esc(&pl.city_name(id))
             )
         } else if !pl.is_land(hc) {
-            "Agua".to_string()
+            "Water".to_string()
         } else if hc.is_pentagon() {
-            "Zona especial: no se puede construir".to_string()
+            "Special area: can't build here".to_string()
         } else {
-            "Aún cerrado: se abre cuando haya una ciudad a 2 hexágonos o menos".to_string()
+            "Still closed: opens once there is a city within 2 hexagons".to_string()
         };
         web::set_html("tip", &tip);
         web::place("tip", cursor_px.x, cursor_px.y);
         web::set_visible("tip", true);
-        // Clic (sin arrastrar): entrar en una ciudad o elegir dónde fundar.
+        // Click (without dragging): enter a city or choose where to found one.
         if buttons.just_released(MouseButton::Left) && globe.moved < 6.0 && globe.press.is_some() {
             if let Some(c) = globe.city_at(id) {
                 enter_city = Some(c.hex);
@@ -558,12 +558,12 @@ pub fn planet_system(
                 web::set_html(
                     "found",
                     &format!(
-                        "<div class='title'>Fundar {}</div>\
-                         <p>Una ciudad nueva en este hexágono. Empieza como un pueblo con \
-                         unos pocos vecinos y crece con lo que construyas. Será vecina de las \
-                         ciudades que tenga a 2 hexágonos o menos.</p>\
-                         <button data-act='found'>Fundar</button> \
-                         <button data-act='found-cancel'>Cancelar</button>",
+                        "<div class='title'>Found {}</div>\
+                         <p>A new city on this hexagon. It starts as a village with a few \
+                         residents and grows with what you build. Cities within 2 hexagons \
+                         will be its neighbors.</p>\
+                         <button data-act='found'>Found city</button> \
+                         <button data-act='found-cancel'>Cancel</button>",
                         crate::esc(&pl.city_name(id))
                     ),
                 );
@@ -588,7 +588,7 @@ pub fn planet_system(
     globe.enter_request = enter_city;
 }
 
-/// Relleno de cada hexágono (con su color) y sus bordes.
+/// Fill of each hexagon (with its color) and its borders.
 fn patch_meshes(
     globe: &Globe,
     pl: &Planet,
@@ -599,8 +599,8 @@ fn patch_meshes(
 ) -> (Mesh, Mesh) {
     let cells: Vec<CellIndex> = center.grid_disk(k);
     let fine = res == 7;
-    // De lejos, solo las capas grandes del relieve; y los hexágonos grandes se levantan
-    // un poco para que su centro plano no quede por debajo de la esfera.
+    // From afar, only the large layers of relief; and large hexagons are raised
+    // a little so their flat center does not end up below the sphere.
     let octaves = match res {
         7 => 5,
         5 => 4,

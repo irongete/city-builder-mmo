@@ -1,6 +1,6 @@
 apiVersion: 1
 providers:
-  - name: simulacion
+  - name: simulation
     folder: City Builder MMO
     type: file
     allowUiUpdates: true

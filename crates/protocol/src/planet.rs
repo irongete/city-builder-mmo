@@ -1,18 +1,18 @@
-//! El planeta: una esfera de hexágonos (rejilla H3, resolución 7, unos 98,8 millones de
-//! celdas). En el juego cada celda representa unos 100 km; la rejilla es abstracta.
+//! The planet: a sphere of hexagons (H3 grid, resolution 7, about 98.8 million
+//! cells). In the game each cell stands for about 100 km; the grid is abstract.
 //!
-//! Tierra y mar salen de una semilla: servidor y cliente lo calculan igual, así que un
-//! hexágono vacío no ocupa nada ni en disco ni en la red. Solo se guardan las ciudades.
+//! Land and sea come from a seed: server and client compute them the same way, so an
+//! empty hexagon takes no space on disk or on the network. Only cities are stored.
 
 pub use h3o;
 use h3o::{CellIndex, LatLng, Resolution};
 
 pub const RES: Resolution = Resolution::Seven;
-/// Dos ciudades a esta distancia (en hexágonos) o menos son vecinas: las une una
-/// carretera y comparten mercado de trabajo.
+/// Two cities at this distance (in hexagons) or less are neighbors: a highway
+/// links them and they share a job market.
 pub const NEIGHBOR_DIST: u32 = 2;
-/// Se puede fundar una ciudad nueva en un hexágono libre a esta distancia o menos de
-/// una ciudad que ya existe: el mundo se abre poco a poco alrededor de lo habitado.
+/// A new city can be founded on a free hexagon at this distance or less from
+/// an existing city: the world opens up gradually around what is inhabited.
 pub const OFFER_DIST: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,7 +34,7 @@ pub fn cell(id: u64) -> Option<CellIndex> {
     CellIndex::try_from(id).ok()
 }
 
-/// Centro de un hexágono como vector unitario (x, y, z), con z hacia el polo norte.
+/// Center of a hexagon as a unit vector (x, y, z), with z towards the north pole.
 pub fn unit(c: CellIndex) -> [f64; 3] {
     ll_unit(LatLng::from(c))
 }
@@ -44,18 +44,18 @@ pub fn ll_unit(ll: LatLng) -> [f64; 3] {
     [la.cos() * lo.cos(), la.cos() * lo.sin(), la.sin()]
 }
 
-/// Esquinas de un hexágono como vectores unitarios.
+/// Corners of a hexagon as unit vectors.
 pub fn corners(c: CellIndex) -> Vec<[f64; 3]> {
     c.boundary().iter().map(|ll| ll_unit(*ll)).collect()
 }
 
-/// Hexágono que contiene un punto de la esfera (vector, no hace falta que sea unitario).
+/// Hexagon containing a point on the sphere (a vector, not necessarily unit length).
 pub fn cell_at(p: [f64; 3]) -> CellIndex {
     let r = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt().max(1e-12);
     let lat = (p[2] / r).clamp(-1.0, 1.0).asin();
     let lng = p[1].atan2(p[0]);
     LatLng::from_radians(lat, lng)
-        .expect("coordenadas válidas")
+        .expect("valid coordinates")
         .to_cell(RES)
 }
 
@@ -69,7 +69,7 @@ impl Planet {
         (h >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
     }
 
-    /// Ruido de valor en 3D sobre la esfera; `freq` = ondas por radio.
+    /// 3D value noise on the sphere; `freq` = waves per radius.
     fn noise(&self, layer: u64, p: [f64; 3], freq: f64) -> f64 {
         let q = [p[0] * freq, p[1] * freq, p[2] * freq];
         let f = [q[0].floor(), q[1].floor(), q[2].floor()];
@@ -88,14 +88,14 @@ impl Planet {
         lerp(lerp(x00, x10, u[1]), lerp(x01, x11, u[1]), u[2])
     }
 
-    /// Altura relativa en un punto de la esfera: mayor que 0 es tierra. Continentes de
-    /// miles de kilómetros, con costas, islas y lagos a la escala de unos pocos hexágonos.
+    /// Relative height at a point on the sphere: above 0 is land. Continents
+    /// thousands of kilometers wide, with coasts, islands and lakes a few hexagons across.
     pub fn elevation_at(&self, p: [f64; 3]) -> f32 {
         self.elevation_lod(p, 5)
     }
 
-    /// Como `elevation_at` pero solo con las `octaves` capas más grandes (0-5): para
-    /// dibujar de lejos sin el detalle fino.
+    /// Like `elevation_at` but with only the `octaves` largest layers (0-5): for
+    /// drawing from afar without fine detail.
     pub fn elevation_lod(&self, p: [f64; 3], octaves: u8) -> f32 {
         const LAYERS: [(f64, f64); 5] = [
             (1.0, 3.0),
@@ -119,16 +119,16 @@ impl Planet {
         self.elevation(c) > 0.0
     }
 
-    /// Se puede fundar una ciudad: tierra y no es uno de los 12 pentágonos.
+    /// A city can be founded: land, and not one of the 12 pentagons.
     pub fn buildable(&self, c: CellIndex) -> bool {
         !c.is_pentagon() && self.is_land(c)
     }
 
-    /// Hexágono de la primera ciudad: tierra rodeada sobre todo de tierra.
+    /// Hexagon of the first city: land mostly surrounded by land.
     pub fn start_cell(&self) -> CellIndex {
         for n in 0u64.. {
             let h = mix(self.seed ^ mix(0x57A27 + n));
-            // Latitudes templadas.
+            // Temperate latitudes.
             let lat = ((h >> 32) as f64 / u32::MAX as f64 - 0.5) * 100.0;
             let lng = ((h & 0xFFFF_FFFF) as f64 / u32::MAX as f64 - 0.5) * 360.0;
             let c = LatLng::new(lat, lng).expect("latlng").to_cell(RES);
@@ -144,8 +144,8 @@ impl Planet {
         unreachable!()
     }
 
-    /// Hexágonos de las `n` primeras ciudades: la primera en `start_cell` y las demás
-    /// alrededor, cada una en el hexágono libre más cercano.
+    /// Hexagons of the first `n` cities: the first at `start_cell` and the rest
+    /// around it, each on the nearest free hexagon.
     pub fn initial_cells(&self, n: u32) -> Vec<u64> {
         let start = self.start_cell();
         let mut out = Vec::new();
@@ -164,7 +164,7 @@ impl Planet {
         out
     }
 
-    /// Hexágonos libres donde se puede fundar una ciudad, dadas las que ya existen.
+    /// Free hexagons where a city can be founded, given the existing ones.
     pub fn offered(&self, cities: &[u64]) -> Vec<u64> {
         let taken: std::collections::HashSet<u64> = cities.iter().copied().collect();
         let mut v: Vec<u64> = cities
@@ -180,7 +180,7 @@ impl Planet {
         v
     }
 
-    /// Nombre de la ciudad que se funde en un hexágono (siempre el mismo).
+    /// Name of a city founded on a hexagon (always the same).
     pub fn city_name(&self, c: u64) -> String {
         const A: [&str; 16] = [
             "Val", "Mon", "Sant", "Al", "Cas", "Ro", "Bel", "Mar", "Ter", "Vi", "Or", "Lu", "Bra",
@@ -200,13 +200,13 @@ impl Planet {
     }
 }
 
-/// Distancia en hexágonos (None si no se puede calcular, p. ej. muy lejos).
+/// Distance in hexagons (None if it can't be computed, e.g. very far away).
 pub fn distance(a: u64, b: u64) -> Option<u32> {
     let (a, b) = (cell(a)?, cell(b)?);
     a.grid_distance(b).ok().map(|d| d as u32)
 }
 
-/// Ciudades vecinas de `me` entre `all` (id de ciudad, hexágono).
+/// Neighboring cities of `me` among `all` (city id, hexagon).
 pub fn neighbors(me: u32, all: &[(u32, u64)]) -> Vec<u32> {
     let Some(&(_, mine)) = all.iter().find(|(h, _)| *h == me) else {
         return Vec::new();
@@ -227,7 +227,7 @@ mod tests {
     #[test]
     fn planet_has_land_sea_and_a_place_to_start() {
         let p = Planet::new(42);
-        // Proporción de tierra en una muestra de puntos de la esfera.
+        // Share of land in a sample of points on the sphere.
         let mut land = 0;
         let n = 4000;
         for i in 0..n {
@@ -240,7 +240,7 @@ mod tests {
             }
         }
         let frac = land as f64 / n as f64;
-        assert!((0.25..0.65).contains(&frac), "tierra: {frac}");
+        assert!((0.25..0.65).contains(&frac), "land: {frac}");
         let cells = p.initial_cells(5);
         assert_eq!(cells.len(), 5);
         let all: Vec<(u32, u64)> = cells
@@ -248,7 +248,7 @@ mod tests {
             .enumerate()
             .map(|(i, &c)| (i as u32, c))
             .collect();
-        // Las primeras ciudades quedan juntas: todas tienen alguna vecina.
+        // The first cities are close together: all of them have a neighbor.
         for i in 0..5 {
             assert!(!neighbors(i, &all).is_empty());
         }
@@ -257,7 +257,7 @@ mod tests {
         assert!(offered.iter().all(|c| !cells.contains(c)));
         assert!(!p.city_name(cells[0]).is_empty());
         println!(
-            "tierra {:.0} %, inicio {:x}, {} hexágonos ofrecidos, nombres: {:?}",
+            "land {:.0}%, start {:x}, {} hexagons offered, names: {:?}",
             frac * 100.0,
             cells[0],
             offered.len(),

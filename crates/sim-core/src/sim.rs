@@ -1,17 +1,17 @@
-//! Bucle de simulación por eventos y rutinas diarias de los ciudadanos.
+//! Event-driven simulation loop and the citizens' daily routines.
 
 use crate::city::{
     CitizenRecord, City, ADULT_AGE, BUDGET_INCOME_TAX, BUDGET_PARKS, BUDGET_ROADS,
     BUDGET_SALES_TAX, BUDGET_SCHOOLS, FLAG_AWAY, FLAG_FREE, FLAG_VISITOR, NONE, RETIRE_AGE,
     ROAD_UPKEEP_PER_M_DAY, SCHOOL_UPKEEP_DAY, SCHOOL_UPKEEP_PER_STUDENT_DAY,
 };
-use crate::metrics::{medir, Medida as M};
+use crate::metrics::{measure, Metric as M};
 use crate::rng::{hash3, Rng};
 use crate::time::{GameTime, DAY, HOUR, MINUTE};
 use crate::wheel::EventWheel;
 use std::time::{Duration, Instant};
 
-/// Qué hará el ciudadano cuando llegue su próxima cita.
+/// What the citizen will do when their next appointment comes.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
@@ -24,80 +24,80 @@ pub enum Action {
     ArriveHome = 6,
     Sleep = 7,
     FreeTime = 8,
-    /// Llega al punto de salida de la ciudad: su registro pasa a otra ciudad.
+    /// Reaches the exit of the city: their record moves to another city.
     ExitCity = 9,
-    /// Entra en esta ciudad desde otra por el punto de paso.
+    /// Enters this city from another one through the gateway.
     EnterCity = 10,
-    /// Llega enfermo al centro de salud.
+    /// Arrives ill at the clinic.
     ArriveClinic = 11,
-    /// Sale del centro de salud ya atendido.
+    /// Leaves the clinic after being treated.
     EndClinic = 12,
 }
 pub const NUM_ACTIONS: usize = 13;
 pub const ACTION_NAMES: [&str; NUM_ACTIONS] = [
-    "Despertarse",
-    "Salir al trabajo/colegio",
-    "Llegar al trabajo/colegio",
-    "Terminar jornada",
-    "Llegar a ocio",
-    "Terminar ocio",
-    "Llegar a casa",
-    "Dormir",
-    "Tiempo libre",
-    "Salir de la ciudad",
-    "Entrar en la ciudad",
-    "Llegar al centro de salud",
-    "Salir del centro de salud",
+    "Wake up",
+    "Leave for work/school",
+    "Arrive at work/school",
+    "Finish work",
+    "Arrive at leisure",
+    "Finish leisure",
+    "Arrive home",
+    "Sleep",
+    "Free time",
+    "Leave the city",
+    "Enter the city",
+    "Arrive at the clinic",
+    "Leave the clinic",
 ];
 
-/// Motivo de un viaje a otra ciudad.
+/// Reason for a trip to another city.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Purpose {
     Work = 0,
     Leisure = 1,
     Home = 2,
-    /// Se va del mundo (su casa se ha derribado y no hay otra libre).
+    /// Leaves the world (their home was torn down and there is no other vacant one).
     Emigrate = 3,
-    /// Se muda a otra ciudad (`dest_hex`) con su familia: allí buscará casa.
+    /// Moves to another city (`dest_hex`) with their family: they will look for a home there.
     Migrate = 4,
 }
 
-/// Mensajes entre ciudades que no son personas: el mercado de trabajo y los puestos
-/// que se liberan. Viajan por el coordinador como los traspasos y se aplican al
-/// principio del paso siguiente, así que el resultado sigue siendo determinista.
+/// Messages between cities that are not people: the job market and the jobs that
+/// open up. They travel through the coordinator like transfers and are applied at the
+/// start of the next step, so the result stays deterministic.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CityMsg {
-    /// Alguien de otra ciudad deja su puesto aquí.
+    /// Someone from another city leaves their job here.
     ReleaseSeat { to_hex: u32, building: u32 },
-    /// El mercado pide reservar aquí un puesto para un vecino de `home_hex`.
+    /// The market asks to reserve a job here for a resident of `home_hex`.
     ReserveSeat {
         to_hex: u32,
         building: u32,
         gid: u64,
         home_hex: u32,
     },
-    /// Puesto reservado en `job_hex`: el vecino `gid` ya tiene trabajo allí.
+    /// Job reserved in `job_hex`: resident `gid` now has work there.
     SeatReserved {
         to_hex: u32,
         gid: u64,
         job_hex: u32,
         building: u32,
     },
-    /// Puestos libres que quedan en las ciudades vecinas.
+    /// Job openings left in the neighboring cities.
     JobsNearby { to_hex: u32, free: u32 },
-    /// Pago de las tiendas de otra ciudad a las oficinas de esta (céntimos).
+    /// Payment from another city's shops to the offices of this one (cents).
     ServicePayment {
         to_hex: u32,
         from_hex: u32,
         cents: i64,
     },
-    /// Qué ciudad vecina tiene más existencias de cada producto en sus fábricas.
+    /// Which neighboring city has the most stock of each product in its factories.
     GoodsNearby {
         to_hex: u32,
         sources: [(u32, u32); 3],
     },
-    /// Una tienda de `from_hex` pide `units` unidades y paga por adelantado `cents`.
+    /// A shop in `from_hex` orders `units` units and pays `cents` in advance.
     GoodsOrder {
         to_hex: u32,
         from_hex: u32,
@@ -106,7 +106,7 @@ pub enum CityMsg {
         units: u32,
         cents: i64,
     },
-    /// Respuesta a un pedido: lo que sale en camión y lo que se devuelve de lo pagado.
+    /// Reply to an order: what leaves by truck and what is refunded of what was paid.
     GoodsShipped {
         to_hex: u32,
         from_hex: u32,
@@ -115,11 +115,11 @@ pub enum CityMsg {
         shipped: u32,
         refund: i64,
     },
-    /// Ciudad vecina con más viviendas libres (para las familias que se mudan).
+    /// Neighboring city with the most vacant homes (for families moving out).
     HomesNearby { to_hex: u32, hex: u32, free: u32 },
-    /// Una ciudad ha desaparecido: quien trabajaba allí se queda sin puesto.
+    /// A city has disappeared: whoever worked there loses the job.
     CityGone { to_hex: u32, gone: u32 },
-    /// Viviendas libres en cada ciudad vecina (las que tienen alguna).
+    /// Vacant homes in each neighboring city (those that have any).
     HomesIn { to_hex: u32, homes: Vec<(u32, u32)> },
 }
 
@@ -155,7 +155,7 @@ impl CityMsg {
         }
     }
 
-    /// Dinero que viaja con el mensaje (céntimos).
+    /// Money traveling with the message (cents).
     pub fn money(&self) -> i64 {
         match *self {
             CityMsg::ServicePayment { cents, .. } | CityMsg::GoodsOrder { cents, .. } => cents,
@@ -165,45 +165,45 @@ impl CityMsg {
     }
 }
 
-/// Lo que una ciudad ofrece al mercado de trabajo: parados y puestos libres.
+/// What a city offers to the job market: unemployed people and job openings.
 #[derive(Clone, Debug, Default)]
 pub struct MarketOffer {
     pub hex: u32,
     pub unemployed: Vec<u64>,
     pub seats: Vec<(u32, u32)>,
-    /// Puestos en oficinas que funcionan (para elegir a quién comprar servicios).
+    /// Jobs in working offices (to choose who to buy services from).
     pub office_jobs: u32,
-    /// Existencias en fábricas por producto (para que las vecinas sepan a quién pedir).
+    /// Stock in factories by product (so neighbors know who to order from).
     pub goods_supply: [u32; 3],
-    /// Viviendas libres (abiertas) y si la ciudad está abandonada.
+    /// Vacant homes (open) and whether the city is abandoned.
     pub free_homes: u32,
     pub abandoned: bool,
 }
 
-/// Tiempo por carretera entre dos ciudades vecinas, de punto de paso a punto de paso.
-/// También es el margen ("lookahead") que permite a los workers avanzar sin esperarse.
+/// Road time between two neighboring cities, from gateway to gateway.
+/// It is also the lookahead that lets workers advance without waiting for each other.
 pub const INTERCITY_TRAVEL_S: u32 = 15 * MINUTE;
 
-/// Un viaje dentro de la ciudad, para enseñarlo en el cliente.
+/// A trip inside the city, to show it in the client.
 #[derive(Clone, Debug)]
 pub struct TripOut {
     pub gid: u64,
     pub depart: GameTime,
     pub arrive: GameTime,
-    /// Cruces por los que pasa (puede estar vacía si va por el mismo tramo).
+    /// Junctions it goes through (may be empty if it stays on the same segment).
     pub path: Vec<u32>,
-    /// Edificios de salida y llegada (para dibujar el trozo hasta la puerta).
+    /// Origin and destination buildings (to draw the bit up to the door).
     pub from: u32,
     pub to: u32,
-    /// Tramo por la carretera entre ciudades: 1 = saliendo, -1 = llegando, 0 = no.
+    /// Stretch on the intercity highway: 1 = leaving, -1 = arriving, 0 = no.
     pub highway: i8,
-    /// Ciudad de destino (saliendo) o de origen (llegando).
+    /// Destination city (leaving) or origin city (arriving).
     pub other_hex: u32,
-    /// 0 = coche de un vecino, 1 = camión (`goods::TRUCK`).
+    /// 0 = a resident's car, 1 = truck (`goods::TRUCK`).
     pub vehicle: u8,
 }
 
-/// Un ciudadano que sale hacia otra ciudad.
+/// A citizen leaving for another city.
 #[derive(Clone, Debug)]
 pub struct Transfer {
     pub to_hex: u32,
@@ -259,34 +259,34 @@ pub struct SimStats {
     pub emigrants: u64,
     pub relocations: u64,
     pub layoffs: u64,
-    /// Vecinos de esta ciudad contratados en otra por el mercado de trabajo.
+    /// Residents of this city hired in another one by the job market.
     pub hired_elsewhere: u64,
     pub tourist_trips: u64,
     pub park_visits: u64,
     pub fires: u64,
     pub fires_put_out: u64,
     pub buildings_burned: u64,
-    /// Vecinos que se levantaron enfermos: atendidos en un centro de salud o no.
+    /// Residents who woke up ill: treated at a clinic or not.
     pub sick_treated: u64,
     pub sick_untreated: u64,
-    /// Robos en tiendas: los que se llevaron el dinero y los que paró la policía.
+    /// Shop robberies: those who got away with the money and those stopped by the police.
     pub crimes: u64,
     pub crimes_stopped: u64,
-    /// Unidades producidas, vendidas a tiendas de la ciudad, traídas de fuera, vendidas
-    /// a los vecinos y perdidas (la tienda cerró con el camión en camino).
+    /// Units produced, sold to shops in the city, brought from outside, sold
+    /// to neighbors and lost (the shop closed with the truck on its way).
     pub goods_produced: u64,
     pub goods_local: u64,
     pub goods_imported: u64,
     pub goods_sold: u64,
     pub goods_lost: u64,
-    /// Unidades pedidas a ciudades vecinas, recibidas de ellas y servidas a ellas.
+    /// Units ordered from neighboring cities, received from them and supplied to them.
     pub goods_ordered_out: u64,
     pub goods_from_neighbors: u64,
     pub goods_exported: u64,
-    /// Visitas a una tienda sin existencias.
+    /// Visits to a shop with no stock.
     pub out_of_stock: u64,
-    /// Ciclo de vida: nacimientos, muertes, parejas nuevas, jóvenes que se independizan
-    /// y jubilaciones.
+    /// Life cycle: births, deaths, new couples, young people moving out
+    /// and retirements.
     pub births: u64,
     pub deaths: u64,
     pub couples: u64,
@@ -294,17 +294,17 @@ pub struct SimStats {
     pub retirements: u64,
     pub sales: i64,
     pub taxes: i64,
-    /// Impuesto a empresas cobrado (céntimos).
+    /// Business tax collected (cents).
     pub business_tax: u64,
-    /// Personas que han llegado mudándose de otra ciudad y que se han ido a vivir a otra.
+    /// People who have moved in from another city and who have left to live in another.
     pub moved_in: u64,
     pub moved_away: u64,
-    /// Llegaron mudándose pero ya no había casa libre: se fueron del mundo.
+    /// Moved in but there was no vacant home left: they left the world.
     pub migrants_turned_away: u64,
-    /// Personas que se han mudado a la ciudad donde trabajaban.
+    /// People who have moved to the city where they worked.
     pub moved_for_work: u64,
-    /// Qué eligen en su tiempo libre: casa, comer, compras, parque, turismo
-    /// (ver `needs::CHOICE_NAMES`).
+    /// What they choose in their free time: home, eat, shopping, park, sightseeing
+    /// (see `needs::CHOICE_NAMES`).
     pub choices: [u64; 6],
     pub sim_wall: Duration,
 }
@@ -313,28 +313,28 @@ pub struct Sim {
     pub city: City,
     pub wheel: EventWheel,
     pub stats: SimStats,
-    /// Cada cuántos segundos de juego se refresca la congestión.
+    /// How many game seconds between congestion refreshes.
     pub congestion_refresh: u32,
-    /// Hexágonos vecinos a los que se puede viajar.
+    /// Neighboring hexagons people can travel to.
     pub neighbors: Vec<u32>,
-    /// Probabilidad de que un adulto con tiempo libre haga turismo en una ciudad vecina.
+    /// Chance that an adult with free time goes sightseeing in a neighboring city.
     pub tourism_chance: f32,
-    /// Ciudadanos que han salido de la ciudad desde la última recogida.
+    /// Citizens who have left the city since the last collection.
     pub outbox: Vec<Transfer>,
-    /// Si alguien está mirando la ciudad, se guardan los viajes con su ruta.
+    /// If someone is watching the city, trips are kept with their route.
     pub record_trips: bool,
     pub trips_out: Vec<TripOut>,
-    /// La ciudad ha cambiado (obras, calles): hay que volver a mandar el plano.
+    /// The city has changed (constructions, streets): the layout must be sent again.
     pub layout_dirty: bool,
-    /// Mensajes para otras ciudades desde la última recogida.
+    /// Messages for other cities since the last collection.
     pub msg_out: Vec<CityMsg>,
     buf: Vec<u32>,
 }
 
-/// Ejecuta `f` midiendo su tiempo como `m`.
+/// Runs `f`, measuring its time as `m`.
 #[inline(always)]
-fn medido<R>(m: M, f: impl FnOnce() -> R) -> R {
-    let _g = medir(m);
+fn timed<R>(m: M, f: impl FnOnce() -> R) -> R {
+    let _g = measure(m);
     f()
 }
 
@@ -344,7 +344,7 @@ fn day_start(t: GameTime) -> GameTime {
 }
 
 impl Sim {
-    /// Empieza con todos durmiendo en casa y su despertador puesto.
+    /// Starts with everyone asleep at home with their alarm set.
     pub fn new(mut city: City, start: GameTime, congestion_refresh: u32) -> Self {
         let mut wheel = EventWheel::new(start);
         for c in 0..city.num_citizens() {
@@ -381,7 +381,7 @@ impl Sim {
         }
     }
 
-    /// Reconstruye la simulación a partir del estado guardado (sin repetir nada).
+    /// Rebuilds the simulation from the saved state (without repeating anything).
     pub fn resume(city: City, now: GameTime, congestion_refresh: u32) -> Self {
         let mut wheel = EventWheel::new(now);
         for c in 0..city.num_citizens() {
@@ -392,9 +392,9 @@ impl Sim {
         Sim::with(city, wheel, congestion_refresh)
     }
 
-    /// Recibe ciudadanos que llegan de otras ciudades. Se aplican en orden determinista.
+    /// Receives citizens arriving from other cities. Applied in deterministic order.
     pub fn deliver(&mut self, mut incoming: Vec<Transfer>) {
-        let _m = medir(M::CiudadEntregar);
+        let _m = measure(M::CityDeliver);
         incoming.sort_by_key(|tr| (tr.arrive_at, tr.record.gid, tr.record.seq));
         for tr in incoming {
             debug_assert_eq!(tr.to_hex, self.city.hex);
@@ -402,12 +402,12 @@ impl Sim {
                 Some(i) => {
                     assert!(
                         tr.arrive_at >= self.wheel.now(),
-                        "un traspaso llegó tarde: falta margen"
+                        "a transfer arrived late: not enough margin"
                     );
                     self.city.c_state[i] = State::Traveling as u8;
                     self.schedule(i as u32, tr.arrive_at, Action::EnterCity);
                     if self.record_trips {
-                        // Y la segunda mitad, llegando por la carretera de esta ciudad.
+                        // And the second half, arriving on this city's highway.
                         let gw = self.city.gateway;
                         self.trips_out.push(TripOut {
                             gid: tr.record.gid,
@@ -417,7 +417,7 @@ impl Sim {
                             from: gw,
                             to: gw,
                             highway: -1,
-                            // Viene de su casa, o vuelve a casa (del trabajo o de turismo).
+                            // Comes from home, or goes back home (from work or sightseeing).
                             other_hex: if tr.record.home_hex != self.city.hex {
                                 tr.record.home_hex
                             } else if tr.record.job_hex != self.city.hex {
@@ -434,9 +434,9 @@ impl Sim {
         }
     }
 
-    /// Aplica mensajes de otras ciudades, en orden determinista.
+    /// Applies messages from other cities, in deterministic order.
     pub fn deliver_msgs(&mut self, mut msgs: Vec<CityMsg>) {
-        let _m = medir(M::CiudadEntregar);
+        let _m = measure(M::CityDeliver);
         msgs.sort_by_key(|m| m.order_key());
         let hex = self.city.hex;
         for m in msgs {
@@ -481,7 +481,7 @@ impl Sim {
                         c.c_job_hex[i] = job_hex;
                         self.stats.hired_elsewhere += 1;
                     } else {
-                        // Ya no lo necesita: el puesto vuelve a quedar libre.
+                        // No longer needed: the job is open again.
                         self.msg_out.push(CityMsg::ReleaseSeat {
                             to_hex: job_hex,
                             building,
@@ -521,7 +521,7 @@ impl Sim {
         }
     }
 
-    /// Parados presentes y puestos libres, para el mercado de trabajo entre ciudades.
+    /// Unemployed people present and job openings, for the intercity job market.
     pub fn market_offer(&self) -> MarketOffer {
         let c = &self.city;
         let unemployed = (0..c.num_citizens())
@@ -555,7 +555,7 @@ impl Sim {
         }
     }
 
-    /// Deja libre el puesto o la plaza de un ciudadano (aquí o en otra ciudad).
+    /// Frees a citizen's job or school place (here or in another city).
     pub(crate) fn release_seat(&mut self, i: usize) {
         let j = self.city.c_job[i];
         if j == NONE {
@@ -578,8 +578,8 @@ impl Sim {
         b != NONE && self.city.b_capacity[b as usize] == 0 && self.city.closing.contains(&b)
     }
 
-    /// Su casa se derriba: el hogar se muda a otra vivienda libre o, si no hay, se va
-    /// del mundo cuando estén todos en casa. Devuelve si este ciudadano ya se va.
+    /// Their home is being torn down: the household moves to another vacant home or, if there is
+    /// none, leaves the world once everyone is home. Returns whether this citizen is leaving now.
     fn rehome(&mut self, c: u32, t: GameTime) -> bool {
         let i = c as usize;
         let (hh, old, hex) = (self.city.c_household[i], self.city.c_home[i], self.city.hex);
@@ -591,7 +591,7 @@ impl Sim {
                     && self.city.c_flags[j] & (FLAG_FREE | FLAG_VISITOR) == 0
             })
             .collect();
-        // En una ciudad abandonada nadie se queda: se van todos.
+        // Nobody stays in an abandoned city: everyone leaves.
         let new = if self.city.abandoned_at == NONE {
             self.city.find_free_home()
         } else {
@@ -615,7 +615,7 @@ impl Sim {
             return false;
         }
         self.city.b_used[old as usize] -= 1;
-        // A la ciudad vecina con más casas libres, si la hay; si no, fuera del mundo.
+        // To the neighboring city with the most vacant homes, if any; otherwise, out of the world.
         let (dest, purpose) = match self.city.homes_nearby {
             (h, n) if h != NONE && n > 0 && self.neighbors.contains(&h) => {
                 self.city.homes_nearby.1 -= 1;
@@ -624,7 +624,7 @@ impl Sim {
             _ => (NONE, Purpose::Emigrate),
         };
         for &j in &members {
-            // Un puesto en la ciudad de destino se conserva: allí seguirá yendo a trabajar.
+            // A job in the destination city is kept: they will go on working there.
             if purpose == Purpose::Emigrate || self.city.c_job_hex[j] != dest {
                 self.release_seat(j);
             }
@@ -637,24 +637,24 @@ impl Sim {
         self.wheel.now()
     }
 
-    /// Simula hasta `end` (exclusivo) tan rápido como pueda.
+    /// Simulates up to `end` (exclusive) as fast as it can.
     pub fn run_until(&mut self, end: GameTime) {
         let t0 = Instant::now();
         let mut buf = std::mem::take(&mut self.buf);
-        let _m = medir(M::CiudadSimular);
+        let _m = measure(M::CitySimulate);
         while self.wheel.now() < end {
-            let m = medir(M::CiudadRueda);
+            let m = measure(M::CityWheel);
             let t = self.wheel.pop_second(&mut buf);
-            // Orden fijo dentro de cada segundo: el resultado no depende de cómo se
-            // reconstruyó la cola (por ejemplo, tras mover la ciudad de worker).
+            // Fixed order within each second: the result does not depend on how the queue
+            // was rebuilt (for example, after moving the city to another worker).
             buf.sort_unstable();
             buf.dedup();
             drop(m);
             if !buf.is_empty() {
-                let _m = medir(M::CiudadEventos);
+                let _m = measure(M::CityEvents);
                 for &c in &buf {
-                    // Citas viejas: el ciudadano cambió de plan (por ejemplo, se va de la
-                    // ciudad) y su cita anterior sigue en la rueda. Se ignoran.
+                    // Stale appointments: the citizen changed plans (for example, they leave the
+                    // city) and their previous appointment is still in the wheel. They are ignored.
                     if self.city.c_next_time[c as usize] != t || !self.city.is_active(c as usize) {
                         continue;
                     }
@@ -662,52 +662,52 @@ impl Sim {
                 }
             }
             if self.congestion_refresh > 0 && t > 0 && t % self.congestion_refresh == 0 {
-                let _m = medir(M::CiudadCongestion);
+                let _m = measure(M::CityCongestion);
                 self.city.roads.refresh_congestion(self.congestion_refresh);
             }
             if t % MINUTE == 0 && !self.city.closing.is_empty() {
-                let _m = medir(M::CiudadCierres);
+                let _m = measure(M::CityClosures);
                 if self.city.finish_closings() {
                     self.layout_dirty = true;
                 }
             }
             if t > 0 && t % DAY == 0 {
-                medido(M::CiudadDiaImpuestoEmpresas, || self.business_tax());
-                medido(M::CiudadDiaCierre, || {
+                timed(M::CityDayBusinessTax, || self.business_tax());
+                timed(M::CityDayClose, || {
                     self.city.budget.roll_day();
                     self.city.goods.roll_day();
                 });
-                medido(M::CiudadDiaSalarios, || self.review_wages());
+                timed(M::CityDayWages, || self.review_wages());
             }
             if t % HOUR == 0 {
-                medido(M::CiudadHoraServicios, || self.pay_services());
+                timed(M::CityHourServices, || self.pay_services());
             }
             if self.city.growth {
                 if t % HOUR == 0 {
-                    medido(M::CiudadHoraMantenimiento, || self.pay_upkeep());
-                    medido(M::CiudadHoraIncendios, || self.start_fires(t));
-                    medido(M::CiudadHoraDelitos, || self.crimes(t));
-                    medido(M::CiudadHoraProduccion, || self.produce_goods());
-                    medido(M::CiudadHoraReponer, || self.restock_shops(t));
+                    timed(M::CityHourUpkeep, || self.pay_upkeep());
+                    timed(M::CityHourFires, || self.start_fires(t));
+                    timed(M::CityHourCrime, || self.crimes(t));
+                    timed(M::CityHourProduction, || self.produce_goods());
+                    timed(M::CityHourRestock, || self.restock_shops(t));
                 }
                 if t % MINUTE == 0 && !self.city.goods.deliveries.is_empty() {
-                    medido(M::CiudadMinutoEntregas, || self.finish_deliveries(t));
+                    timed(M::CityMinuteDeliveries, || self.finish_deliveries(t));
                 }
                 if t % MINUTE == 0 && !self.city.fires.is_empty() {
-                    medido(M::CiudadMinutoIncendios, || self.finish_fires(t));
+                    timed(M::CityMinuteFires, || self.finish_fires(t));
                 }
                 if t % MINUTE == 0 && !self.city.pending_builds.is_empty() {
-                    medido(M::CiudadMinutoObras, || self.finish_builds(t));
+                    timed(M::CityMinuteConstruction, || self.finish_builds(t));
                 }
                 if t > 0 && t % DAY == 0 {
-                    medido(M::CiudadDiaAbandono, || self.abandon_day(t));
+                    timed(M::CityDayAbandon, || self.abandon_day(t));
                     if self.city.abandoned_at == NONE {
-                        medido(M::CiudadDiaVida, || self.life_day(t));
-                        medido(M::CiudadDiaMudanzas, || self.move_for_work(t));
+                        timed(M::CityDayLife, || self.life_day(t));
+                        timed(M::CityDayJobMoves, || self.move_for_work(t));
                     }
                 }
                 if t > 0 && t % crate::build::GROWTH_TICK_S == 0 {
-                    medido(M::CiudadCrecimiento, || self.growth_tick(t));
+                    timed(M::CityGrowth, || self.growth_tick(t));
                 }
             }
         }
@@ -715,8 +715,8 @@ impl Sim {
         self.stats.sim_wall += t0.elapsed();
     }
 
-    /// Gastos fijos de la ciudad, cobrados cada hora: mantenimiento de calles y colegios.
-    /// El dinero sale del mundo (contratistas de fuera), así que se apunta como externo.
+    /// Fixed city expenses, charged every hour: street and school maintenance.
+    /// The money leaves the world (outside contractors), so it is recorded as external.
     fn pay_upkeep(&mut self) {
         let r = &self.city.roads;
         let mut roads = 0i64;
@@ -749,9 +749,9 @@ impl Sim {
         c.budget.today[BUDGET_ROADS] -= roads;
         c.budget.today[BUDGET_SCHOOLS] -= schools;
         c.budget.today[BUDGET_PARKS] -= parks;
-        // Bomberos, policía y sanidad: la ciudad pone en su caja los sueldos de la gente
-        // contratada (dinero que se queda en el mundo) y paga aparte el mantenimiento del
-        // edificio (sale fuera).
+        // Fire, police and health: the city puts into their cash the wages of the people
+        // hired (money that stays in the world) and pays the building's maintenance
+        // separately (it goes outside).
         use crate::city::{
             BuildingKind, BUDGET_FIRE, BUDGET_HEALTH, BUDGET_POLICE, CLINIC_UPKEEP_DAY,
             FIRE_STATION_UPKEEP_DAY, POLICE_STATION_UPKEEP_DAY,
@@ -788,8 +788,8 @@ impl Sim {
         }
     }
 
-    /// Cada hora puede empezar a arder algún edificio. Si hay bomberos con gente a menos de
-    /// FIRE_COVER_M, llegan por la calle y lo apagan; si no, el edificio se pierde.
+    /// Every hour a building may catch fire. If there are staffed firefighters within
+    /// FIRE_COVER_M, they come by street and put it out; if not, the building is lost.
     fn start_fires(&mut self, t: GameTime) {
         use crate::city::{BuildingKind, FIRE_CHANCE_PER_DAY};
         let mut rng = Rng::new(hash3(
@@ -818,7 +818,7 @@ impl Sim {
             }
             let s = c.fire_station_near(b);
             let fire = if s != NONE {
-                // Salen del parque y van por la calle: lo apagan 15 min después de llegar.
+                // They leave the station and go by street: it is out 15 min after they arrive.
                 let (from, to) = (c.access(s), c.access(b));
                 let drive = self.city.roads.route_access(from, to).min(30 * MINUTE);
                 (b, t + 5 * MINUTE + drive + 15 * MINUTE, true)
@@ -831,16 +831,16 @@ impl Sim {
         }
     }
 
-    /// Un vecino se levanta enfermo: va al centro de salud más cercano con sitio (lo
-    /// reserva al salir) o, si no hay ninguno a su alcance, pasa el día en casa sin
-    /// atender. En los dos casos pierde el día de trabajo o de colegio.
+    /// A resident wakes up ill: they go to the nearest clinic with room (reserving the
+    /// place when leaving) or, if there is none within reach, spend the day at home
+    /// untreated. Either way they miss the day of work or school.
     fn fall_sick(&mut self, c: u32, t: GameTime) {
         let i = c as usize;
         let home = self.city.c_home[i];
         let cl = self.city.clinic_near(home, false);
         if cl == NONE {
             self.stats.sick_untreated += 1;
-            // Un día de reposo en casa ayuda algo.
+            // A day of rest at home helps a bit.
             let h = self.city.health(i).saturating_add(25);
             self.city.set_health(i, h);
             self.arrive_home(c, t);
@@ -850,9 +850,9 @@ impl Sim {
         self.travel(c, t, home, cl, Action::ArriveClinic);
     }
 
-    /// Cada hora, algún vecino en paro puede intentar robar en una tienda de la ciudad.
-    /// Si hay una comisaría con policías a su alcance, lo paran; si no, el dinero pasa
-    /// de verdad de la caja de la tienda al bolsillo del ladrón.
+    /// Every hour, an unemployed resident may try to rob a shop in the city.
+    /// If a staffed police station is within reach, they are stopped; if not, the money
+    /// really goes from the shop's cash to the robber's pocket.
     fn crimes(&mut self, t: GameTime) {
         use crate::city::CRIME_CHANCE_PER_DAY;
         if self.city.shops.is_empty() {
@@ -890,7 +890,7 @@ impl Sim {
         }
     }
 
-    /// Termina los incendios cuya hora ha llegado: apagados o con el edificio perdido.
+    /// Ends the fires whose time has come: put out or with the building lost.
     fn finish_fires(&mut self, t: GameTime) {
         let mut k = 0;
         while k < self.city.fires.len() {
@@ -904,7 +904,7 @@ impl Sim {
             if saved {
                 self.stats.fires_put_out += 1;
             } else {
-                // Se pierde: quien viva o trabaje allí se muda, se va o queda sin puesto.
+                // It is lost: whoever lives or works there moves, leaves or loses the job.
                 let c = &self.city;
                 if !c.is_under_construction(b) && !c.closing.contains(&b) {
                     self.stats.buildings_burned += 1;
@@ -914,12 +914,12 @@ impl Sim {
         }
     }
 
-    /// Cada empresa mira cada noche cómo le ha ido el día: si pierde dinero baja sueldos
-    /// un 3 %; si gana y tiene colchón (30 días de nómina) los sube. Así los sueldos se
-    /// ajustan a lo que de verdad venden, sin fijarlos a mano.
-    /// Al cerrar el día, cada empresa (tienda, oficina, fábrica) que ha ganado dinero paga
-    /// a su ciudad un porcentaje de ese beneficio: lo que ha crecido su caja en el día,
-    /// después de sueldos y compras. Las que pierden no pagan.
+    /// Each night every business looks at how its day went: if it loses money it lowers wages
+    /// by 3%; if it earns and has a cushion (30 days of payroll) it raises them. So wages
+    /// adjust to what is really sold, without setting them by hand.
+    /// At the end of the day, each business (shop, office, factory) that made money pays
+    /// its city a percentage of that profit: how much its cash grew during the day,
+    /// after wages and purchases. Those that lose money don't pay.
     fn business_tax(&mut self) {
         use crate::city::{BuildingKind, BUDGET_BUSINESS_TAX};
         let c = &mut self.city;
@@ -963,7 +963,7 @@ impl Sim {
         }
     }
 
-    /// Oficinas construidas y abiertas.
+    /// Built and open offices.
     fn working_offices(&self) -> impl Iterator<Item = usize> + '_ {
         let c = &self.city;
         (0..c.num_buildings()).filter(move |&b| {
@@ -973,8 +973,8 @@ impl Sim {
         })
     }
 
-    /// Reparte lo que deben las tiendas entre las oficinas de la ciudad, según su plantilla.
-    /// Si no hay ninguna, el dinero espera a que el mercado lo mande a una vecina.
+    /// Splits what the shops owe among the city's offices, by their staff.
+    /// If there are none, the money waits for the market to send it to a neighbor.
     fn pay_services(&mut self) {
         let owed = self.city.services_owed;
         if owed <= 0 {
@@ -1001,7 +1001,7 @@ impl Sim {
         self.city.services_owed = 0;
     }
 
-    /// Lo que se debe a oficinas de fuera porque aquí no hay ninguna (lo saca de la ciudad).
+    /// What is owed to outside offices because there are none here (takes it out of the city).
     pub fn take_services_export(&mut self) -> i64 {
         if self.working_offices().next().is_some() {
             return 0;
@@ -1017,7 +1017,7 @@ impl Sim {
         self.wheel.schedule(at, c);
     }
 
-    /// Actualiza las necesidades por el tiempo transcurrido, sin haberlas tocado antes.
+    /// Updates needs for the time elapsed, without having touched them before.
     #[inline]
     fn update_needs(&mut self, i: usize, t: GameTime) {
         let dt = t - self.city.c_last_update[i];
@@ -1035,7 +1035,7 @@ impl Sim {
         let secs = if from == to {
             crate::roads::TRIP_OVERHEAD_S
         } else {
-            let _m = medir(M::CiudadRutas);
+            let _m = measure(M::CityRoutes);
             self.city.roads.route_access(fa, ta)
         };
         if self.record_trips && from != to {
@@ -1059,7 +1059,7 @@ impl Sim {
         self.schedule(c, t + secs, arrive);
     }
 
-    /// Viaja hasta el punto de paso y, al llegar, sale hacia `dest_hex`.
+    /// Travels to the gateway and, on arrival, leaves for `dest_hex`.
     pub(crate) fn leave_city(
         &mut self,
         c: u32,
@@ -1075,7 +1075,7 @@ impl Sim {
         self.travel(c, t, from, gw, Action::ExitCity);
     }
 
-    /// Vuelve a casa, esté en su ciudad o en otra.
+    /// Goes back home, whether in their city or in another.
     pub(crate) fn go_home(&mut self, c: u32, t: GameTime, from: u32) {
         let i = c as usize;
         if self.city.c_home_hex[i] == self.city.hex {
@@ -1091,7 +1091,7 @@ impl Sim {
         }
     }
 
-    /// Tiempo libre desde `from`: lo decide por sus necesidades (ver `needs`).
+    /// Free time from `from`: decided by their needs (see `needs`).
     fn leisure_or_home(&mut self, c: u32, t: GameTime, from: u32, rng: &mut Rng, _p: f32) {
         self.free_time(c, t, from, rng);
     }
@@ -1100,7 +1100,7 @@ impl Sim {
         let i = c as usize;
         self.city.c_state[i] = State::AtHome as u8;
         self.city.c_loc[i] = self.city.c_home[i];
-        // Se acuesta unas 16 h después de su hora de levantarse.
+        // Goes to bed about 16 h after their wake-up time.
         let mut bed = day_start(t) + self.city.c_wake_min[i] as u32 * MINUTE + 16 * HOUR;
         if bed < t + 30 * MINUTE {
             bed = t + 30 * MINUTE;
@@ -1111,7 +1111,7 @@ impl Sim {
     fn handle(&mut self, c: u32, t: GameTime) {
         let i = c as usize;
         let action = Action::from_u8(self.city.c_next_action[i]);
-        let _m = medir(M::evento(action as u8));
+        let _m = measure(M::event(action as u8));
         self.stats.events += 1;
         self.stats.events_by_action[action as usize] += 1;
         self.update_needs(i, t);
@@ -1127,8 +1127,8 @@ impl Sim {
                     return;
                 }
                 self.city.c_energy[i] = 255;
-                self.city.c_hunger[i] = self.city.c_hunger[i].saturating_sub(120); // desayuno
-                                                                                   // Algunos días se levanta enfermo: no va a trabajar ni al colegio.
+                self.city.c_hunger[i] = self.city.c_hunger[i].saturating_sub(120); // breakfast
+                                                                                   // Some days they wake up ill: no work or school.
                 if self.city.growth
                     && self.city.c_home_hex[i] == self.city.hex
                     && rng.chance(crate::city::sick_chance(self.city.health(i)))
@@ -1141,14 +1141,14 @@ impl Sim {
                 } else if age >= 4 {
                     self.schedule(c, t + rng.range(60, 180) * MINUTE, Action::FreeTime);
                 } else {
-                    // Los más pequeños se quedan en casa con la familia.
+                    // The youngest stay home with the family.
                     self.arrive_home(c, t);
                 }
             }
             Action::LeaveForWork => {
                 let (home, job) = (self.city.c_home[i], self.city.c_job[i]);
                 if job == NONE {
-                    // Su puesto era de una ciudad que ha desaparecido: día libre.
+                    // Their job was in a city that has disappeared: day off.
                     self.leisure_or_home(c, t, home, &mut rng, 0.6);
                     return;
                 }
@@ -1162,7 +1162,7 @@ impl Sim {
             Action::ArriveWork => {
                 let job = self.city.c_job[i];
                 if self.is_closing(job) {
-                    // Lo han cerrado: se queda sin puesto y vuelve a casa.
+                    // It has been closed: they lose the job and go back home.
                     self.release_seat(i);
                     self.stats.layoffs += 1;
                     self.go_home(c, t, job);
@@ -1179,7 +1179,7 @@ impl Sim {
             Action::EndWork => {
                 let job = self.city.c_job[i];
                 if age >= ADULT_AGE && age < RETIRE_AGE {
-                    // El sueldo sale de la caja real de la empresa.
+                    // The wage comes out of the business's real cash.
                     let j = job as usize;
                     let wage = (self.city.b_wage[j] as i64).min(self.city.b_cash[j].max(0));
                     if wage < self.city.b_wage[j] as i64 {
@@ -1193,14 +1193,14 @@ impl Sim {
                     self.stats.wages_paid += wage;
                     self.stats.taxes += tax;
                 }
-                self.city.c_hunger[i] = self.city.c_hunger[i].saturating_sub(40); // bocadillo en el trabajo
+                self.city.c_hunger[i] = self.city.c_hunger[i].saturating_sub(40); // sandwich at work
                 self.leisure_or_home(c, t, job, &mut rng, 0.5);
             }
             Action::ArriveLeisure => {
                 let v = self.city.c_loc[i] as usize;
                 if self.city.b_price[v] == 0 && self.city.b_visitors[v] < self.city.b_leisure_cap[v]
                 {
-                    // Parque: no se paga nada.
+                    // Park: nothing to pay.
                     self.stats.park_visits += 1;
                     self.city.b_visitors[v] += 1;
                     self.city.c_fun[i] = self.city.c_fun[i].saturating_add(150);
@@ -1209,9 +1209,9 @@ impl Sim {
                 } else if self.city.b_visitors[v] < self.city.b_leisure_cap[v]
                     && (!self.uses_goods() || self.city.goods.stock.get(v).is_some_and(|&s| s > 0))
                 {
-                    // Cuánto compra depende de lo que tiene ahorrado: con más ahorros, más
-                    // cosas (hasta 20). Así el gasto sigue a los ingresos y el dinero circula.
-                    // Con productos, no puede llevarse más de lo que hay en la tienda.
+                    // How much they buy depends on what they have saved: more savings, more
+                    // things (up to 20). So spending follows income and money circulates.
+                    // With products, they can't take more than what the shop has.
                     let unit = self.city.b_price[v] as i64;
                     let mut items = (self.city.c_money[i] / (unit * 8)).clamp(1, 20);
                     let fee_pct = if self.uses_goods() {
@@ -1234,8 +1234,8 @@ impl Sim {
                     self.stats.taxes += tax;
                     self.stats.leisure_visits += 1;
                     self.city.b_visitors[v] += 1;
-                    // Comer quita el hambre; ropa y cosas de casa divierten más. Sin
-                    // productos, cada tienda da un poco de las dos cosas.
+                    // Eating satisfies hunger; clothes and household goods are more fun. Without
+                    // products, each shop gives a bit of both.
                     let (fun, food) = match self.city.goods.product.get(v) {
                         Some(&p) if self.uses_goods() && p == crate::needs::FOOD_PRODUCT => {
                             (50, 160)
@@ -1248,7 +1248,7 @@ impl Sim {
                     self.city.c_state[i] = State::AtLeisure as u8;
                     self.schedule(c, t + rng.range(45, 150) * MINUTE, Action::EndLeisure);
                 } else {
-                    // Lleno o sin existencias: se vuelve a casa. El aforo es real.
+                    // Full or out of stock: they go back home. The capacity is real.
                     if self.city.b_visitors[v] < self.city.b_leisure_cap[v] {
                         self.stats.out_of_stock += 1;
                     }
@@ -1258,10 +1258,10 @@ impl Sim {
                 }
             }
             Action::ArriveClinic => {
-                // El sitio ya lo tenía reservado desde que salió de casa.
+                // They had the place reserved since they left home.
                 self.city.c_state[i] = State::AtLeisure as u8;
                 self.stats.sick_treated += 1;
-                // El médico le cura (o le pone en tratamiento).
+                // The doctor cures them (or starts a treatment).
                 let h = self.city.health(i).saturating_add(100);
                 self.city.set_health(i, h);
                 self.schedule(c, t + rng.range(45, 120) * MINUTE, Action::EndClinic);
@@ -1278,7 +1278,7 @@ impl Sim {
             }
             Action::ExitCity => {
                 if self.city.c_purpose[i] == Purpose::Emigrate as u8 {
-                    // Se va del mundo con su dinero.
+                    // Leaves the world with their money.
                     let city = &mut self.city;
                     city.external_net -= city.c_money[i];
                     city.c_money[i] = 0;
@@ -1293,7 +1293,7 @@ impl Sim {
                 let record = self.city.export(i);
                 self.stats.exits += 1;
                 if record.purpose == Purpose::Migrate as u8 && self.city.c_flags[i] == FLAG_AWAY {
-                    // Se muda: aquí no vuelve, su hueco queda libre.
+                    // They move out: they won't come back, so their slot is freed.
                     let city = &mut self.city;
                     city.c_flags[i] = FLAG_FREE;
                     city.c_home[i] = NONE;
@@ -1304,7 +1304,7 @@ impl Sim {
                     self.stats.moved_away += 1;
                 }
                 if self.record_trips {
-                    // La primera mitad del viaje se ve en la carretera que sale de aquí.
+                    // The first half of the trip is seen on the highway leaving from here.
                     let gw = self.city.gateway;
                     self.trips_out.push(TripOut {
                         gid: record.gid,
@@ -1334,7 +1334,7 @@ impl Sim {
                     }
                     p if p == Purpose::Migrate as u8 => self.settle(i, t),
                     p if p == Purpose::Leisure as u8 => {
-                        // Busca un comercio de la ciudad que visita.
+                        // Looks for a shop in the city they are visiting.
                         let v = self.find_shop(&mut rng, gw, None);
                         if v != NONE && self.city.c_money[i] >= self.city.b_price[v as usize] as i64
                         {

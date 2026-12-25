@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,78 +8,78 @@
 </head>
 <body>
 <canvas id="game" tabindex="0"></canvas>
-<div id="status">Cargando…</div>
-<div id="hud" class="panel"><div id="hud-data"><div class="time">Conectando…</div></div>
-  <details><summary>Estadísticas de la ciudad</summary></details>
+<div id="status">Loading…</div>
+<div id="hud" class="panel"><div id="hud-data"><div class="time">Connecting…</div></div>
+  <details><summary>City statistics</summary></details>
 </div>
 <div id="account" class="panel"></div>
 <div id="cities" class="panel"></div>
 <div id="owner" class="panel" style="display:none"></div>
 <div id="budget" class="panel">
-  <details><summary class="title">Presupuesto</summary>
+  <details><summary class="title">Budget</summary>
   <table>
-    <tr class="head"><td></td><td></td><td>Hoy</td><td>Ayer</td></tr>
-    <tr><td>Impuesto sobre la renta</td><td class="tax"><button data-act="income-">−</button><span id="tax-income">10 %</span><button data-act="income+">+</button></td><td id="b0t"></td><td id="b0y"></td></tr>
-    <tr><td>Impuesto de ventas</td><td class="tax"><button data-act="sales-">−</button><span id="tax-sales">8 %</span><button data-act="sales+">+</button></td><td id="b1t"></td><td id="b1y"></td></tr>
-    <tr><td>Impuesto a empresas</td><td class="tax"><button data-act="business-">−</button><span id="tax-business">10 %</span><button data-act="business+">+</button></td><td id="b8t"></td><td id="b8y"></td></tr>
-    <tr><td>Mantenimiento de calles</td><td></td><td id="b2t"></td><td id="b2y"></td></tr>
-    <tr><td>Colegios</td><td></td><td id="b3t"></td><td id="b3y"></td></tr>
-    <tr><td>Parques</td><td></td><td id="b4t"></td><td id="b4y"></td></tr>
-    <tr><td>Bomberos</td><td></td><td id="b5t"></td><td id="b5y"></td></tr>
-    <tr><td>Policía</td><td></td><td id="b6t"></td><td id="b6y"></td></tr>
-    <tr><td>Sanidad</td><td></td><td id="b7t"></td><td id="b7y"></td></tr>
+    <tr class="head"><td></td><td></td><td>Today</td><td>Yesterday</td></tr>
+    <tr><td>Income tax</td><td class="tax"><button data-act="income-">−</button><span id="tax-income">10%</span><button data-act="income+">+</button></td><td id="b0t"></td><td id="b0y"></td></tr>
+    <tr><td>Sales tax</td><td class="tax"><button data-act="sales-">−</button><span id="tax-sales">8%</span><button data-act="sales+">+</button></td><td id="b1t"></td><td id="b1y"></td></tr>
+    <tr><td>Business tax</td><td class="tax"><button data-act="business-">−</button><span id="tax-business">10%</span><button data-act="business+">+</button></td><td id="b8t"></td><td id="b8y"></td></tr>
+    <tr><td>Street maintenance</td><td></td><td id="b2t"></td><td id="b2y"></td></tr>
+    <tr><td>Schools</td><td></td><td id="b3t"></td><td id="b3y"></td></tr>
+    <tr><td>Parks</td><td></td><td id="b4t"></td><td id="b4y"></td></tr>
+    <tr><td>Fire stations</td><td></td><td id="b5t"></td><td id="b5y"></td></tr>
+    <tr><td>Police</td><td></td><td id="b6t"></td><td id="b6y"></td></tr>
+    <tr><td>Health</td><td></td><td id="b7t"></td><td id="b7y"></td></tr>
     <tr class="total"><td>Balance</td><td></td><td id="btt"></td><td id="bty"></td></tr>
   </table>
   </details>
-  <div class="title">Demanda</div>
-  <div class="demand" title="Puestos de trabajo que esperan vecino porque no hay casa libre"><span>Viviendas</span><div class="bar"><i id="d-homes"></i></div><small id="d-homes-n"></small></div>
-  <div class="demand" title="Ratos de ocio que no encontraron tienda (llena, ninguna cerca o sin dinero)"><span>Comercio</span><div class="bar"><i id="d-shops"></i></div><small id="d-shops-n"></small></div>
-  <div class="demand" title="Parados sin ningún puesto libre en la ciudad"><span>Trabajo</span><div class="bar"><i id="d-jobs"></i></div><small id="d-jobs-n"></small></div>
-  <div class="demand" title="Vecinos sin ningún parque a 600 m de su casa"><span>Parques</span><div class="bar"><i id="d-parks"></i></div><small id="d-parks-n"></small></div>
-  <div class="demand" title="Vecinos cuya casa queda a más de 1,5 km de unos bomberos con plantilla"><span>Bomberos</span><div class="bar"><i id="d-fire"></i></div><small id="d-fire-n"></small></div>
-  <div class="demand" title="Vecinos cuya casa queda a más de 1,5 km de una comisaría con plantilla"><span>Policía</span><div class="bar"><i id="d-police"></i></div><small id="d-police-n"></small></div>
-  <div class="demand" title="Vecinos cuya casa queda a más de 2 km de un centro de salud con plantilla"><span>Sanidad</span><div class="bar"><i id="d-health"></i></div><small id="d-health-n"></small></div>
-  <div class="demand" title="Unidades que las tiendas han tenido que traer de fuera del mapa (hoy o ayer): lo que podría fabricar la industria de la ciudad"><span>Industria</span><div class="bar"><i id="d-industry"></i></div><small id="d-industry-n"></small></div>
+  <div class="title">Demand</div>
+  <div class="demand" title="Jobs waiting for a resident because there is no vacant home"><span>Homes</span><div class="bar"><i id="d-homes"></i></div><small id="d-homes-n"></small></div>
+  <div class="demand" title="Outings that found no shop (full, none nearby or no money)"><span>Shops</span><div class="bar"><i id="d-shops"></i></div><small id="d-shops-n"></small></div>
+  <div class="demand" title="Unemployed people with no job opening in the city"><span>Jobs</span><div class="bar"><i id="d-jobs"></i></div><small id="d-jobs-n"></small></div>
+  <div class="demand" title="Residents with no park within 600 m of home"><span>Parks</span><div class="bar"><i id="d-parks"></i></div><small id="d-parks-n"></small></div>
+  <div class="demand" title="Residents living more than 1.5 km from a staffed fire station"><span>Fire stations</span><div class="bar"><i id="d-fire"></i></div><small id="d-fire-n"></small></div>
+  <div class="demand" title="Residents living more than 1.5 km from a staffed police station"><span>Police</span><div class="bar"><i id="d-police"></i></div><small id="d-police-n"></small></div>
+  <div class="demand" title="Residents living more than 2 km from a staffed clinic"><span>Health</span><div class="bar"><i id="d-health"></i></div><small id="d-health-n"></small></div>
+  <div class="demand" title="Units the shops had to import from off the map (today or yesterday): what the city's industry could make"><span>Industry</span><div class="bar"><i id="d-industry"></i></div><small id="d-industry-n"></small></div>
 </div>
 <div id="toast" class="panel" style="display:none"></div>
 <div id="tip" style="display:none"></div>
 <div id="exit-label" class="panel" style="display:none"></div>
 <div id="toolbar" class="panel">
-  <button data-tool="look" class="on"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M15 15l6 6 M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0"/></svg>Mirar<small>1</small></button>
+  <button data-tool="look" class="on"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M15 15l6 6 M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0"/></svg>Look<small>1</small></button>
   <div class="sep"></div>
-  <button data-tool="road"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 21L8 3h8l5 18M12 5v2m0 4v3m0 4v3"/></svg>Calle<small>2 · 10 €/m</small></button>
-  <button data-tool="avenue"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 21L6 3h12l4 18M11 3L9 21M13 3l2 18"/></svg>Avenida<small>3 · 20 €/m</small></button>
-  <button data-tool="curve"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 21v-6a6 6 0 0 1 6-6h5V3m6 0v5a7 7 0 0 1-7 7H9v6"/></svg>Curva<small>4</small></button>
-  <button data-tool="grid"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h18v18H3zM3 12h18M12 3v18"/></svg>Rejilla<small>5</small></button>
+  <button data-tool="road"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 21L8 3h8l5 18M12 5v2m0 4v3m0 4v3"/></svg>Street<small>2 · €10/m</small></button>
+  <button data-tool="avenue"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 21L6 3h12l4 18M11 3L9 21M13 3l2 18"/></svg>Avenue<small>3 · €20/m</small></button>
+  <button data-tool="curve"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 21v-6a6 6 0 0 1 6-6h5V3m6 0v5a7 7 0 0 1-7 7H9v6"/></svg>Curve<small>4</small></button>
+  <button data-tool="grid"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h18v18H3zM3 12h18M12 3v18"/></svg>Grid<small>5</small></button>
   <div class="sep"></div>
-  <button data-tool="residential"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 11L12 3l10 8M5 9v12h14V9M10 21v-7h4v7"/></svg>Viviendas<small>6</small></button>
-  <button data-tool="shop"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 11v10h16V11M5 3h14l3 7q-2 4-5 0-2 4-5 0-2 4-5 0-3 4-5 0zM9 21v-5h6v5"/></svg>Comercio<small>7</small></button>
-  <button data-tool="office"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 21h18M5 21V3h10v18m0-12h5v12M9 7h2M9 11h2M9 15h2"/></svg>Oficinas<small>8</small></button>
-  <button data-tool="industry"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 21h20M3 21V11l5 3v-3l5 3v-3l5 3V3h3v18M7 18h2m3 0h2"/></svg>Industria<small>I</small></button>
-  <button data-tool="school"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 9l10-6 10 6-10 5zM6 12v5q6 5 12 0v-5M22 9v8"/></svg>Colegio<small>9 · 50.000 €</small></button>
-  <button data-tool="park"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2l-7 9h3l-5 6h18l-5-6h3zM12 17v5"/></svg>Parque<small>P · 10.000 €</small></button>
-  <button data-tool="fire"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2C14 9 5 9 6 5Q-3 20 12 22Q27 19 16 6l-1 6z"/></svg>Bomberos<small>B · 40.000 €</small></button>
-  <button data-tool="police"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2L3 6v5q0 7 9 11 9-4 9-11V6zM9 12l2 2 4-5"/></svg>Comisaría<small>C · 35.000 €</small></button>
-  <button data-tool="clinic"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z"/></svg>Salud<small>H · 60.000 €</small></button>
+  <button data-tool="residential"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 11L12 3l10 8M5 9v12h14V9M10 21v-7h4v7"/></svg>Homes<small>6</small></button>
+  <button data-tool="shop"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 11v10h16V11M5 3h14l3 7q-2 4-5 0-2 4-5 0-2 4-5 0-3 4-5 0zM9 21v-5h6v5"/></svg>Shops<small>7</small></button>
+  <button data-tool="office"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 21h18M5 21V3h10v18m0-12h5v12M9 7h2M9 11h2M9 15h2"/></svg>Offices<small>8</small></button>
+  <button data-tool="industry"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 21h20M3 21V11l5 3v-3l5 3v-3l5 3V3h3v18M7 18h2m3 0h2"/></svg>Industry<small>I</small></button>
+  <button data-tool="school"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 9l10-6 10 6-10 5zM6 12v5q6 5 12 0v-5M22 9v8"/></svg>School<small>9 · €50,000</small></button>
+  <button data-tool="park"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2l-7 9h3l-5 6h18l-5-6h3zM12 17v5"/></svg>Park<small>P · €10,000</small></button>
+  <button data-tool="fire"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2C14 9 5 9 6 5Q-3 20 12 22Q27 19 16 6l-1 6z"/></svg>Fire stations<small>B · €40,000</small></button>
+  <button data-tool="police"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2L3 6v5q0 7 9 11 9-4 9-11V6zM9 12l2 2 4-5"/></svg>Police<small>C · €35,000</small></button>
+  <button data-tool="clinic"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z"/></svg>Clinic<small>H · €60,000</small></button>
   <div class="sep"></div>
-  <button data-tool="demolish"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 20L16 8m-6-4 4-2 8 8-4 4zM3 21h7m5 0h6"/></svg>Derribar<small>0</small></button>
+  <button data-tool="demolish"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 20L16 8m-6-4 4-2 8 8-4 4zM3 21h7m5 0h6"/></svg>Demolish<small>0</small></button>
   <div class="sep"></div>
-  <button data-act="planet"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20"/></svg>Planeta<small>M</small></button>
+  <button data-act="planet"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20"/></svg>Planet<small>M</small></button>
 </div>
 <div id="planet-labels" style="display:none"></div>
 <div id="found" class="panel" style="display:none"></div>
-<div id="planet-help" class="panel" style="display:none">Arrastrar o WASD: moverse · rueda: zoom (acércate a una ciudad para entrar) · botón derecho: girar · clic en un hexágono claro: fundar una ciudad · M: volver a tu ciudad</div>
-<div id="help" class="panel">Botón derecho: girar · rueda: zoom · WASD o arrastrar: moverse · Esc: cancelar · Ctrl: sin enganche · M o alejarse del todo: planeta · <a href="2d.html" style="color:inherit">vista 2D</a></div>
+<div id="planet-help" class="panel" style="display:none">Drag or WASD: move · wheel: zoom (get close to a city to enter it) · right button: rotate · click a light hexagon: found a city · M: back to your city</div>
+<div id="help" class="panel">Right button: rotate · wheel: zoom · WASD or drag: move · Esc: cancel · Ctrl: no snapping · M or zoom all the way out: planet · <a href="2d.html" style="color:inherit">2D view</a></div>
 <script>
-  // El formulario de entrar no recarga la página (el clic lo atiende el juego).
+  // The login form does not reload the page (the game handles the click).
   document.addEventListener("submit", e => e.preventDefault());
 </script>
 <script type="module">
   import init from "./pkg3d/client3d.js";
   init().catch(e => {
-    // Bevy usa una excepción para tomar el control del bucle: no es un error.
+    // Bevy uses an exception to take control of the loop: it is not an error.
     if (!String(e).includes("Using exceptions for control flow")) {
-      document.getElementById("status").textContent = "Error al arrancar: " + e;
+      document.getElementById("status").textContent = "Failed to start: " + e;
     }
   });
 </script>

@@ -1,45 +1,45 @@
-//! Red de calles de un hexágono y cálculo de rutas.
+//! Street network of a hexagon and route computation.
 //!
-//! La red es un grafo libre, como en Cities: Skylines. Cada cruce es un nodo con posición
-//! en metros y cada tramo une dos cruces con una curva (Bézier cuadrática: un punto de
-//! control; si está en el centro, el tramo es recto). Al construir una calle que cruza
-//! otra se crea un cruce nuevo y se parten los tramos.
+//! The network is a free-form graph, as in Cities: Skylines. Each junction is a node with a
+//! position in meters and each segment links two junctions with a curve (quadratic Bézier: one
+//! control point; if it is in the middle, the segment is straight). Building a street that
+//! crosses another creates a new junction and splits the segments.
 //!
-//! Las ciudades grandes de prueba se generan como una rejilla de 100 m, que es solo un
-//! caso particular del mismo grafo.
+//! The large test cities are generated as a 100 m grid, which is just a
+//! special case of the same graph.
 //!
-//! Rutas en tres capas, como dice el diseño:
-//! 1. Estructura CCH (orden de disección anidada + atajos). Se rehace al cambiar la forma
-//!    de la red (construir o demoler calles).
-//! 2. Consultas de ruta sobre esa estructura.
-//! 3. Congestión: cada viaje real suma carga a sus tramos. Cada pocos minutos de juego
-//!    la carga se convierte en nuevos tiempos de recorrido y se aplican a la CCH con una
-//!    personalización, cuyo coste no depende de cuánto atasco haya.
+//! Routes in three layers, as the design says:
+//! 1. CCH structure (nested dissection order + shortcuts). Rebuilt when the shape of the
+//!    network changes (building or demolishing streets).
+//! 2. Route queries on that structure.
+//! 3. Congestion: each real trip adds load to its segments. Every few game minutes
+//!    the load is turned into new travel times, applied to the CCH with a
+//!    customization whose cost does not depend on how bad the jam is.
 //!
-//! Nota: una primera versión usaba una CH clásica (crate `fast_paths`) re-preparada con
-//! orden fijo. Con 1 millón de habitantes, en hora punta (congestión ×10) un refresco
-//! pasó de 0,2 s a 237 s y las consultas de 6 µs a 274 µs. De ahí la CCH.
+//! Note: a first version used a classic CH (crate `fast_paths`) re-prepared with a
+//! fixed order. With 1 million residents, at rush hour (congestion ×10) a refresh
+//! went from 0.2 s to 237 s and queries from 6 µs to 274 µs. Hence the CCH.
 
 use crate::cch::{self, Cch};
 use std::time::{Duration, Instant};
 
-/// Velocidades en m/s.
+/// Speeds in m/s.
 const AVENUE_SPEED: f32 = 60.0 / 3.6;
 const LOCAL_SPEED: f32 = 30.0 / 3.6;
 const AVENUE_CAP_PER_HOUR: u32 = 1800;
 const LOCAL_CAP_PER_HOUR: u32 = 600;
-/// Tiempo fijo por viaje (salir, aparcar, caminar), en segundos.
+/// Fixed time per trip (leaving, parking, walking), in seconds.
 pub const TRIP_OVERHEAD_S: u32 = 120;
-/// Distancia a la que un extremo de calle se engancha a un cruce o tramo existente.
+/// Distance at which a street end snaps to an existing junction or segment.
 pub const SNAP_M: f32 = 8.0;
-/// Tramo más corto permitido.
+/// Shortest segment allowed.
 pub const MIN_EDGE_M: f32 = 12.0;
-/// Calle más larga que se puede pedir de una vez.
+/// Longest street that can be requested at once.
 pub const MAX_ROAD_M: f32 = 3000.0;
 
 pub const KIND_LOCAL: u8 = 0;
 pub const KIND_AVENUE: u8 = 1;
-/// Tramo demolido. Se queda en las listas para no cambiar los ids de los demás.
+/// Demolished segment. It stays in the lists so the other ids don't change.
 pub const KIND_DEAD: u8 = 255;
 
 #[repr(C)]
@@ -61,13 +61,13 @@ impl P {
     }
 }
 
-/// Punto de una Bézier cuadrática.
+/// Point of a quadratic Bézier.
 #[inline]
 pub fn bezier(a: P, c: P, b: P, t: f32) -> P {
     a.lerp(c, t).lerp(c.lerp(b, t), t)
 }
 
-/// Punto de control del trozo [t0, t1] de una Bézier cuadrática (blossom).
+/// Control point of the piece [t0, t1] of a quadratic Bézier (blossom).
 fn sub_ctrl(a: P, c: P, b: P, t0: f32, t1: f32) -> P {
     let k0 = (1.0 - t0) * (1.0 - t1);
     let k1 = (1.0 - t0) * t1 + t0 * (1.0 - t1);
@@ -78,7 +78,7 @@ fn sub_ctrl(a: P, c: P, b: P, t0: f32, t1: f32) -> P {
     )
 }
 
-/// Longitud aproximada de la curva.
+/// Approximate length of the curve.
 pub fn curve_len(a: P, c: P, b: P) -> f32 {
     let mut len = 0.0;
     let mut prev = a;
@@ -90,7 +90,7 @@ pub fn curve_len(a: P, c: P, b: P) -> f32 {
     len
 }
 
-/// Intersección de los segmentos p1-p2 y p3-p4: parámetros (s, u) en [0, 1].
+/// Intersection of segments p1-p2 and p3-p4: parameters (s, u) in [0, 1].
 fn seg_intersect(p1: P, p2: P, p3: P, p4: P) -> Option<(f32, f32)> {
     let d = (p2.x - p1.x) * (p4.y - p3.y) - (p2.y - p1.y) * (p4.x - p3.x);
     if d.abs() < 1e-6 {
@@ -101,7 +101,7 @@ fn seg_intersect(p1: P, p2: P, p3: P, p4: P) -> Option<(f32, f32)> {
     ((0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&u)).then_some((s, u))
 }
 
-/// Distancia de `p` al segmento a-b y parámetro del punto más cercano.
+/// Distance from `p` to segment a-b and parameter of the closest point.
 fn seg_dist(p: P, a: P, b: P) -> (f32, f32) {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     let l2 = dx * dx + dy * dy;
@@ -117,33 +117,33 @@ fn samples_for(len: f32) -> usize {
     ((len / 10.0).ceil() as usize).clamp(1, 64)
 }
 
-/// Desde dónde sale o adónde llega un viaje: un cruce, o un punto de un tramo (la
-/// puerta de un edificio que da a esa calle).
+/// Where a trip starts or ends: a junction, or a point on a segment (the
+/// door of a building facing that street).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Access {
     Node(u32),
-    /// Tramo y posición en la curva (0 = cruce `a`, 1 = cruce `b`).
+    /// Segment and position on the curve (0 = junction `a`, 1 = junction `b`).
     Edge(u32, f32),
 }
 
 pub struct Roads {
-    /// Si la red se generó como rejilla, su tamaño (solo informativo).
+    /// If the network was generated as a grid, its size (informative only).
     pub w: u32,
     pub h: u32,
     pub node_pos: Vec<P>,
     pub edge_a: Vec<u32>,
     pub edge_b: Vec<u32>,
-    /// Punto de control de la curva de cada tramo.
+    /// Control point of each segment's curve.
     pub edge_ctrl: Vec<P>,
     pub edge_kind: Vec<u8>,
     pub edge_len: Vec<f32>,
-    /// Tiempo libre de cada tramo, en décimas de segundo.
+    /// Free-flow time of each segment, in tenths of a second.
     base: Vec<u32>,
     cap_per_hour: Vec<u32>,
-    /// Viajes que han pasado por cada tramo en la ventana actual.
+    /// Trips that went through each segment in the current window.
     load: Vec<u32>,
     weight: Vec<u32>,
-    /// Vecinos de cada nodo: (nodo, tramo).
+    /// Neighbors of each node: (node, segment).
     adj: Vec<Vec<(u32, u32)>>,
     cch: Cch,
     path: Vec<u32>,
@@ -152,9 +152,9 @@ pub struct Roads {
 
 #[derive(Default, Clone, Debug)]
 pub struct RoadStats {
-    /// Construir la estructura CCH (pasa al construir o demoler calles).
+    /// Build the CCH structure (happens when building or demolishing streets).
     pub structure_build: Duration,
-    /// Primera personalización con los pesos iniciales.
+    /// First customization with the initial weights.
     pub initial_prepare: Duration,
     pub cch_arcs: usize,
     pub rebuilds: u32,
@@ -167,11 +167,11 @@ pub struct RoadStats {
     pub max_congestion_factor: f32,
 }
 
-/// Resultado de construir una calle.
+/// Result of building a street.
 #[derive(Debug, Default)]
 pub struct RoadBuilt {
     pub new_edges: Vec<u32>,
-    /// Tramos existentes que se han partido: (tramo original, tramo nuevo con la otra mitad).
+    /// Existing segments that were split: (original segment, new segment with the other half).
     pub split: Vec<(u32, u32)>,
     pub length_m: f32,
 }
@@ -191,7 +191,7 @@ impl Roads {
         (((len / speed) * 10.0).round().max(1.0) as u32, cap)
     }
 
-    /// Red sin calles: solo los nodos dados (por ejemplo, el punto de entrada).
+    /// Network without streets: only the given nodes (for example, the entrance).
     pub fn empty(nodes: &[P]) -> Self {
         Self::from_parts(
             0,
@@ -207,7 +207,7 @@ impl Roads {
         )
     }
 
-    /// Rejilla de W×H cruces separados 100 m; una de cada 10 calles es avenida.
+    /// Grid of W×H junctions 100 m apart; one in 10 streets is an avenue.
     pub fn grid(w: u32, h: u32) -> Self {
         let mut pos = Vec::with_capacity((w * h) as usize);
         for y in 0..h {
@@ -238,7 +238,7 @@ impl Roads {
         Self::from_parts(w, h, pos, ea, eb, ec, ek, None, None, Some(order))
     }
 
-    /// Reconstruye la red (también desde un snapshot, con pesos, carga y orden guardados).
+    /// Rebuilds the network (also from a snapshot, with saved weights, load and order).
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts(
         w: u32,
@@ -288,7 +288,7 @@ impl Roads {
         r
     }
 
-    /// Rehace adyacencias y estructura CCH tras cambiar la forma de la red.
+    /// Rebuilds adjacency and CCH structure after the shape of the network changes.
     fn rebuild(&mut self, order: Option<Vec<u32>>) {
         let n = self.node_pos.len();
         self.adj = vec![Vec::new(); n];
@@ -325,7 +325,7 @@ impl Roads {
         self.edge_a.len()
     }
 
-    /// Nodo (x, y) de una red generada como rejilla.
+    /// Node (x, y) of a network generated as a grid.
     #[inline]
     pub fn node(&self, x: u32, y: u32) -> u32 {
         y * self.w + x
@@ -335,7 +335,7 @@ impl Roads {
         self.edge_kind[e] == KIND_DEAD
     }
 
-    /// Cruces a los que se llega desde `from` sin pasar por el tramo `skip`.
+    /// Junctions reachable from `from` without using segment `skip`.
     pub fn reached_without(&self, from: u32, skip: u32) -> Vec<bool> {
         let mut seen = vec![false; self.node_pos.len()];
         let mut stack = vec![from];
@@ -351,7 +351,7 @@ impl Roads {
         seen
     }
 
-    /// Demuele un tramo: deja de existir para las rutas y para el dibujo.
+    /// Demolishes a segment: it no longer exists for routes or drawing.
     pub fn remove_edge(&mut self, e: usize) {
         self.edge_kind[e] = KIND_DEAD;
         self.weight[e] = cch::INF;
@@ -363,7 +363,7 @@ impl Roads {
         self.node_pos[n as usize]
     }
 
-    /// Puntos de la curva de un tramo (incluye los dos extremos).
+    /// Points of a segment's curve (including both ends).
     pub fn edge_points(&self, e: usize) -> Vec<P> {
         let (a, b) = (
             self.node_pos[self.edge_a[e] as usize],
@@ -375,7 +375,7 @@ impl Roads {
             .collect()
     }
 
-    /// Distancia de `p` al tramo `e`, con el parámetro aproximado del punto más cercano.
+    /// Distance from `p` to segment `e`, with the approximate parameter of the closest point.
     pub fn dist_to_edge(&self, p: P, e: usize) -> (f32, f32) {
         let pts = self.edge_points(e);
         let k = (pts.len() - 1) as f32;
@@ -396,7 +396,7 @@ impl Roads {
             .map(|&(_, e)| e)
     }
 
-    /// Calcula la ruta, suma su carga al tráfico y devuelve la duración del viaje en segundos.
+    /// Computes the route, adds its load to traffic and returns the trip duration in seconds.
     pub fn route(&mut self, from: u32, to: u32) -> u32 {
         if from == to {
             return TRIP_OVERHEAD_S;
@@ -424,10 +424,10 @@ impl Roads {
         secs
     }
 
-    /// Ruta entre dos puntos de acceso: se prueba a salir por cada extremo del tramo de
-    /// origen y a entrar por cada extremo del de destino, y se queda la más rápida. Si
-    /// los dos están en el mismo tramo, puede ir directo sin pasar por ningún cruce
-    /// (entonces `last_path` queda vacía).
+    /// Route between two access points: tries leaving from each end of the origin
+    /// segment and entering from each end of the destination one, and keeps the fastest. If
+    /// both are on the same segment, it can go straight without any junction
+    /// (then `last_path` is empty).
     pub fn route_access(&mut self, from: Access, to: Access) -> u32 {
         let ends = |r: &Roads, a: Access| -> [(u32, u32); 2] {
             match a {
@@ -471,7 +471,7 @@ impl Roads {
             return TRIP_OVERHEAD_S;
         }
         if best.1 == u32::MAX {
-            // Directo por el mismo tramo.
+            // Straight along the same segment.
             if let Access::Edge(e, _) = from {
                 self.load[e as usize] += 1;
             }
@@ -493,7 +493,7 @@ impl Roads {
         mid + (best.3 + best.4) / 10 + TRIP_OVERHEAD_S
     }
 
-    /// Convierte la carga de la ventana en tiempos nuevos (curva BPR) y vuelve a preparar.
+    /// Turns the window's load into new times (BPR curve) and prepares again.
     pub fn refresh_congestion(&mut self, window_secs: u32) {
         let t0 = Instant::now();
         let hours = window_secs as f32 / 3600.0;
@@ -525,7 +525,7 @@ impl Roads {
         a == b || self.cch.distance(a, b) < cch::INF
     }
 
-    /// Nodos de la última ruta calculada.
+    /// Nodes of the last computed route.
     pub fn last_path(&self) -> &[u32] {
         &self.path
     }
@@ -538,7 +538,7 @@ impl Roads {
         self.cch.order()
     }
 
-    /// El cruce existente más cercano a `p`, si está a menos de `r` metros.
+    /// The existing junction closest to `p`, if it is less than `r` meters away.
     pub fn nearest_node(&self, p: P, r: f32) -> Option<u32> {
         let mut best = None;
         let mut bd = r;
@@ -576,8 +576,8 @@ impl Roads {
         e
     }
 
-    /// Parte el tramo `e` en `t` con un cruce nuevo. El tramo `e` se queda con la primera
-    /// mitad; devuelve (cruce, tramo con la segunda mitad).
+    /// Splits segment `e` at `t` with a new junction. Segment `e` keeps the first
+    /// half; returns (junction, segment with the second half).
     fn split_edge(&mut self, e: usize, t: f32) -> (u32, u32) {
         let (a, b) = (self.edge_a[e], self.edge_b[e]);
         let (pa, pc, pb) = (
@@ -588,7 +588,7 @@ impl Roads {
         let m = self.add_node(bezier(pa, pc, pb, t));
         let c2 = sub_ctrl(pa, pc, pb, t, 1.0);
         let kind = self.edge_kind[e];
-        // Primera mitad: reusa el id del tramo.
+        // First half: reuses the segment's id.
         self.edge_b[e] = m;
         self.edge_ctrl[e] = sub_ctrl(pa, pc, pb, 0.0, t);
         let len = curve_len(pa, self.edge_ctrl[e], self.node_pos[m as usize]);
@@ -607,9 +607,9 @@ impl Roads {
         (m, e2)
     }
 
-    /// Construye una calle de `p0` a `p1` (curva si `ctrl` no está en el centro). Engancha
-    /// los extremos a cruces o tramos cercanos y crea cruces donde corta otras calles.
-    /// No cambia nada si devuelve error.
+    /// Builds a street from `p0` to `p1` (a curve if `ctrl` is not in the middle). Snaps
+    /// the ends to nearby junctions or segments and creates junctions where it crosses other
+    /// streets. Changes nothing if it returns an error.
     pub fn build_road(
         &mut self,
         p0: P,
@@ -620,12 +620,12 @@ impl Roads {
         let ctrl = ctrl.unwrap_or(p0.lerp(p1, 0.5));
         let total = curve_len(p0, ctrl, p1);
         if total < MIN_EDGE_M {
-            return Err("La calle es demasiado corta".into());
+            return Err("The street is too short".into());
         }
         if total > MAX_ROAD_M {
-            return Err(format!("Como mucho {} m de una vez", MAX_ROAD_M as u32));
+            return Err(format!("At most {} m at a time", MAX_ROAD_M as u32));
         }
-        // Puntos de corte a lo largo de la calle nueva: (t, qué hay ahí).
+        // Cut points along the new street: (t, what is there).
         #[derive(Clone, Copy)]
         enum Hit {
             Node(u32),
@@ -668,7 +668,7 @@ impl Roads {
                         let t = (i as f32 + u) / k as f32;
                         let te = (j as f32 + v) / ko;
                         let p = bezier(p0, ctrl, p1, t);
-                        // Cerca de un extremo de la calle nueva ya lo cubre el enganche.
+                        // Near an end of the new street, snapping already covers it.
                         if p.dist(p0) < SNAP_M || p.dist(p1) < SNAP_M {
                             continue;
                         }
@@ -681,7 +681,7 @@ impl Roads {
                 }
             }
         }
-        // Cruces existentes por los que pasa la calle sin cortar ningún tramo.
+        // Existing junctions the street passes through without cutting any segment.
         for n in 0..self.num_nodes() {
             let q = self.node_pos[n as usize];
             if q.dist(p0) < SNAP_M || q.dist(p1) < SNAP_M || self.adj[n as usize].is_empty() {
@@ -699,14 +699,14 @@ impl Roads {
             }
         }
         hits.sort_by(|a, b| a.0.total_cmp(&b.0));
-        // Juntar cortes muy cercanos (el mismo cruce visto desde dos tramos).
+        // Merge cuts that are very close (the same junction seen from two segments).
         let mut merged: Vec<(f32, Hit)> = Vec::new();
         for h in hits {
             if let Some(last) = merged.last() {
                 let pa = bezier(p0, ctrl, p1, last.0);
                 let pb = bezier(p0, ctrl, p1, h.0);
                 if pa.dist(pb) < MIN_EDGE_M {
-                    // Gana un cruce existente frente a un corte nuevo, y los extremos.
+                    // An existing junction wins over a new cut, and so do the ends.
                     let keep_last = matches!(last.1, Hit::Node(_)) || last.0 == 0.0;
                     if !keep_last || h.0 == 1.0 {
                         let l = merged.len() - 1;
@@ -718,15 +718,15 @@ impl Roads {
             merged.push(h);
         }
         if merged.len() < 2 || merged[0].0 != 0.0 {
-            return Err("La calle es demasiado corta".into());
+            return Err("The street is too short".into());
         }
         let mut built = RoadBuilt {
             length_m: total,
             ..Default::default()
         };
-        // Aplicar: resolver cada corte a un cruce.
+        // Apply: resolve each cut to a junction.
         let mut nodes: Vec<(f32, u32)> = Vec::with_capacity(merged.len());
-        let mut pending_splits: Vec<(u32, f32, f32)> = Vec::new(); // (tramo, t en tramo, t nuevo)
+        let mut pending_splits: Vec<(u32, f32, f32)> = Vec::new(); // (segment, t on segment, new t)
         for &(t, h) in &merged {
             match h {
                 Hit::Node(n) => nodes.push((t, n)),
@@ -740,12 +740,12 @@ impl Roads {
                 }
             }
         }
-        // Partir tramos. Un mismo tramo puede cortarse varias veces: se parte de mayor a
-        // menor t para que los parámetros sigan valiendo sobre la primera mitad.
+        // Split segments. The same segment may be cut several times: split from highest to
+        // lowest t so the parameters stay valid on the first half.
         pending_splits.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
         let mut prev: Option<(u32, f32)> = None;
         for &(e, te, t) in &pending_splits {
-            // Si el tramo ya se partió más arriba, ahora solo cubre [0, t_anterior].
+            // If the segment was already split higher up, it now only covers [0, previous_t].
             let scaled = match prev {
                 Some((pe, pt)) if pe == e => te / pt,
                 _ => te,
@@ -769,21 +769,21 @@ impl Roads {
                 continue;
             }
             let c = sub_ctrl(p0, ctrl, p1, t0, t1);
-            // Los extremos pueden haberse movido al engancharse: se mantiene la curva.
+            // The ends may have moved when snapping: the curve is kept.
             let e = self.push_edge(a, b, c, kind);
             built.new_edges.push(e);
         }
         if built.new_edges.is_empty() {
-            return Err("Esa calle ya existe".into());
+            return Err("That street already exists".into());
         }
         self.rebuild(None);
         Ok(built)
     }
 }
 
-/// Orden por disección anidada para cualquier red plana: se parte el conjunto de cruces
-/// por la mediana del eje más largo, se ordenan las dos mitades y al final los cruces
-/// del separador (un extremo de cada tramo cortado).
+/// Nested dissection order for any planar network: the set of junctions is split
+/// at the median of the longest axis, both halves are ordered and finally the junctions
+/// of the separator (one end of each cut segment).
 pub fn geometric_nested_dissection(pos: &[P], adj: &[Vec<(u32, u32)>]) -> Vec<u32> {
     let n = pos.len();
     let mut side = vec![0u8; n];
@@ -826,7 +826,7 @@ pub fn geometric_nested_dissection(pos: &[P], adj: &[Vec<(u32, u32)>]) -> Vec<u3
         for (i, &v) in nodes.iter().enumerate() {
             side[v as usize] = if i < half { 1 } else { 2 };
         }
-        // Separador: los nodos de la izquierda con algún vecino a la derecha.
+        // Separator: the left nodes with a neighbor on the right.
         let mut sep = Vec::new();
         let mut left = Vec::with_capacity(half);
         for &v in &nodes[..half] {
@@ -855,19 +855,19 @@ mod tests {
     #[test]
     fn crossing_roads_make_a_junction_and_routes_follow_curves() {
         let mut r = Roads::empty(&[P::new(0.0, 500.0)]);
-        // Avenida desde la entrada hacia el este.
+        // Avenue from the entrance to the east.
         let a = r
             .build_road(P::new(0.0, 500.0), None, P::new(1000.0, 500.0), KIND_AVENUE)
             .unwrap();
         assert_eq!(a.new_edges.len(), 1);
-        // Calle norte-sur que la cruza: un cruce nuevo y la avenida partida.
+        // North-south street crossing it: a new junction and the avenue split.
         let b = r
             .build_road(P::new(400.0, 200.0), None, P::new(400.0, 800.0), KIND_LOCAL)
             .unwrap();
         assert_eq!(b.split.len(), 1);
         assert_eq!(b.new_edges.len(), 2);
         assert_eq!(r.num_nodes(), 1 + 1 + 2 + 1);
-        // Curva que sale de un extremo y engancha en la calle norte-sur.
+        // Curve that leaves from one end and snaps to the north-south street.
         let c = r
             .build_road(
                 P::new(1000.0, 500.0),
@@ -885,11 +885,11 @@ mod tests {
         let path = r.last_path().to_vec();
         assert_eq!(path[0], gw);
         assert_eq!(*path.last().unwrap(), end);
-        // Repetir la misma calle no hace nada.
+        // Repeating the same street does nothing.
         assert!(r
             .build_road(P::new(0.0, 500.0), None, P::new(400.0, 500.0), KIND_AVENUE)
             .is_err());
-        // Una calle suelta no conecta.
+        // An isolated street does not connect.
         r.build_road(
             P::new(2000.0, 2000.0),
             None,
@@ -905,7 +905,7 @@ mod tests {
     fn grid_matches_old_weights() {
         let r = Roads::grid(12, 12);
         assert_eq!(r.num_edges(), 2 * 11 * 12);
-        assert_eq!(r.weights()[0], 60); // avenida (fila 0), 100 m a 60 km/h = 6 s
-        assert_eq!(r.weights()[11], 120); // fila 1, calle local
+        assert_eq!(r.weights()[0], 60); // avenue (row 0), 100 m at 60 km/h = 6 s
+        assert_eq!(r.weights()[11], 120); // row 1, local street
     }
 }

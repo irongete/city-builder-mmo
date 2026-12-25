@@ -5,8 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-# Puntos de medida de la simulación (ver src/metrics.rs). Apagada en producción.
-metricas = []
+# Measuring points of the simulation (see src/metrics.rs). Off in production.
+metrics = []
 
 [dependencies]
 bytemuck = { version = "1.25", features = ["derive", "extern_crate_alloc"] }

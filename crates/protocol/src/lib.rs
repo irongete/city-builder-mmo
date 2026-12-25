@@ -1,26 +1,26 @@
-//! Mensajes entre servidor y cliente. El mismo crate se compila para el servidor y para
-//! el cliente wasm, así que los dos lados nunca se desincronizan en formato.
+//! Messages between server and client. The same crate is compiled for the server and for
+//! the wasm client, so the two sides never get out of sync in format.
 //!
-//! Formato en el cable: postcard (binario compacto) dentro de mensajes binarios de WebSocket.
+//! Wire format: postcard (compact binary) inside binary WebSocket messages.
 
 use serde::{Deserialize, Serialize};
 
 pub mod planet;
 pub mod terrain;
 
-/// Tiempo de juego en segundos desde el inicio del mundo.
+/// Game time in seconds since the start of the world.
 pub type GameTime = u32;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct CityInfo {
     pub hex: u32,
-    /// Hexágono del planeta (celda H3, ver `planet`).
+    /// Hexagon on the planet (H3 cell, see `planet`).
     pub cell: u64,
     pub name: String,
-    /// Lado del terreno, en metros.
+    /// Side of the land, in meters.
     pub size: f32,
     pub population: u32,
-    /// Nombre del jugador que la gobierna (vacío: sin dueño, solo se puede mirar).
+    /// Name of the player who runs it (empty: no owner, view only).
     pub owner: String,
 }
 
@@ -29,18 +29,18 @@ pub struct Trip {
     pub gid: u64,
     pub depart: GameTime,
     pub arrive: GameTime,
-    /// Cruces por los que pasa (índices de `Layout::nodes`). Vacía si va directo por
-    /// el mismo tramo.
+    /// Junctions it passes through (indices into `Layout::nodes`). Empty if it goes straight
+    /// along the same segment.
     pub path: Vec<u32>,
-    /// Edificios de salida y llegada (índices de `Layout::lots`): el viaje empieza y
-    /// acaba en su puerta.
+    /// Origin and destination buildings (indices into `Layout::lots`): the trip starts and
+    /// ends at their doors.
     pub from_lot: u32,
     pub to_lot: u32,
-    /// Tramo por la carretera entre ciudades: 1 = saliendo, -1 = llegando, 0 = dentro.
+    /// Leg on the intercity highway: 1 = leaving, -1 = arriving, 0 = inside.
     pub highway: i8,
-    /// Ciudad de destino (saliendo) o de origen (llegando).
+    /// Destination city (leaving) or origin city (arriving).
     pub other_hex: u32,
-    /// 0 = coche de un vecino, 1 = camión con productos.
+    /// 0 = a resident's car, 1 = truck with goods.
     pub vehicle: u8,
 }
 
@@ -53,7 +53,7 @@ pub struct CityStats {
     pub treasury_cents: i64,
     pub sales_cents: i64,
     pub worker: u32,
-    /// Población: residentes (estén en casa o fuera).
+    /// Population: residents (at home or away).
     pub residents: u32,
     pub free_homes: u32,
     pub free_jobs: u32,
@@ -61,165 +61,165 @@ pub struct CityStats {
     pub unemployed: u32,
     pub immigrants: u32,
     pub emigrants: u32,
-    /// Vecinos que trabajan en otra ciudad gracias al mercado de trabajo.
+    /// Residents who work in another city thanks to the job market.
     pub hired_elsewhere: u32,
     pub income_tax_pct: u8,
     pub sales_tax_pct: u8,
     pub business_tax_pct: u8,
-    /// Presupuesto en céntimos: renta, ventas, calles, colegios, parques, bomberos,
-    /// policía, sanidad, empresas (gastos en negativo).
+    /// Budget in cents: income, sales, streets, schools, parks, fire,
+    /// police, health, business (expenses are negative).
     pub budget_today: [i64; 9],
     pub budget_yesterday: [i64; 9],
-    /// Demanda, en personas reales: puestos que esperan vecino porque no hay casa libre,
-    /// ratos de ocio sin tienda (ayer) y parados sin ningún puesto libre.
+    /// Demand, in real people: jobs waiting for a resident because there is no vacant home,
+    /// outings without a shop (yesterday) and unemployed people with no job opening.
     pub demand_homes: u32,
     pub demand_shops: u32,
     pub demand_jobs: u32,
-    /// Vecinos sin ningún parque a distancia de paseo de su casa.
+    /// Residents with no park within walking distance of home.
     pub demand_parks: u32,
-    /// Vecinos cuya casa queda fuera del alcance de los bomberos.
+    /// Residents whose home is out of the fire stations' reach.
     pub demand_fire: u32,
     pub fires: u32,
     pub fires_put_out: u32,
     pub buildings_burned: u32,
-    /// Vecinos sin comisaría / sin centro de salud a su alcance.
+    /// Residents with no police station / no clinic within reach.
     pub demand_police: u32,
     pub demand_health: u32,
-    /// Robos en tiendas que salieron bien y que paró la policía.
+    /// Shop robberies that succeeded and that the police stopped.
     pub crimes: u32,
     pub crimes_stopped: u32,
-    /// Vecinos que enfermaron y fueron atendidos / se quedaron en casa sin médico.
+    /// Residents who fell ill and were treated / stayed home without a doctor.
     pub sick_treated: u32,
     pub sick_untreated: u32,
-    /// Comercio: unidades que las tiendas trajeron de fuera del mapa (hoy o ayer).
+    /// Trade: units the shops brought from off the map (today or yesterday).
     pub demand_industry: u32,
-    /// Unidades fabricadas, vendidas a los vecinos, recibidas de ciudades vecinas,
-    /// enviadas a ellas y traídas de fuera del mapa (desde que empezó la ciudad).
+    /// Units made, sold to residents, received from neighboring cities,
+    /// sent to them and imported from off the map (since the city began).
     pub goods_produced: u64,
     pub goods_sold: u64,
     pub goods_from_neighbors: u64,
     pub goods_exported: u64,
     pub goods_imported: u64,
-    /// Ciclo de vida (desde que empezó la ciudad): nacimientos, muertes, parejas nuevas y
-    /// jóvenes que se han independizado.
+    /// Life cycle (since the city began): births, deaths, new couples and
+    /// young people who left the family home.
     pub births: u32,
     pub deaths: u32,
     pub couples: u32,
     pub moved_out: u32,
-    /// Residentes por edad: niños, en edad de trabajar y jubilados.
+    /// Residents by age: children, working age and retired.
     pub ages: [u32; 3],
-    /// La ciudad está abandonada (su dueño dejó de jugar) y se está vaciando.
+    /// The city is abandoned (its owner stopped playing) and is emptying out.
     pub abandoned: bool,
-    /// Personas que han llegado mudándose de otra ciudad / que se han ido a vivir a otra.
+    /// People who moved in from another city / who moved away to live in another.
     pub moved_in: u32,
     pub moved_away: u32,
-    /// Qué eligen los vecinos en su tiempo libre (desde que empezó la ciudad): casa,
-    /// comer, compras, parque, turismo, médico.
+    /// What residents choose in their free time (since the city began): home,
+    /// dining, shopping, park, tourism, doctor.
     pub choices: [u32; 6],
-    /// Salud media de los vecinos presentes (0-100).
+    /// Average health of the residents present (0-100).
     pub health: u8,
 }
 
-/// Tipos de edificio en `Lot::kind` (bit 0x80 = en obras).
+/// Building kinds in `Lot::kind` (bit 0x80 = under construction).
 pub mod kind {
     pub const RESIDENTIAL: u8 = 0;
     pub const SHOP: u8 = 1;
     pub const OFFICE: u8 = 2;
     pub const SCHOOL: u8 = 3;
-    /// Solar libre junto a una calle.
+    /// Free lot along a street.
     pub const EMPTY: u8 = 4;
     pub const GATEWAY: u8 = 5;
-    /// Solar anulado (no se dibuja).
+    /// Voided lot (not drawn).
     pub const VOID: u8 = 6;
     pub const PARK: u8 = 7;
     pub const FIRE_STATION: u8 = 8;
     pub const CLINIC: u8 = 9;
     pub const POLICE: u8 = 10;
-    /// Fábrica (zona de industria).
+    /// Factory (industrial zone).
     pub const INDUSTRY: u8 = 11;
-    /// Ardiendo ahora mismo.
+    /// On fire right now.
     pub const FIRE: u8 = 0x20;
-    /// Bits de estado (no forman parte del tipo).
+    /// Status bits (not part of the kind).
     pub const FLAGS: u8 = UNDER_CONSTRUCTION | CLOSING | FIRE;
     pub const UNDER_CONSTRUCTION: u8 = 0x80;
-    /// En demolición: se derriba cuando se vacía.
+    /// Being demolished: torn down once it is empty.
     pub const CLOSING: u8 = 0x40;
-    /// `Edge::kind` de un tramo demolido (no se dibuja).
+    /// `Edge::kind` of a demolished segment (not drawn).
     pub const DEAD_ROAD: u8 = 255;
 }
 
-/// Tramo de calle: curva Bézier cuadrática de `a` a `b` con punto de control `ctrl`.
+/// Street segment: quadratic Bézier curve from `a` to `b` with control point `ctrl`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Edge {
     pub a: u32,
     pub b: u32,
     pub ctrl: [f32; 2],
-    /// 0 = calle, 1 = avenida.
+    /// 0 = street, 1 = avenue.
     pub kind: u8,
 }
 
-/// Edificio o solar.
+/// Building or lot.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Lot {
     pub pos: [f32; 2],
-    /// Orientación de la fachada, en radianes.
+    /// Facing of the facade, in radians.
     pub rot: f32,
     pub kind: u8,
-    /// Tramo al que da la puerta (`u32::MAX` si ninguno) y posición en su curva (0..1).
+    /// Segment the door faces (`u32::MAX` if none) and position on its curve (0..1).
     pub edge: u32,
     pub t: f32,
 }
 
-/// Lo que un jugador pide construir. El servidor decide si se puede.
+/// What a player asks to build. The server decides whether it is possible.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum Order {
-    /// Calle de `from` a `to` (metros). Con `ctrl`, curva con ese punto de control.
+    /// Street from `from` to `to` (meters). With `ctrl`, a curve with that control point.
     Road {
         from: [f32; 2],
         ctrl: Option<[f32; 2]>,
         to: [f32; 2],
         avenue: bool,
     },
-    /// Zonificar un solar (índice de `Layout::lots`) con un tipo de `kind`.
+    /// Zone a lot (index into `Layout::lots`) with one of the `kind` types.
     Zone { lot: u32, kind: u8 },
-    /// Demoler un edificio (o cancelar su obra).
+    /// Demolish a building (or cancel its construction).
     DemolishLot { lot: u32 },
-    /// Demoler un tramo de calle (índice de `Layout::edges`).
+    /// Demolish a street segment (index into `Layout::edges`).
     DemolishRoad { edge: u32 },
-    /// Fijar los impuestos de la ciudad, en porcentaje (0-30).
+    /// Set the city's taxes, in percent (0-30).
     SetTaxes { income: u8, sales: u8, business: u8 },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum ServerMsg {
-    /// Al conectar: ciudades del mundo y reloj.
+    /// On connect: the world's cities and clock.
     Hello {
         cities: Vec<CityInfo>,
-        /// Semilla del planeta (tierra y mar, ver `planet::Planet`).
+        /// Planet seed (land and sea, see `planet::Planet`).
         planet_seed: u64,
-        /// Segundos de juego por segundo real.
+        /// Game seconds per real second.
         speed: f32,
         time: GameTime,
     },
-    /// Plano de una ciudad: cruces, tramos de calle y solares.
+    /// Layout of a city: junctions, street segments and lots.
     Layout {
         hex: u32,
         size: f32,
-        /// Índice del solar que es el punto de entrada.
+        /// Index of the lot that is the entrance.
         gateway: u32,
         nodes: Vec<[f32; 2]>,
         edges: Vec<Edge>,
         lots: Vec<Lot>,
-        /// Ciudades vecinas, unidas por la carretera que sale de la entrada.
+        /// Neighboring cities, linked by the highway that leaves the entrance.
         neighbors: Vec<u32>,
-        /// Versión del plano: los cambios (`LayoutDelta`) parten de una versión concreta.
+        /// Layout version: changes (`LayoutDelta`) start from a specific version.
         version: u32,
-        /// Terreno (ver `terrain::Terrain`): semilla, relieve y paisaje.
+        /// Terrain (see `terrain::Terrain`): seed, relief and landscape.
         terrain: terrain::Terrain,
     },
-    /// Cambios del plano desde la versión `base`: cruces, tramos y solares nuevos o
-    /// cambiados, por índice (nunca se borran; los demolidos cambian de tipo). Si el
-    /// cliente no tiene la versión `base`, debe pedir el plano entero con `Watch`.
+    /// Layout changes since version `base`: junctions, segments and lots that are new or
+    /// changed, by index (never deleted; demolished ones change kind). If the
+    /// client does not have version `base`, it must ask for the full layout with `Watch`.
     LayoutDelta {
         hex: u32,
         base: u32,
@@ -228,12 +228,12 @@ pub enum ServerMsg {
         edges: Vec<(u32, Edge)>,
         lots: Vec<(u32, Lot)>,
     },
-    /// Respuesta a una orden de este cliente.
+    /// Reply to an order from this client.
     OrderResult {
         ok: bool,
         message: String,
     },
-    /// Viajes que empiezan (o están en curso, al empezar a mirar una ciudad).
+    /// Trips that start (or are in progress, when starting to watch a city).
     Trips {
         hex: u32,
         trips: Vec<Trip>,
@@ -241,31 +241,31 @@ pub enum ServerMsg {
     Clock {
         time: GameTime,
     },
-    /// Alguien ha fundado una ciudad nueva.
+    /// Someone founded a new city.
     CityFounded {
         city: CityInfo,
     },
     Stats {
         cities: Vec<CityStats>,
     },
-    /// Has entrado (o te has registrado): tu nombre, la clave que el navegador guarda
-    /// para volver a entrar y las ciudades que gobiernas.
+    /// You logged in (or registered): your name, the key the browser stores
+    /// to log back in, and the cities you run.
     Account {
         name: String,
         token: String,
         cities: Vec<u32>,
     },
-    /// La clave guardada no vale (por ejemplo, el mundo se ha empezado de nuevo).
+    /// The stored key is not valid (for example, the world was started over).
     LoginFailed {
         message: String,
     },
-    /// Una ciudad ha cambiado de dueño (vacío: ya no tiene).
+    /// A city changed owner (empty: it no longer has one).
     CityOwner {
         hex: u32,
         owner: String,
     },
-    /// Una ciudad abandonada se ha quedado vacía y ha desaparecido: su hexágono vuelve a
-    /// estar libre.
+    /// An abandoned city emptied out and disappeared: its hexagon is
+    /// free again.
     CityGone {
         hex: u32,
     },
@@ -273,7 +273,7 @@ pub enum ServerMsg {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum ClientMsg {
-    /// Empezar a mirar una ciudad (deja de mirar la anterior).
+    /// Start watching a city (stops watching the previous one).
     Watch {
         hex: u32,
     },
@@ -281,26 +281,26 @@ pub enum ClientMsg {
         hex: u32,
         order: Order,
     },
-    /// Fundar una ciudad en un hexágono libre (de los que ofrece `planet::Planet::offered`).
+    /// Found a city on a free hexagon (one of those in `planet::Planet::offered`).
     FoundCity {
         cell: u64,
     },
-    /// Crear una cuenta con este nombre.
+    /// Create an account with this name.
     Register {
         name: String,
     },
-    /// Volver a entrar con la clave que dio `ServerMsg::Account`.
+    /// Log back in with the key given by `ServerMsg::Account`.
     Login {
         token: String,
     },
-    /// Quedarse una ciudad sin dueño.
+    /// Claim a city without an owner.
     ClaimCity {
         hex: u32,
     },
 }
 
 pub fn encode<T: Serialize>(m: &T) -> Vec<u8> {
-    postcard::to_allocvec(m).expect("serializar")
+    postcard::to_allocvec(m).expect("serialize")
 }
 
 pub fn decode<'a, T: Deserialize<'a>>(b: &'a [u8]) -> Option<T> {

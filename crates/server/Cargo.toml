@@ -5,10 +5,10 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-# Builds de desarrollo: puntos de medida y /metrics para Prometheus.
-# Producción: cargo build --release -p server --no-default-features
-default = ["metricas"]
-metricas = ["sim-core/metricas"]
+# Development builds: measuring points and /metrics for Prometheus.
+# Production: cargo build --release -p server --no-default-features
+default = ["metrics"]
+metrics = ["sim-core/metrics"]
 
 [dependencies]
 sim-core = { path = "../sim-core" }

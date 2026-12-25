@@ -1,4 +1,4 @@
-//! Azar determinista: todo sale de una semilla, así la simulación es reproducible.
+//! Deterministic randomness: everything comes from a seed, so the simulation is reproducible.
 
 #[inline]
 pub fn mix64(mut z: u64) -> u64 {
@@ -8,13 +8,13 @@ pub fn mix64(mut z: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// Hash de varias entradas, para decisiones deterministas (ciudadano, día, propósito...).
+/// Hash of several inputs, for deterministic decisions (citizen, day, purpose...).
 #[inline]
 pub fn hash3(a: u64, b: u64, c: u64) -> u64 {
     mix64(mix64(mix64(a) ^ b) ^ c)
 }
 
-/// Generador secuencial pequeño (SplitMix64).
+/// Small sequential generator (SplitMix64).
 #[derive(Clone)]
 pub struct Rng(u64);
 
@@ -27,7 +27,7 @@ impl Rng {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         mix64(self.0)
     }
-    /// Entero en [0, n).
+    /// Integer in [0, n).
     #[inline]
     pub fn below(&mut self, n: u32) -> u32 {
         ((self.next_u64() >> 32) * n as u64 >> 32) as u32

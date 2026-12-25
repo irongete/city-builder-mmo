@@ -1,0 +1,38 @@
+# Step 3: 8 cities × 200,000 citizens on 4 workers, 2 days
+
+## World
+- Total population: 1,600,000 in 8 cities (ring of neighboring hexagons)
+- People employed in a neighboring city: 120,080 (7.5% of the population)
+- Parallel generation: 0.24 s
+
+## Simulation
+- Real time: 103.5 s for 2 days → 1670× real time
+- 60 s game steps: 2,880; the slowest worker takes a median of 22.0 ms and 184 ms in the worst step (in real time there are 60,000 ms)
+- Events: 20,106,506 (6.3 per citizen and day)
+- Departures to another city: 794,958 · Arrivals: 794,958
+- Sightseeing trips to another city: 157,319
+- Transfers routed: 796,581 (includes 1,623 duplicates injected on purpose; 1,623 discarded by the destination)
+
+## Cities at 13:00 on the last day
+| City | Worker | Present | Visitors | Residents away | Total sales | Total taxes | Traffic refresh |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | 1 | 200,003 | 15,777 | 15,774 | €1,325,197 | €1,560,341 | 12 ms |
+| 1 | 2 | 200,000 | 15,787 | 15,787 | €1,315,647 | €1,565,385 | 13 ms |
+| 2 | 2 | 199,957 | 15,193 | 15,236 | €1,363,243 | €1,555,586 | 13 ms |
+| 3 | 3 | 200,001 | 15,252 | 15,251 | €1,288,930 | €1,578,647 | 12 ms |
+| 4 | 0 | 199,989 | 15,272 | 15,283 | €1,351,148 | €1,550,372 | 12 ms |
+| 5 | 1 | 199,996 | 15,272 | 15,276 | €1,334,558 | €1,543,783 | 11 ms |
+| 6 | 2 | 200,029 | 15,337 | 15,308 | €1,364,414 | €1,557,665 | 13 ms |
+| 7 | 3 | 199,950 | 15,259 | 15,309 | €1,338,792 | €1,527,137 | 12 ms |
+
+## Live migrations
+- City 0 from worker 0 to 1 (day 0 07:30): 172 ms in total (save 101 ms, snapshot 3.9 MB, load 68 ms of which 46 ms are the street structure); 76 travelers on their way to it rerouted to the new worker
+- City 1 from worker 1 to 2 (day 1 12:00): 239 ms in total (save 120 ms, snapshot 4.9 MB, load 110 ms of which 64 ms are the street structure); 12 travelers on their way to it rerouted to the new worker
+
+## Invariants
+- People at 13:00 on the last day: 1,599,925 present + 75 on the road between cities = 1,600,000 (population 1,600,000) → nobody duplicated or lost
+- Money at 13:00 on the last day: 1002649472157 cents (including what travels with people) vs 1002649472157 at the start → balanced
+- People at midnight, at the end: 1,600,000 present + 0 on the road between cities = 1,600,000 (population 1,600,000) → nobody duplicated or lost
+- Money at midnight, at the end: 1002649472157 cents (including what travels with people) vs 1002649472157 at the start → balanced
+- Same world on 1 worker, without migrations or duplicates: final state identical city by city (migrations and duplicates change nothing)
+- Time with 1 worker: 244.1 s (with 4 workers: 103.5 s)

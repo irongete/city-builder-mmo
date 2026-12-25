@@ -1,49 +1,49 @@
-//! Comercio con productos: fábricas que producen, tiendas con existencias y camiones que
-//! los llevan. Es un módulo que se engancha a la simulación de la ciudad (ver `Sim`):
-//! cada hora produce y repone, y cada minuto entrega lo que llega.
+//! Trade with products: factories that produce, shops with stock and trucks that
+//! carry the goods. It is a module that hooks into the city simulation (see `Sim`):
+//! every hour it produces and restocks, and every minute it delivers what arrives.
 //!
-//! Todo es real: una fábrica solo produce mientras su plantilla está trabajando dentro;
-//! cada venta gasta unidades de la tienda; y cada reposición es un camión concreto que sale
-//! de una fábrica concreta (o entra por la carretera desde fuera del mapa, si no hay
-//! ninguna) y llega a la puerta de la tienda. La tienda paga al hacer el pedido: el dinero
-//! pasa a la caja de la fábrica, o sale del mundo si la mercancía viene de fuera.
+//! Everything is real: a factory only produces while its staff is working inside;
+//! each sale uses up units in the shop; and each restock is a specific truck that leaves
+//! a specific factory (or comes in on the highway from off the map, if there is
+//! none) and arrives at the shop's door. The shop pays when ordering: the money
+//! goes to the factory's cash, or leaves the world if the goods come from outside.
 //!
-//! Entre ciudades: cada hora el mundo le dice a cada ciudad qué vecina tiene más
-//! existencias de cada producto. Una tienda sin fábrica cerca que tenga le hace un pedido
-//! pagado por adelantado; la vecina lo carga en un camión que sale por su carretera y le
-//! devuelve lo que no haya podido servir. Si tampoco hay vecina, viene de fuera del mapa.
+//! Between cities: every hour the world tells each city which neighbor has the most
+//! stock of each product. A shop without a nearby factory in stock sends it a prepaid
+//! order; the neighbor loads it onto a truck that leaves on its highway and
+//! refunds what it could not supply. If there is no neighbor either, it comes from off the map.
 //!
-//! Solo las ciudades que crecen con el jugador usan productos; las ciudades grandes de
-//! prueba siguen vendiendo sin existencias.
+//! Only cities that grow with the player use products; the large test
+//! cities still sell without stock.
 
 use crate::city::{BuildingKind, NONE};
 use crate::rng::{hash3, Rng};
 use crate::sim::{CityMsg, Sim, State, TripOut, INTERCITY_TRAVEL_S};
 use crate::time::{GameTime, MINUTE};
 
-/// Tipos de producto. Cada fábrica produce uno y cada tienda vende uno.
-pub const PRODUCTS: [&str; 3] = ["alimentación", "ropa", "hogar"];
-/// Existencias máximas de una tienda y nivel al que pide más (unidades).
+/// Product types. Each factory makes one and each shop sells one.
+pub const PRODUCTS: [&str; 3] = ["food", "clothes", "household"];
+/// Maximum stock of a shop and the level at which it orders more (units).
 pub const SHOP_STOCK_CAP: u32 = 300;
 pub const SHOP_REORDER_AT: u32 = 150;
-/// Existencias con las que abre una tienda nueva (las trae de fuera el dueño).
+/// Stock a new shop opens with (the owner brings it from outside).
 pub const SHOP_OPENING_STOCK: u32 = 60;
-/// Almacén máximo de una fábrica (unidades).
+/// Maximum storage of a factory (units).
 pub const FACTORY_STORE_CAP: u32 = 3000;
-/// Unidades que produce cada trabajador por hora dentro de la fábrica.
+/// Units each worker produces per hour inside the factory.
 pub const UNITS_PER_WORKER_HOUR: u32 = 6;
-/// Precio de compra a una fábrica de la ciudad y a un mayorista de fuera, en porcentaje
-/// del precio de venta en la tienda.
+/// Purchase price from a factory in the city and from an outside wholesaler, as a
+/// percentage of the shop's sale price.
 pub const WHOLESALE_PCT: i64 = 45;
 pub const IMPORT_PCT: i64 = 65;
-/// Parte de cada venta que va a las oficinas cuando la tienda ya paga la mercancía.
+/// Part of each sale that goes to offices when the shop already pays for its goods.
 pub const SERVICE_PCT_WITH_GOODS: i64 = 20;
-/// Carga y descarga de un camión (además del trayecto).
+/// Loading and unloading a truck (on top of the drive).
 pub const LOADING_S: u32 = 10 * MINUTE;
-/// `TripOut::vehicle` de un camión.
+/// `TripOut::vehicle` of a truck.
 pub const TRUCK: u8 = 1;
 
-/// Un camión en camino: llega a `shop` con `units` unidades.
+/// A truck on its way: it arrives at `shop` with `units` units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Delivery {
     pub arrive: GameTime,
@@ -51,28 +51,28 @@ pub struct Delivery {
     pub units: u32,
 }
 
-/// Estado del comercio de una ciudad. Las columnas van por edificio (como `b_*` en
-/// `City`) y se alargan solas cuando se añaden edificios.
+/// State of a city's trade. Columns are per building (like `b_*` in
+/// `City`) and extend by themselves when buildings are added.
 #[derive(Clone, Debug, Default)]
 pub struct Goods {
-    /// Producto que vende (tienda) o produce (fábrica).
+    /// Product it sells (shop) or makes (factory).
     pub product: Vec<u8>,
-    /// Unidades en la tienda o en el almacén de la fábrica.
+    /// Units in the shop or in the factory's storage.
     pub stock: Vec<u32>,
-    /// Unidades pedidas que aún vienen en camión (tiendas).
+    /// Units ordered that are still coming by truck (shops).
     pub incoming: Vec<u32>,
     pub deliveries: Vec<Delivery>,
-    /// Unidades traídas de fuera del mapa: hoy y ayer (demanda de industria).
+    /// Units brought from off the map: today and yesterday (industry demand).
     pub imported: [u32; 2],
-    /// Por producto, la vecina con más existencias y cuántas (lo que se sabe de la última
-    /// hora; se descuenta lo que ya se le ha pedido).
+    /// Per product, the neighbor with the most stock and how much (as known from the last
+    /// hour; what has already been ordered from it is subtracted).
     pub sources: [(u32, u32); 3],
-    /// Fábricas construidas (derivado, no se guarda).
+    /// Built factories (derived, not saved).
     pub factories: Vec<u32>,
 }
 
 impl Goods {
-    /// Alarga las columnas hasta `n` edificios.
+    /// Extends the columns up to `n` buildings.
     pub fn fit(&mut self, n: usize) {
         if self.product.len() < n {
             self.product.resize(n, 0);
@@ -81,7 +81,7 @@ impl Goods {
         }
     }
 
-    /// Existencias en fábricas por producto.
+    /// Stock in factories by product.
     pub fn supply(&self) -> [u32; 3] {
         let mut s = [0u32; 3];
         for &f in &self.factories {
@@ -97,12 +97,12 @@ impl Goods {
 }
 
 impl Sim {
-    /// ¿Esta ciudad vende con existencias?
+    /// Does this city sell from stock?
     pub(crate) fn uses_goods(&self) -> bool {
         self.city.growth
     }
 
-    /// Cada hora: las fábricas producen con la gente que está trabajando dentro.
+    /// Every hour: factories produce with the people working inside.
     pub(crate) fn produce_goods(&mut self) {
         let c = &mut self.city;
         c.goods.fit(c.num_buildings());
@@ -127,8 +127,8 @@ impl Sim {
         }
     }
 
-    /// Cada hora: las tiendas con pocas existencias piden a la fábrica más cercana de su
-    /// producto que tenga, o a un mayorista de fuera si no hay ninguna.
+    /// Every hour: shops low on stock order from the nearest factory of their
+    /// product that has some, or from an outside wholesaler if there is none.
     pub(crate) fn restock_shops(&mut self, t: GameTime) {
         let n = self.city.num_buildings();
         self.city.goods.fit(n);
@@ -150,7 +150,7 @@ impl Sim {
             }
             let want = SHOP_STOCK_CAP - have;
             let product = c.goods.product[si];
-            // Fábrica de este producto con existencias, la más cercana.
+            // Factory of this product with stock, the nearest one.
             let mut best = (f32::MAX, NONE);
             for &f in &c.goods.factories {
                 if c.goods.product[f as usize] == product
@@ -170,11 +170,11 @@ impl Sim {
             } else {
                 (c.gateway, IMPORT_PCT)
             };
-            // Paga por adelantado lo que su caja permita (como mucho la mitad de la caja).
+            // Pays in advance what its cash allows (at most half of the cash).
             let unit = (c.b_price[si] as i64 * pct / 100).max(1);
             let afford = (c.b_cash[si].max(0) / 2 / unit) as u32;
             if neighbor {
-                // Pedido a la vecina: el camión lo manda ella cuando lo reciba.
+                // Order to the neighbor: it sends the truck when it receives the order.
                 let units = want.min(afford).min(src_units);
                 if units == 0 {
                     continue;
@@ -207,7 +207,7 @@ impl Sim {
             let c = &mut self.city;
             c.b_cash[si] -= cost;
             if from == c.gateway {
-                // Mercancía de fuera del mapa: el dinero sale del mundo.
+                // Goods from off the map: the money leaves the world.
                 c.external_net -= cost;
                 c.goods.imported[0] += units;
                 self.stats.goods_imported += units as u64;
@@ -242,8 +242,8 @@ impl Sim {
         }
     }
 
-    /// Cada minuto: los camiones que llegan descargan en la tienda. Si la tienda ya no
-    /// existe, la mercancía se pierde (ya estaba pagada).
+    /// Every minute: arriving trucks unload at the shop. If the shop no longer
+    /// exists, the goods are lost (they were already paid for).
     pub(crate) fn finish_deliveries(&mut self, t: GameTime) {
         let mut k = 0;
         while k < self.city.goods.deliveries.len() {
@@ -266,8 +266,8 @@ impl Sim {
 }
 
 impl Sim {
-    /// Pedido de una tienda de otra ciudad: se sirve de las fábricas de ese producto (las
-    /// más cercanas a la salida primero), cada una cobra lo suyo y se devuelve el resto.
+    /// Order from a shop in another city: served from the factories of that product (the
+    /// ones closest to the exit first), each one gets its share and the rest is refunded.
     pub(crate) fn goods_order(
         &mut self,
         from_hex: u32,
@@ -304,7 +304,7 @@ impl Sim {
             self.city.b_cash[fi] += unit * take as i64;
             paid += unit * take as i64;
             shipped += take;
-            // El camión va de la fábrica a la salida y sigue por la carretera.
+            // The truck goes from the factory to the exit and on along the highway.
             let (fa, ga) = (self.city.access(f), self.city.access(gw));
             let drive = self.city.roads.route_access(fa, ga);
             if self.record_trips {
@@ -346,8 +346,8 @@ impl Sim {
         });
     }
 
-    /// Respuesta de la vecina: devuelve a la tienda lo no servido y espera el camión, que
-    /// llega por la carretera y cruza la ciudad hasta la tienda.
+    /// Reply from the neighbor: refunds the shop for what was not supplied and waits for the truck,
+    /// which arrives on the highway and crosses the city to the shop.
     pub(crate) fn goods_shipped(
         &mut self,
         from_hex: u32,
@@ -405,5 +405,5 @@ impl Sim {
     }
 }
 
-/// Marca de los `gid` de camiones (los ciudadanos nunca llegan tan alto).
+/// Marker for truck `gid`s (citizens never get that high).
 pub const TRUCK_GID: u64 = 1 << 63;

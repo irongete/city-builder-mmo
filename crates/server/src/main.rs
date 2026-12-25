@@ -1,29 +1,29 @@
-//! Servidor de juego: el mundo simula en (múltiplos del) tiempo real y los clientes web
-//! lo miran por WebSocket. También sirve los ficheros del cliente desde `web/`.
+//! Game server: the world simulates in (multiples of) real time and web clients
+//! watch it over WebSocket. It also serves the client files from `web/`.
 //!
-//! Uso: cargo run --release -p server -- [--cities 3] [--citizens 30000] [--workers 2]
-//!                                       [--speed 60] [--start 6.5] [--port 8080] [--web web]
-//!                                       [--big] [--mundo mundo.bin] [--nuevo]
-//!                                       [--abandono-dias 7] [--base /ruta]
+//! Usage: cargo run --release -p server -- [--cities 3] [--citizens 30000] [--workers 2]
+//!                                         [--speed 60] [--start 6.5] [--port 8080] [--web web]
+//!                                         [--big] [--save world.bin] [--new]
+//!                                         [--abandon-days 7] [--base /path]
 //!
-//! `--base /city-builder-mmo` sirve el juego bajo esa subruta (detrás de un proxy que no
-//! la quita), como en irongete.com. Ver `docs/despliegue.md`.
+//! `--base /city-builder-mmo` serves the game under that subpath (behind a proxy that does
+//! not strip it), as on irongete.com. See `docs/deployment.md`.
 //!
-//! Por defecto cada ciudad empieza como un pueblo de unos 10 vecinos y crece con lo que
-//! se construye desde el navegador. `--citizens` es entonces el tamaño máximo del terreno.
-//! Con `--big` las ciudades ya empiezan hechas, como en el paso 4.
+//! By default each city starts as a village of about 10 residents and grows with what is
+//! built from the browser. `--citizens` is then the maximum size of the land.
+//! With `--big` cities start already built, as in step 4.
 //!
-//! El mundo se guarda en `--mundo` (por defecto `mundo.bin`) cada hora de juego y al
-//! cerrar con Ctrl+C, y se carga de ahí al arrancar. `--nuevo` empieza un mundo nuevo
-//! (el fichero se sobrescribe al guardar). Con `--big` no se guarda salvo que se pida
-//! un fichero con `--mundo`.
+//! The world is saved to `--save` (`world.bin` by default) every game hour and on
+//! Ctrl+C, and loaded from there at startup. `--new` starts a new world
+//! (the file is overwritten on save). With `--big` nothing is saved unless a file is
+//! given with `--save`.
 //!
-//! Métricas: en la build de desarrollo (feature `metricas`, activa por defecto) se mide
-//! cada bloque de la simulación y se expone en `/metrics` para Prometheus (ver
-//! `observabilidad/`). Producción: `cargo build --release -p server --no-default-features`.
+//! Metrics: in development builds (feature `metrics`, on by default) every block of
+//! the simulation is measured and exposed at `/metrics` for Prometheus (see
+//! `observability/`). Production: `cargo build --release -p server --no-default-features`.
 //!
-//! Cuentas (`accounts`): cada ciudad tiene como mucho un dueño, que es el único que puede
-//! construir en ella. Se guardan en el mismo fichero que el mundo.
+//! Accounts (`accounts`): each city has at most one owner, the only one who can
+//! build in it. They are saved in the same file as the world.
 
 mod accounts;
 
@@ -38,7 +38,7 @@ use axum::Router;
 use protocol::{decode, encode, CityInfo, CityStats, ClientMsg, Edge, Lot, Order, ServerMsg, Trip};
 use sim_core::build;
 use sim_core::city::BuildingKind;
-use sim_core::metrics::{self, medir, Medida as M};
+use sim_core::metrics::{self, measure, Metric as M};
 use sim_core::roads::P;
 use sim_core::time::{fmt, DAY, HOUR, MINUTE};
 use sim_core::world::{CityLayout, World, WorldParams};
@@ -51,15 +51,15 @@ use tokio::sync::broadcast;
 use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
 
-/// Un mensaje ya codificado, con la ciudad a la que se refiere (None = para todos).
+/// An already encoded message, with the city it refers to (None = for everyone).
 type Outgoing = Arc<(Option<u32>, Vec<u8>)>;
 
 struct Shared {
     hello: Mutex<ServerMsg>,
     layouts: Mutex<HashMap<u32, Vec<u8>>>,
-    /// Órdenes de los jugadores hacia el hilo de simulación, con su canal de respuesta.
+    /// Player orders for the simulation thread, with their reply channel.
     orders: Mutex<mpsc::Sender<PendingOrder>>,
-    /// Viajes en curso por ciudad, para quien empieza a mirarla.
+    /// Trips in progress per city, for whoever starts watching it.
     active: Mutex<HashMap<u32, Vec<Trip>>>,
     last_stats: Mutex<Option<Vec<u8>>>,
     tx: broadcast::Sender<Outgoing>,
@@ -88,8 +88,8 @@ enum Request {
     SaveAndExit,
 }
 
-/// Respuesta del hilo de simulación a un cliente: el mensaje que se le manda y, si ha
-/// entrado en una cuenta, cuál.
+/// Reply from the simulation thread to a client: the message to send and, if it
+/// logged into an account, which one.
 struct Answer {
     msg: ServerMsg,
     player: Option<usize>,
@@ -112,11 +112,11 @@ struct PendingOrder {
     reply: tokio::sync::oneshot::Sender<Answer>,
 }
 
-/// Fichero guardado: este encabezado, el mundo y las cuentas. Un fichero que empieza
-/// directamente por el mundo (versión anterior) se carga sin cuentas.
+/// Save file: this header, the world and the accounts. A file that starts directly
+/// with the world (previous version) is loaded without accounts.
 const SAVE_MAGIC: &[u8; 8] = b"CBMSv001";
 
-/// Plano en el formato del protocolo, para mandarlo entero o compararlo con el anterior.
+/// Layout in protocol format, to send it whole or compare it with the previous one.
 #[derive(Clone)]
 struct SentLayout {
     version: u32,
@@ -176,7 +176,7 @@ impl SentLayout {
         })
     }
 
-    /// Lo que ha cambiado de `self` a `new` (solo crece: nada se borra).
+    /// What changed from `self` to `new` (it only grows: nothing is deleted).
     fn delta(&self, new: &SentLayout, hex: u32) -> Vec<u8> {
         fn changed<T: Clone + PartialEq>(old: &[T], new: &[T]) -> Vec<(u32, T)> {
             new.iter()
@@ -246,13 +246,13 @@ struct Args {
     start_h: f32,
     port: u16,
     web: String,
-    /// Ciudades grandes ya hechas (como en el paso 4) en vez de pueblos que crecen.
+    /// Large ready-made cities (as in step 4) instead of growing villages.
     big: bool,
     save: Option<String>,
     fresh: bool,
-    /// Días de juego sin entrar tras los que una ciudad se abandona.
+    /// Game days without logging in after which a city is abandoned.
     abandon_days: f32,
-    /// Subruta pública sin barra final ("/city-builder-mmo"), o vacía si es la raíz.
+    /// Public subpath without trailing slash ("/city-builder-mmo"), or empty for the root.
     base: String,
 }
 
@@ -274,7 +274,7 @@ fn args() -> Args {
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < v.len() {
-        if v[i] == "--big" || v[i] == "--nuevo" {
+        if v[i] == "--big" || v[i] == "--new" {
             if v[i] == "--big" {
                 a.big = true;
             } else {
@@ -283,7 +283,7 @@ fn args() -> Args {
             i += 1;
             continue;
         }
-        let val = v.get(i + 1).expect("falta el valor de una opción");
+        let val = v.get(i + 1).expect("an option is missing its value");
         match v[i].as_str() {
             "--cities" => a.cities = val.parse().expect("--cities"),
             "--citizens" => a.citizens = val.parse().expect("--citizens"),
@@ -292,8 +292,8 @@ fn args() -> Args {
             "--start" => a.start_h = val.parse().expect("--start"),
             "--port" => a.port = val.parse().expect("--port"),
             "--web" => a.web = val.clone(),
-            "--mundo" => a.save = Some(val.clone()),
-            "--abandono-dias" => a.abandon_days = val.parse().expect("--abandono-dias"),
+            "--save" => a.save = Some(val.clone()),
+            "--abandon-days" => a.abandon_days = val.parse().expect("--abandon-days"),
             "--base" => {
                 let b = val.trim_matches('/');
                 a.base = if b.is_empty() {
@@ -302,27 +302,46 @@ fn args() -> Args {
                     format!("/{b}")
                 };
             }
-            other => panic!("opción desconocida: {other}"),
+            other => panic!("unknown option: {other}"),
         }
         i += 2;
     }
     if a.save.is_none() && !a.big {
-        a.save = Some("mundo.bin".into());
+        a.save = Some(DEFAULT_SAVE.into());
     }
     a
 }
 
-/// Guarda el mundo y las cuentas en `path` sin dejar nunca un fichero a medias.
-/// Separa el fichero guardado en mundo y cuentas.
+/// Save file used unless `--save` says otherwise.
+const DEFAULT_SAVE: &str = "world.bin";
+/// Name the save file had in older versions.
+const OLD_SAVE: &str = "mundo.bin";
+
+/// Worlds saved by older versions were called `mundo.bin`: if there is one next to `path` and
+/// no `world.bin` yet, it takes the new name.
+fn adopt_old_save(path: &str) {
+    let new = std::path::Path::new(path);
+    if new.file_name().is_none_or(|n| n != DEFAULT_SAVE) || new.exists() {
+        return;
+    }
+    let old = new.with_file_name(OLD_SAVE);
+    if old.exists() {
+        std::fs::rename(&old, new).expect("could not rename the old world file");
+        println!("{} is now {path}", old.display());
+    }
+}
+
+/// Splits the save file into world and accounts.
 fn split_save(d: &[u8]) -> Result<(&[u8], Accounts), String> {
     if d.len() < 16 || &d[..8] != SAVE_MAGIC {
         return Ok((d, Accounts::default()));
     }
     let n = u64::from_le_bytes(d[8..16].try_into().unwrap()) as usize;
-    let w = d.get(16..16 + n).ok_or("fichero cortado")?;
+    let w = d.get(16..16 + n).ok_or("file cut short")?;
     Ok((w, Accounts::from_bytes(&d[16 + n..])?))
 }
 
+/// Saves the world and accounts to `path` without ever leaving a half-written file.
 fn save_world(world: &World, acc: &Accounts, path: &str) {
     let t0 = Instant::now();
     let w = world.save();
@@ -335,11 +354,11 @@ fn save_world(world: &World, acc: &Accounts, path: &str) {
     let r = std::fs::write(&tmp, &data).and_then(|_| std::fs::rename(&tmp, path));
     match r {
         Ok(()) => println!(
-            "Mundo guardado en {path} ({} KB, {} ms)",
+            "World saved to {path} ({} KB, {} ms)",
             data.len() / 1024,
             t0.elapsed().as_millis()
         ),
-        Err(e) => eprintln!("No se pudo guardar el mundo en {path}: {e}"),
+        Err(e) => eprintln!("Could not save the world to {path}: {e}"),
     }
 }
 
@@ -361,7 +380,14 @@ fn main() {
         small_start: !a.big,
     };
     let saved = match &a.save {
-        Some(path) if !a.fresh => std::fs::read(path).ok(),
+        Some(path) if !a.fresh => {
+            adopt_old_save(path);
+            match std::fs::read(path) {
+                Ok(d) => Some(d),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => panic!("could not read the world in {path}: {e}"),
+            }
+        }
         _ => None,
     };
     let mut acc = Accounts::default();
@@ -373,9 +399,9 @@ fn main() {
     });
     let mut world = match loaded {
         Some(Ok(w)) => {
-            println!("{} jugadores", acc.players.len());
+            println!("{} players", acc.players.len());
             println!(
-                "Mundo cargado de {}: {} ciudades, {}",
+                "World loaded from {}: {} cities, {}",
                 a.save.as_deref().unwrap_or(""),
                 w.cells.len(),
                 fmt(w.now)
@@ -384,18 +410,18 @@ fn main() {
         }
         other => {
             if let Some(Err(e)) = other {
-                eprintln!("No se pudo cargar el mundo ({e}); empiezo uno nuevo");
-                // El mundo nuevo se guardará encima: dejar una copia del que no se entiende.
+                eprintln!("Could not load the world ({e}); starting a new one");
+                // The new world will be saved over it: keep a copy of the one we can't read.
                 if let Some(p) = &a.save {
                     let secs = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| d.as_secs());
-                    let copy = format!("{p}.sin-cargar-{secs}");
-                    std::fs::copy(p, &copy).expect("no se pudo copiar el mundo anterior");
-                    eprintln!("El fichero anterior queda en {copy}");
+                    let copy = format!("{p}.unreadable-{secs}");
+                    std::fs::copy(p, &copy).expect("could not copy the previous world");
+                    eprintln!("The previous file is kept in {copy}");
                 }
             }
-            println!("Generando {} ciudades...", a.cities);
+            println!("Generating {} cities...", a.cities);
             let mut w = World::new(params);
             let start = (a.start_h * HOUR as f32) as u32;
             w.run_until(start);
@@ -410,7 +436,7 @@ fn main() {
     let rep = world.report();
     for hex in 0..world.cells.len() as u32 {
         let Some(cell) = world.cell_of(hex) else {
-            continue; // ciudad abandonada que ya desapareció
+            continue; // abandoned city that already disappeared
         };
         let l = world.layout(hex);
         cities.push(CityInfo {
@@ -426,11 +452,11 @@ fn main() {
         });
         let land = l.terrain.land;
         println!(
-            "  {}: colinas ×{:.1}{}{}",
+            "  {}: hills ×{:.1}{}{}",
             world.planet.city_name(cell),
             land.hills,
-            if land.sea > 0.0 { ", costa" } else { "" },
-            if land.river { ", río" } else { "" }
+            if land.sea > 0.0 { ", coast" } else { "" },
+            if land.river { ", river" } else { "" }
         );
         let s = SentLayout::new(l, 1);
         layouts.insert(hex, s.full(hex));
@@ -452,7 +478,7 @@ fn main() {
         tx,
     });
 
-    // Hilo de simulación: un paso de 60 s de juego cada 60/speed segundos reales.
+    // Simulation thread: one 60 s game step every 60/speed real seconds.
     let sh = shared.clone();
     let speed = a.speed;
     let save_path = a.save.clone();
@@ -460,7 +486,7 @@ fn main() {
     std::thread::spawn(move || simulate(world, acc, sh, speed, orx, sent, save_path, abandon_s));
 
     let rt = tokio::runtime::Runtime::new().unwrap();
-    // Ctrl+C: guardar el mundo antes de salir.
+    // Ctrl+C: save the world before exiting.
     let stop = shared.orders.lock().unwrap().clone();
     rt.spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
@@ -473,19 +499,19 @@ fn main() {
     });
     rt.block_on(async move {
         let mut app = Router::new().route("/ws", get(ws_handler));
-        if metrics::ACTIVAS {
-            // Para Prometheus (ver observabilidad/). No existe en la build de producción.
+        if metrics::ENABLED {
+            // For Prometheus (see observability/). Does not exist in production builds.
             app = app.route("/metrics", get(|| async { metrics::prometheus() }));
             println!(
-                "Métricas para Prometheus en http://localhost:{}/metrics",
+                "Metrics for Prometheus at http://localhost:{}/metrics",
                 a.port
             );
         }
         let app = app
             .fallback_service(ServeDir::new(&a.web).precompressed_gzip())
-            // El navegador pregunta siempre si hay versión nueva: el .js y el .wasm tienen que
-            // ser de la misma compilación. `private` evita que Cloudflare lo guarde y cambie
-            // la cabecera por su propia caducidad de 4 horas.
+            // The browser always asks whether there is a new version: the .js and the .wasm must
+            // come from the same build. `private` stops Cloudflare from storing it and replacing
+            // the header with its own 4-hour expiry.
             .layer(SetResponseHeaderLayer::if_not_present(
                 header::CACHE_CONTROL,
                 HeaderValue::from_static("private, no-cache"),
@@ -494,7 +520,7 @@ fn main() {
         let app = under_base(app, &a.base);
         let addr = SocketAddr::from(([0, 0, 0, 0], a.port));
         println!(
-            "Listo: abre http://localhost:{}{}/ en el navegador",
+            "Ready: open http://localhost:{}{}/ in the browser",
             a.port, a.base
         );
         let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
@@ -502,8 +528,8 @@ fn main() {
     });
 }
 
-/// Cuelga el juego de `base`. Sin la barra final se redirige, porque las rutas de la página
-/// son relativas.
+/// Hangs the game under `base`. Without the trailing slash it redirects, because the
+/// page's paths are relative.
 fn under_base(app: Router, base: &str) -> Router {
     if base.is_empty() {
         return app;
@@ -538,21 +564,21 @@ fn simulate(
     let mut next = Instant::now();
     let mut n = 0u64;
     loop {
-        let ciclo_t0 = Instant::now();
-        let ciclo = medir(M::ServidorCiclo);
+        let cycle_t0 = Instant::now();
+        let cycle = measure(M::ServerCycle);
         world.step();
         let now = world.now;
-        // Planos que han cambiado (obras terminadas, calles, solares nuevos).
-        let m = medir(M::ServidorPlanos);
+        // Layouts that changed (finished construction, streets, new lots).
+        let m = measure(M::ServerLayouts);
         let mut dirty = std::mem::take(&mut world.dirty_layouts);
         dirty.sort_unstable();
         dirty.dedup();
         for hex in dirty {
             if !world.directory.contains_key(&hex) {
-                continue; // ya desapareció
+                continue; // already disappeared
             }
-            // A quien ya mira la ciudad solo se le mandan los cambios; el plano entero
-            // queda guardado para quien llegue después.
+            // Whoever is already watching the city only gets the changes; the full layout
+            // is kept for whoever arrives later.
             let old = &sent[&hex];
             let new = SentLayout::new(world.layout(hex), old.version + 1);
             let delta = old.delta(&new, hex);
@@ -561,8 +587,8 @@ fn simulate(
             sent.insert(hex, new);
         }
         drop(m);
-        // Viajes nuevos, por ciudad.
-        let m = medir(M::ServidorViajes);
+        // New trips, by city.
+        let m = measure(M::ServerTrips);
         let mut by_hex: HashMap<u32, Vec<Trip>> = HashMap::new();
         for (hex, t) in world.trips.drain(..) {
             by_hex.entry(hex).or_default().push(Trip {
@@ -603,10 +629,10 @@ fn simulate(
         }
         drop(m);
         if n % 5 == 0 {
-            let _m = medir(M::ServidorEstadisticas);
+            let _m = measure(M::ServerStats);
             let rep = world.report();
-            if metrics::ACTIVAS {
-                publicar_ciudades(&world, &rep);
+            if metrics::ENABLED {
+                publish_cities(&world, &rep);
             }
             let stats: Vec<CityStats> = rep
                 .iter()
@@ -667,20 +693,20 @@ fn simulate(
             *sh.last_stats.lock().unwrap() = Some(bytes.clone());
             let _ = sh.tx.send(Arc::new((None, bytes)));
         }
-        // Ciudades cuyo dueño lleva días sin entrar: se abandonan.
-        let m = medir(M::ServidorAbandonos);
+        // Cities whose owner has not logged in for days: they are abandoned.
+        let m = measure(M::ServerAbandonments);
         if now % HOUR == 0 {
             for hex in acc.inactive(now, abandon_s) {
                 let name = world.planet.city_name(world.cells[hex as usize]);
                 acc.take_away(hex);
                 match world.abandon(hex) {
-                    Ok(_) => println!("{name} se ha abandonado: sus vecinos se van"),
-                    Err(e) => eprintln!("No se pudo abandonar {name}: {e}"),
+                    Ok(_) => println!("{name} has been abandoned: its residents are leaving"),
+                    Err(e) => eprintln!("Could not abandon {name}: {e}"),
                 }
                 set_owner(&sh, hex, String::new());
             }
         }
-        // Ciudades abandonadas que ya se han vaciado: desaparecen.
+        // Abandoned cities that have emptied out: they disappear.
         for hex in std::mem::take(&mut world.destroyed) {
             sent.remove(&hex);
             sh.layouts.lock().unwrap().remove(&hex);
@@ -691,84 +717,84 @@ fn simulate(
             let _ = sh
                 .tx
                 .send(Arc::new((None, encode(&ServerMsg::CityGone { hex }))));
-            println!("Una ciudad abandonada se ha vaciado y ha desaparecido (hexágono libre)");
+            println!("An abandoned city has emptied out and disappeared (free hexagon)");
         }
         drop(m);
-        // Guardar cada hora de juego.
+        // Save every game hour.
         if now % HOUR == 0 {
             if let Some(p) = &save_path {
-                let _m = medir(M::ServidorGuardar);
+                let _m = measure(M::ServerSave);
                 save_world(&world, &acc, p);
             }
         }
-        drop(ciclo);
-        if metrics::ACTIVAS {
-            let usado = ciclo_t0.elapsed().as_secs_f64();
-            metrics::fijar(
-                "sim_ciclo_uso_presupuesto",
-                "Fracción del tiempo real de un paso que se va en simularlo (más de 1: la simulación no da abasto).",
+        drop(cycle);
+        if metrics::ENABLED {
+            let used = cycle_t0.elapsed().as_secs_f64();
+            metrics::set(
+                "sim_cycle_budget_usage",
+                "Fraction of a step's real time spent simulating it (over 1: the simulation can't keep up).",
                 String::new(),
-                usado / step_real.as_secs_f64(),
+                used / step_real.as_secs_f64(),
             );
-            metrics::fijar(
-                "sim_reloj_juego_segundos",
-                "Reloj del mundo (segundos de juego).",
+            metrics::set(
+                "sim_game_clock_seconds",
+                "World clock (game seconds).",
                 String::new(),
                 now as f64,
             );
-            metrics::fijar(
-                "sim_clientes_conectados",
-                "Clientes conectados por WebSocket.",
+            metrics::set(
+                "sim_connected_clients",
+                "Clients connected over WebSocket.",
                 String::new(),
                 sh.tx.receiver_count() as f64,
             );
-            metrics::volcar();
+            metrics::flush();
         }
         if n % 60 == 0 {
             println!(
-                "{} · {} clientes conectados",
+                "{} · {} clients connected",
                 fmt(now),
                 sh.tx.receiver_count()
             );
         }
         n += 1;
         next += step_real;
-        // Mientras llega el siguiente paso, atender órdenes de los jugadores. Se aplican
-        // entre pasos, así que la simulación sigue siendo determinista.
+        // Until the next step is due, handle player orders. They are applied
+        // between steps, so the simulation stays deterministic.
         loop {
             let now_i = Instant::now();
             if next <= now_i {
-                if metrics::ACTIVAS {
-                    metrics::fijar(
-                        "sim_ciclo_retraso_segundos",
-                        "Cuánto tarde empieza el paso respecto a su hora (0 si va a tiempo).",
+                if metrics::ENABLED {
+                    metrics::set(
+                        "sim_cycle_delay_seconds",
+                        "How late the step starts compared to its due time (0 if on time).",
                         String::new(),
                         (now_i - next).as_secs_f64(),
                     );
                     if now_i - next > step_real {
-                        metrics::sumar(
-                            "sim_ciclo_pasos_tarde_total",
-                            "Pasos que empezaron más de un paso tarde (se perdió tiempo real).",
+                        metrics::add(
+                            "sim_cycle_late_steps_total",
+                            "Steps that started more than one step late (real time was lost).",
                             String::new(),
                             1.0,
                         );
                     }
                 }
                 if now_i - next > step_real {
-                    next = now_i; // vamos tarde: no acumular retraso
+                    next = now_i; // we are late: don't accumulate delay
                 }
                 break;
             }
             match orders.recv_timeout(next - now_i) {
                 Ok(o) => {
-                    let orden = medir(M::ServidorOrden);
+                    let command = measure(M::ServerCommand);
                     let r = match o.req {
                         Request::Order { hex, order, player } => Answer::result(
                             acc.check_owner(player, hex)
                                 .inspect(|_| acc.touch(player.unwrap(), world.now))
                                 .and_then(|_| match to_core(&order) {
                                     Some(core) => world.order(hex, core),
-                                    None => Err("Orden no válida".into()),
+                                    None => Err("Invalid order".into()),
                                 }),
                         ),
                         Request::Found { cell, player } => Answer::result(found(
@@ -779,7 +805,7 @@ fn simulate(
                         }
                         Request::Register { name } => match acc.register(&name, world.now) {
                             Ok(id) => {
-                                println!("Jugador nuevo: {}", acc.player(id).name);
+                                println!("New player: {}", acc.player(id).name);
                                 account(&acc, id)
                             }
                             Err(e) => Answer::result(Err(e)),
@@ -788,7 +814,7 @@ fn simulate(
                             Some(id) => account(&acc, id),
                             None => Answer {
                                 msg: ServerMsg::LoginFailed {
-                                    message: "Tu cuenta no existe en este mundo".into(),
+                                    message: "Your account does not exist in this world".into(),
                                 },
                                 player: None,
                             },
@@ -800,8 +826,8 @@ fn simulate(
                             std::process::exit(0);
                         }
                     };
-                    drop(orden);
-                    metrics::volcar();
+                    drop(command);
+                    metrics::flush();
                     let _ = o.reply.send(r);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -811,62 +837,62 @@ fn simulate(
     }
 }
 
-/// Indicadores por ciudad para Prometheus (solo con métricas).
-fn publicar_ciudades(world: &World, rep: &[sim_core::world::CityReport]) {
+/// Per-city indicators for Prometheus (only with metrics).
+fn publish_cities(world: &World, rep: &[sim_core::world::CityReport]) {
     for r in rep {
         let lab = || {
             format!(
-                "hex=\"{}\",ciudad=\"{}\"",
+                "hex=\"{}\",city=\"{}\"",
                 r.hex,
-                metrics::etiqueta(&world.planet.city_name(world.cells[r.hex as usize]))
+                metrics::label(&world.planet.city_name(world.cells[r.hex as usize]))
             )
         };
-        metrics::fijar(
-            "sim_ciudad_residentes",
-            "Vecinos empadronados en la ciudad.",
+        metrics::set(
+            "sim_city_residents",
+            "Residents registered in the city.",
             lab(),
             r.residents as f64,
         );
-        metrics::fijar(
-            "sim_ciudad_presentes",
-            "Personas que están ahora en la ciudad (vecinos y visitantes).",
+        metrics::set(
+            "sim_city_present",
+            "People currently in the city (residents and visitors).",
             lab(),
             r.present as f64,
         );
-        metrics::fijar(
-            "sim_ciudad_visitantes",
-            "Visitantes de otras ciudades.",
+        metrics::set(
+            "sim_city_visitors",
+            "Visitors from other cities.",
             lab(),
             r.visitors as f64,
         );
-        metrics::contador(
-            "sim_ciudad_eventos_total",
-            "Eventos de ciudadanos atendidos en la ciudad.",
+        metrics::counter(
+            "sim_city_events_total",
+            "Citizen events handled in the city.",
             lab(),
             r.stats.events as f64,
         );
-        metrics::contador(
-            "sim_ciudad_viajes_total",
-            "Viajes calculados dentro de la ciudad.",
+        metrics::counter(
+            "sim_city_trips_total",
+            "Trips computed inside the city.",
             lab(),
             r.stats.trips as f64,
         );
-        metrics::fijar(
-            "sim_ciudad_worker",
-            "Worker que simula la ciudad.",
+        metrics::set(
+            "sim_city_worker",
+            "Worker that simulates the city.",
             lab(),
             world.directory[&r.hex].0 as f64,
         );
-        metrics::fijar(
-            "sim_ciudad_congestion_media_segundos",
-            "Tiempo medio de refrescar la congestión (CCH) en la ciudad.",
+        metrics::set(
+            "sim_city_congestion_mean_seconds",
+            "Mean time to refresh congestion (CCH) in the city.",
             lab(),
             r.cch_refresh_avg.as_secs_f64(),
         );
     }
 }
 
-/// Datos de la cuenta, para quien acaba de entrar.
+/// Account data, for whoever just logged in.
 fn account(acc: &Accounts, id: usize) -> Answer {
     let p = acc.player(id);
     Answer {
@@ -879,7 +905,7 @@ fn account(acc: &Accounts, id: usize) -> Answer {
     }
 }
 
-/// Un jugador se queda una ciudad sin dueño.
+/// A player claims a city without an owner.
 fn claim(
     world: &World,
     acc: &mut Accounts,
@@ -887,26 +913,29 @@ fn claim(
     hex: u32,
     player: Option<usize>,
 ) -> Result<String, String> {
-    let id = player.ok_or("Entra con tu nombre para quedarte una ciudad")?;
+    let id = player.ok_or("Enter your name to claim a city")?;
     if world.cell_of(hex).is_none() {
-        return Err("Esa ciudad no existe".into());
+        return Err("That city does not exist".into());
     }
     if world.abandoned.contains(&hex) {
-        return Err("Esta ciudad está abandonada: sus vecinos se están yendo".into());
+        return Err("This city is abandoned: its residents are leaving".into());
     }
     if let Some(o) = acc.owner(hex) {
-        return Err(format!("Esta ciudad ya es de {}", acc.player(o).name));
+        return Err(format!(
+            "This city already belongs to {}",
+            acc.player(o).name
+        ));
     }
     acc.can_take(id)?;
     acc.give(id, hex);
     let owner = acc.player(id).name.clone();
     set_owner(sh, hex, owner.clone());
     let name = world.planet.city_name(world.cells[hex as usize]);
-    println!("{owner} gobierna ahora {name}");
-    Ok(format!("{name} es tuya"))
+    println!("{owner} now runs {name}");
+    Ok(format!("{name} is yours"))
 }
 
-/// Cambia el dueño de una ciudad en el saludo y se lo dice a todos.
+/// Changes a city's owner in the greeting and tells everyone.
 fn set_owner(sh: &Shared, hex: u32, owner: String) {
     if let ServerMsg::Hello { cities, .. } = &mut *sh.hello.lock().unwrap() {
         if let Some(c) = cities.iter_mut().find(|c| c.hex == hex) {
@@ -919,7 +948,7 @@ fn set_owner(sh: &Shared, hex: u32, owner: String) {
     )));
 }
 
-/// Funda una ciudad y la anuncia a todos.
+/// Founds a city and announces it to everyone.
 fn found(
     world: &mut World,
     acc: &mut Accounts,
@@ -928,7 +957,7 @@ fn found(
     cell: u64,
     player: Option<usize>,
 ) -> Result<String, String> {
-    let id = player.ok_or("Entra con tu nombre para fundar una ciudad")?;
+    let id = player.ok_or("Enter your name to found a city")?;
     acc.can_take(id)?;
     let hex = world.found_city(cell)?;
     acc.give(id, hex);
@@ -951,8 +980,8 @@ fn found(
         None,
         encode(&ServerMsg::CityFounded { city: info }),
     )));
-    println!("Ciudad fundada: {name} (hexágono {cell:x})");
-    Ok(format!("{name} fundada"))
+    println!("City founded: {name} (hexagon {cell:x})");
+    Ok(format!("{name} founded"))
 }
 
 async fn ws_handler(ws: WebSocketUpgrade, State(sh): State<Arc<Shared>>) -> impl IntoResponse {
@@ -970,7 +999,7 @@ async fn client(mut socket: WebSocket, sh: Arc<Shared>) {
         let _ = socket.send(Message::Binary(b.into())).await;
     }
     let mut watching: Option<u32> = None;
-    // Cuenta con la que ha entrado este cliente (None: solo mira).
+    // Account this client is logged into (None: only watching).
     let mut player: Option<usize> = None;
     loop {
         tokio::select! {
@@ -989,7 +1018,7 @@ async fn client(mut socket: WebSocket, sh: Arc<Shared>) {
                     if let Some(req) = req {
                         let (reply, rrx) = tokio::sync::oneshot::channel();
                         let _ = sh.orders.lock().unwrap().send(PendingOrder { req, reply });
-                        let a = rrx.await.unwrap_or_else(|_| Answer::result(Err("El servidor no responde".into())));
+                        let a = rrx.await.unwrap_or_else(|_| Answer::result(Err("The server is not responding".into())));
                         if a.player.is_some() {
                             player = a.player;
                         }

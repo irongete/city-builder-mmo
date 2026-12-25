@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/sim-core", "crates/bench", "crates/protocol", "crates/server", "crates/client", "crates/client3d"]
-# El cliente se compila a wasm con scripts/build-client.sh; no hace falta en la compilación normal.
+# The client is compiled to wasm with scripts/build-client.sh; the normal build does not need it.
 default-members = ["crates/sim-core", "crates/bench", "crates/protocol", "crates/server"]
 
 [workspace.package]
@@ -17,7 +17,7 @@ lto = "thin"
 debug = 0
 opt-level = "s"
 
-# Perfil para los clientes web (wasm): sin información de depuración y optimizado en tamaño.
+# Profile for the web clients (wasm): no debug information and optimized for size.
 [profile.web]
 inherits = "release"
 debug = 0

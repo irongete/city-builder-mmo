@@ -1,8 +1,8 @@
-//! Cliente web (Rust → wasm). Réplica de solo lectura de la ciudad que se mira:
-//! recibe el plano y los viajes del servidor y anima a los ciudadanos interpolando su
-//! ruta, sin que el servidor tenga que enviar posiciones fotograma a fotograma.
+//! Web client (Rust → wasm). Read-only replica of the city being watched:
+//! it receives the layout and trips from the server and animates citizens by interpolating
+//! their route, so the server does not have to send positions frame by frame.
 //!
-//! Dibujo con Canvas 2D por ahora; el diseño prevé wgpu más adelante.
+//! Drawn with Canvas 2D for now; the design plans for wgpu later.
 
 use protocol::{decode, encode, kind, CityInfo, CityStats, ClientMsg, Edge, Lot, ServerMsg, Trip};
 use std::cell::RefCell;
@@ -16,7 +16,7 @@ use web_sys::{
 };
 
 const KIND_COLORS: [&str; 4] = ["#3f8f5a", "#3b82c4", "#7d8590", "#d4a72c"];
-const KIND_NAMES: [&str; 4] = ["Viviendas", "Comercio", "Oficinas e industria", "Colegios"];
+const KIND_NAMES: [&str; 4] = ["Homes", "Shops", "Offices and industry", "Schools"];
 const DOT_COLORS: [&str; 6] = [
     "#ffd166", "#ef476f", "#f8f9fa", "#06d6a0", "#ff9f1c", "#c77dff",
 ];
@@ -72,7 +72,7 @@ fn fmt_time(t: f64) -> String {
     let t = t.max(0.0) as u64;
     let s = t % 86_400;
     format!(
-        "Día {} · {:02}:{:02}",
+        "Day {} · {:02}:{:02}",
         t / 86_400 + 1,
         s / 3600,
         (s % 3600) / 60
@@ -84,7 +84,7 @@ fn thousands(v: i64) -> String {
     let mut out = String::new();
     for (i, ch) in s.chars().enumerate() {
         if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push('.');
+            out.push(',');
         }
         out.push(ch);
     }
@@ -98,7 +98,7 @@ fn thousands(v: i64) -> String {
 impl App {
     fn game_time(&self) -> f64 {
         let ahead = (now_ms() - self.clock_at_ms) / 1000.0 * self.speed;
-        // No adelantarse más de un paso y medio al último reloj del servidor.
+        // Don't run more than a step and a half ahead of the last server clock.
         self.server_time + ahead.clamp(0.0, 90.0)
     }
 
@@ -123,7 +123,7 @@ impl App {
                 "city"
             };
             html.push_str(&format!(
-                "<button class='{}' data-hex='{}'>{}<small>{} hab.</small></button>",
+                "<button class='{}' data-hex='{}'>{}<small>Pop. {}</small></button>",
                 cls,
                 c.hex,
                 c.name.replace('<', "&lt;"),
@@ -204,7 +204,7 @@ impl App {
                 self.clock_at_ms = now_ms();
             }
             ServerMsg::Stats { cities } => self.stats = cities,
-            // La vista 2D solo mira: no usa cuentas.
+            // The 2D view only watches: it does not use accounts.
             ServerMsg::OrderResult { .. }
             | ServerMsg::Account { .. }
             | ServerMsg::LoginFailed { .. }
@@ -222,7 +222,7 @@ impl App {
 
     fn fit(&mut self, l: &Layout) {
         let (cw, ch) = (self.canvas.width() as f64, self.canvas.height() as f64);
-        // Encuadre: lo construido (cruces) con margen, o todo el terreno si no hay nada.
+        // Framing: what is built (junctions) with a margin, or all the land if there is nothing.
         let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
         for p in &l.nodes {
             x0 = x0.min(p[0] as f64);
@@ -235,7 +235,7 @@ impl App {
         }
         let m = 150.0;
         let (x0, y0, x1, y1) = (x0 - m, y0 - m, x1 + m, y1 + m);
-        // `scale` = píxeles por metro.
+        // `scale` = pixels per meter.
         self.scale = (cw / (x1 - x0)).min(ch / (y1 - y0)) * 0.92;
         self.cam_x = (cw - (x1 + x0) * self.scale) / 2.0;
         self.cam_y = (ch - (y1 + y0) * self.scale) / 2.0;
@@ -243,7 +243,7 @@ impl App {
     }
 
     fn frame(&mut self) {
-        // Ajustar el lienzo a la ventana.
+        // Fit the canvas to the window.
         let win = window();
         let dpr = win.device_pixel_ratio();
         let w = (win.inner_width().unwrap().as_f64().unwrap() * dpr) as u32;
@@ -271,14 +271,14 @@ impl App {
         let pm = |p: [f32; 2]| -> (f64, f64) { (ox + p[0] as f64 * s, oy + p[1] as f64 * s) };
         let px = |n: u32| -> (f64, f64) { pm(l.nodes[n as usize]) };
 
-        // Terreno de la ciudad.
+        // City land.
         ctx.set_fill_style_str("#111821");
         ctx.fill_rect(ox, oy, l.size as f64 * s, l.size as f64 * s);
         ctx.set_stroke_style_str("#2a3440");
         ctx.set_line_width(1.0);
         ctx.stroke_rect(ox, oy, l.size as f64 * s, l.size as f64 * s);
 
-        // Calles: curvas Bézier cuadráticas.
+        // Streets: quadratic Bézier curves.
         for pass in 0..2u8 {
             ctx.set_stroke_style_str(if pass == 1 { "#5b6472" } else { "#38404b" });
             ctx.set_line_width(if pass == 1 { 16.0 * s } else { 10.0 * s }.max(1.0));
@@ -293,7 +293,7 @@ impl App {
             ctx.stroke();
         }
 
-        // Solares y edificios, girados hacia su calle.
+        // Lots and buildings, rotated towards their street.
         let half = 8.0 * s;
         for lot in &l.lots {
             let k = lot.kind & !kind::FLAGS;
@@ -319,7 +319,7 @@ impl App {
             ctx.restore();
         }
 
-        // Punto de paso hacia otras ciudades.
+        // Gateway to other cities.
         let (gx, gy) = pm(l.lots[l.gateway as usize].pos);
         ctx.set_stroke_style_str("#ff5ccf");
         ctx.set_line_width(2.0 * dpr);
@@ -329,13 +329,9 @@ impl App {
         ctx.stroke();
         ctx.set_fill_style_str("#ff5ccf");
         ctx.set_font(&format!("{}px system-ui, sans-serif", (12.0 * dpr) as u32));
-        let _ = ctx.fill_text(
-            "salida a otras ciudades",
-            gx + r + 4.0 * dpr,
-            gy + 4.0 * dpr,
-        );
+        let _ = ctx.fill_text("road to other cities", gx + r + 4.0 * dpr, gy + 4.0 * dpr);
 
-        // Ciudadanos en movimiento: posición interpolada sobre su ruta.
+        // Moving citizens: position interpolated along their route.
         self.trips.retain(|tr| (tr.arrive as f64) > t);
         let dot = (6.0 * s).clamp(1.5 * dpr, 5.0 * dpr);
         let mut moving = 0;
@@ -372,24 +368,24 @@ impl App {
         self.last_hud_ms = now;
         let mut html = format!("<div class='time'>{}</div>", fmt_time(t));
         html.push_str(&format!(
-            "<div class='speed'>×{} tiempo real</div>",
+            "<div class='speed'>×{} real time</div>",
             self.speed
         ));
         if let Some(st) = self.stats.iter().find(|c| Some(c.hex) == self.watching) {
             html.push_str(&format!(
                 "<table>\
-                 <tr><td>Habitantes</td><td>{}</td></tr>\
-                 <tr><td>Viviendas libres</td><td>{}</td></tr>\
-                 <tr><td>Puestos de trabajo libres</td><td>{}</td></tr>\
-                 <tr><td>Plazas de colegio libres</td><td>{}</td></tr>\
-                 <tr><td>Inmigrantes llegados</td><td>{}</td></tr>\
-                 <tr><td>En la ciudad ahora</td><td>{}</td></tr>\
-                 <tr><td>Visitantes de otras ciudades</td><td>{}</td></tr>\
-                 <tr><td>Vecinos fuera (trabajo, turismo)</td><td>{}</td></tr>\
-                 <tr><td>Moviéndose en pantalla</td><td>{}</td></tr>\
-                 <tr><td>Tesorería</td><td>{} €</td></tr>\
-                 <tr><td>Ventas en comercios</td><td>{} €</td></tr>\
-                 <tr><td>Simulada en el worker</td><td>{}</td></tr>\
+                 <tr><td>Population</td><td>{}</td></tr>\
+                 <tr><td>Vacant homes</td><td>{}</td></tr>\
+                 <tr><td>Job openings</td><td>{}</td></tr>\
+                 <tr><td>Free school places</td><td>{}</td></tr>\
+                 <tr><td>Immigrants arrived</td><td>{}</td></tr>\
+                 <tr><td>In the city now</td><td>{}</td></tr>\
+                 <tr><td>Visitors from other cities</td><td>{}</td></tr>\
+                 <tr><td>Residents away (work, tourism)</td><td>{}</td></tr>\
+                 <tr><td>Moving on screen</td><td>{}</td></tr>\
+                 <tr><td>Treasury</td><td>€{}</td></tr>\
+                 <tr><td>Shop sales</td><td>€{}</td></tr>\
+                 <tr><td>Simulated on worker</td><td>{}</td></tr>\
                  </table>",
                 thousands(st.residents as i64),
                 thousands(st.free_homes as i64),
@@ -430,7 +426,7 @@ pub fn start() -> Result<(), JsValue> {
     } else {
         "ws"
     };
-    // Relativo a la página, para poder publicar el juego bajo una subruta.
+    // Relative to the page, so the game can be published under a subpath.
     let path = loc.pathname()?;
     let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
     let ws = WebSocket::new(&format!("{}://{}{}/ws", proto, loc.host()?, dir))?;
@@ -474,12 +470,12 @@ pub fn start() -> Result<(), JsValue> {
     {
         let hud = app.borrow().hud.clone();
         let cb = Closure::<dyn FnMut()>::new(move || {
-            hud.set_inner_html("<div class='time'>Conexión perdida con el servidor</div>");
+            hud.set_inner_html("<div class='time'>Lost connection to the server</div>");
         });
         ws.set_onclose(Some(cb.as_ref().unchecked_ref()));
         cb.forget();
     }
-    // Botones de ciudad (delegación de eventos).
+    // City buttons (event delegation).
     {
         let app = app.clone();
         let cb = Closure::<dyn FnMut(MouseEvent)>::new(move |e: MouseEvent| {
@@ -497,7 +493,7 @@ pub fn start() -> Result<(), JsValue> {
         cities_el.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())?;
         cb.forget();
     }
-    // Arrastrar para mover, rueda para hacer zoom.
+    // Drag to move, wheel to zoom.
     {
         let app = app.clone();
         let cb = Closure::<dyn FnMut(MouseEvent)>::new(move |e: MouseEvent| {
@@ -547,7 +543,7 @@ pub fn start() -> Result<(), JsValue> {
         cb.forget();
     }
 
-    // Bucle de dibujo.
+    // Drawing loop.
     let f: Rc<RefCell<Option<Closure<dyn FnMut()>>>> = Rc::new(RefCell::new(None));
     let g = f.clone();
     *g.borrow_mut() = Some(Closure::new(move || {

@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>City Builder MMO · vista 2D (depuración)</title>
+<title>City Builder MMO · 2D view (debug)</title>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1117; color: #e6edf3;
     font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -30,9 +30,9 @@
 </head>
 <body>
 <canvas id="map"></canvas>
-<div id="hud" class="panel"><div class="time">Conectando…</div></div>
+<div id="hud" class="panel"><div class="time">Connecting…</div></div>
 <div id="cities" class="panel"></div>
-<div id="help" class="panel">Arrastra para moverte · rueda para hacer zoom · cada punto es un ciudadano real de camino a algún sitio</div>
+<div id="help" class="panel">Drag to move · wheel to zoom · each dot is a real citizen on their way somewhere</div>
 <script type="module">
   import init from "./pkg/client.js";
   init();

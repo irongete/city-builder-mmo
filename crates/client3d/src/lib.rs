@@ -1,9 +1,9 @@
-//! Cliente 3D (Rust → wasm con Bevy). Réplica de la ciudad que se mira: recibe del
-//! servidor el plano (cruces, calles curvas, solares) y los viajes, y los dibuja en 3D.
-//! Las herramientas de construcción solo envían órdenes: el servidor decide.
+//! 3D client (Rust → wasm with Bevy). Replica of the city being watched: it receives
+//! the layout (junctions, curved streets, lots) and the trips from the server and draws them in 3D.
+//! The building tools only send orders: the server decides.
 //!
-//! Todo el arte sale de `web/assets/catalog.json` (ver `catalog.rs`) y la interfaz es
-//! HTML + `web/theme.css`, así que se puede cambiar sin tocar este código.
+//! All the art comes from `web/assets/catalog.json` (see `catalog.rs`) and the interface is
+//! HTML + `web/theme.css`, so it can be changed without touching this code.
 
 mod catalog;
 mod geom;
@@ -64,13 +64,13 @@ pub fn start() -> Result<(), JsValue> {
 }
 
 // ---------------------------------------------------------------------------
-// Estado
+// State
 // ---------------------------------------------------------------------------
 
 #[derive(Resource)]
 struct Art(Catalog);
 
-/// Piezas del catálogo que se esperan para redibujar la ciudad.
+/// Catalog pieces we are waiting for before redrawing the city.
 #[derive(Resource, Default)]
 struct WaitingAssets(Vec<UntypedHandle>);
 
@@ -80,18 +80,18 @@ struct LayoutData {
     nodes: Vec<V2>,
     edges: Vec<Edge>,
     lots: Vec<Lot>,
-    /// (cruce, cruce) → (tramo, al revés)
+    /// (junction, junction) → (segment, reversed)
     edge_of: HashMap<(u32, u32), (usize, bool)>,
     edge_len: Vec<f32>,
     neighbors: Vec<u32>,
-    /// Carretera hacia las ciudades vecinas: de la entrada hacia fuera del terreno.
+    /// Highway to the neighboring cities: from the entrance out of the land.
     highway: Option<(V2, V2)>,
     version: u32,
     terrain: Terrain,
-    /// Perfil de altura de cada tramo (y el de la carretera entre ciudades).
+    /// Height profile of each segment (and of the intercity highway).
     profiles: Vec<Profile>,
     hw_profile: Option<Profile>,
-    /// Altura de cada cruce (la más alta de los tramos que llegan).
+    /// Height of each junction (the highest of the segments that reach it).
     node_elev: Vec<f32>,
 }
 
@@ -127,7 +127,7 @@ impl LayoutData {
         l
     }
 
-    /// Datos que se calculan a partir del plano (al recibirlo o al aplicar cambios).
+    /// Data computed from the layout (when it arrives or when changes are applied).
     fn derive(&mut self) {
         self.edge_of.clear();
         self.edge_len.clear();
@@ -172,8 +172,8 @@ impl LayoutData {
         }
     }
 
-    /// Altura del suelo donde se apoya un edificio (la más baja de sus esquinas, para que
-    /// no quede flotando).
+    /// Ground height where a building rests (the lowest of its corners, so it
+    /// does not float).
     fn lot_ground(&self, p: V2) -> f32 {
         [
             (-8.0, -8.0),
@@ -188,7 +188,7 @@ impl LayoutData {
     }
 }
 
-/// Pone `x` en la posición `i`, alargando la lista si hace falta.
+/// Puts `x` at position `i`, extending the list if needed.
 fn set_at<T: Clone>(v: &mut Vec<T>, i: u32, x: T) {
     let i = i as usize;
     if i >= v.len() {
@@ -197,7 +197,7 @@ fn set_at<T: Clone>(v: &mut Vec<T>, i: u32, x: T) {
     v[i] = x;
 }
 
-/// Largo de la carretera entre ciudades que se dibuja fuera del terreno (m).
+/// Length of the intercity highway drawn outside the land (m).
 const HIGHWAY_M: f32 = 1200.0;
 
 fn highway_of(size: f32, gateway: u32, lots: &[Lot], neighbors: &[u32]) -> Option<(V2, V2)> {
@@ -213,7 +213,7 @@ fn highway_of(size: f32, gateway: u32, lots: &[Lot], neighbors: &[u32]) -> Optio
 #[derive(Resource, Default)]
 struct View {
     hex: Option<u32>,
-    /// Impuestos recién pedidos (renta, ventas, cuándo), hasta que el servidor los confirme.
+    /// Taxes just requested (income, sales, when), until the server confirms them.
     tax_sent: Option<(u8, u8, u8, f64)>,
     layout: Option<LayoutData>,
     dirty: bool,
@@ -222,16 +222,16 @@ struct View {
     clock_at_ms: f64,
     speed: f64,
     stats: Vec<CityStats>,
-    /// (id, habitantes, nombre)
+    /// (id, population, name)
     cities: Vec<(u32, u32, String)>,
     toast_until: f64,
     last_hud: f64,
-    /// Tu cuenta: nombre y ciudades que gobiernas (None: solo miras).
+    /// Your account: name and cities you run (None: only watching).
     me: Option<String>,
     my_cities: Vec<u32>,
-    /// Dueño de cada ciudad (vacío: sin dueño).
+    /// Owner of each city (empty: no owner).
     owners: std::collections::HashMap<u32, String>,
-    /// Lo último puesto en el panel del dueño, para no reescribirlo sin cambios.
+    /// Last content of the owner panel, so it is not rewritten without changes.
     owner_panel: String,
 }
 
@@ -240,7 +240,7 @@ impl View {
         let ahead = (web::now_ms() - self.clock_at_ms) / 1000.0 * self.speed;
         self.server_time + ahead.clamp(0.0, 90.0)
     }
-    /// ¿Puedes construir en la ciudad que miras?
+    /// Can you build in the city you are watching?
     fn can_build(&self) -> bool {
         self.hex.is_some_and(|h| self.my_cities.contains(&h))
     }
@@ -249,7 +249,7 @@ impl View {
     }
 }
 
-/// Cámara tipo city builder: gira alrededor de un punto del suelo.
+/// City-builder camera: orbits around a point on the ground.
 #[derive(Resource)]
 struct Rig {
     focus: Vec2,
@@ -283,7 +283,7 @@ enum Tool {
     Demolish,
 }
 
-/// Lado de manzana de la herramienta de rejilla (m).
+/// Block side of the grid tool (m).
 const GRID_STEP: f32 = 96.0;
 
 impl Tool {
@@ -330,9 +330,9 @@ impl Tool {
 #[derive(Resource, Default)]
 struct ToolState {
     tool: Tool,
-    /// Puntos ya fijados de la calle en curso (inicio, y control si es curva).
+    /// Points already set for the current street (start, and control if it is a curve).
     points: Vec<V2>,
-    /// Solares ya pedidos en este trazo de pintura de zona.
+    /// Lots already requested in this zone-painting stroke.
     painted: HashSet<u32>,
 }
 
@@ -345,20 +345,20 @@ struct Car;
 
 #[derive(Resource, Default)]
 struct Cars {
-    /// Coches y camiones (cada uno con su forma del catálogo), por `Trip::vehicle`.
+    /// Cars and trucks (each with its catalog shape), by `Trip::vehicle`.
     pools: [Vec<Entity>; 2],
-    /// Formas ya creadas de cada tipo, para no rehacer mallas por cada vehículo.
+    /// Shapes already created for each type, so meshes are not rebuilt per vehicle.
     models: [Vec<Shape>; 2],
 }
 
 // ---------------------------------------------------------------------------
-// Arranque
+// Startup
 // ---------------------------------------------------------------------------
 
 fn setup(mut commands: Commands) {
     commands.spawn((
         Camera3d::default(),
-        // Plano cercano a 1 m: más precisión de profundidad para capas finas (calles).
+        // Near plane at 1 m: more depth precision for thin layers (streets).
         Projection::Perspective(PerspectiveProjection {
             near: 1.0,
             far: 60_000.0,
@@ -393,9 +393,9 @@ fn load_catalog(mut commands: Commands, art: Option<Res<Art>>, mut view: ResMut<
         let cat = catalog::parse(&text).unwrap_or_else(|e| {
             web::set_html(
                 "status",
-                &format!("catalog.json no es válido ({e}); uso el de reserva"),
+                &format!("catalog.json is not valid ({e}); using the built-in one"),
             );
-            catalog::parse(catalog::DEFAULT).expect("catálogo de reserva")
+            catalog::parse(catalog::DEFAULT).expect("fallback catalog")
         });
         commands.insert_resource(Art(cat));
         view.dirty = true;
@@ -404,7 +404,7 @@ fn load_catalog(mut commands: Commands, art: Option<Res<Art>>, mut view: ResMut<
 }
 
 // ---------------------------------------------------------------------------
-// Red
+// Network
 // ---------------------------------------------------------------------------
 
 fn network(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut globe: ResMut<Globe>) {
@@ -421,7 +421,7 @@ fn network(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut globe: ResMu
                     .map(|c| (c.hex, c.population, c.name.clone()))
                     .collect();
                 view.owners = cities.iter().map(|c| (c.hex, c.owner.clone())).collect();
-                // Volver a entrar con la cuenta de la última vez.
+                // Log back in with the account from last time.
                 if let Some(token) = web::stored(TOKEN_KEY) {
                     web::send(&ClientMsg::Login { token });
                 }
@@ -484,7 +484,7 @@ fn network(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut globe: ResMu
                         l.derive();
                         view.dirty = true;
                     }
-                    // Nos falta algún cambio: pedir el plano entero.
+                    // We are missing a change: ask for the full layout.
                     _ => web::send(&ClientMsg::Watch { hex }),
                 }
             }
@@ -516,7 +516,7 @@ fn network(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut globe: ResMu
                 if view.me.as_deref() == Some(city.owner.as_str()) {
                     view.my_cities.push(city.hex);
                 }
-                // Si la hemos fundado nosotros, entramos en ella.
+                // If we founded it, we enter it.
                 if globe.pending_found == Some(city.cell) {
                     globe.pending_found = None;
                     globe.enter_request = Some(city.hex);
@@ -532,7 +532,7 @@ fn network(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut globe: ResMu
             } => {
                 let first = view.me.is_none();
                 web::store(TOKEN_KEY, Some(&token));
-                // Al entrar, ir a tu ciudad.
+                // On login, go to your city.
                 if first && !globe.on {
                     if let Some(&h) = cities.first() {
                         if view.hex != Some(h) {
@@ -577,16 +577,14 @@ fn network(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut globe: ResMu
                 toast(
                     &mut view,
                     true,
-                    &format!(
-                        "{name} se ha quedado vacía y ha desaparecido: su hexágono está libre"
-                    ),
+                    &format!("{name} has emptied out and disappeared: its hexagon is free"),
                 );
             }
         }
     }
 }
 
-/// Clave de la cuenta en el almacenamiento del navegador.
+/// Account key in the browser storage.
 const TOKEN_KEY: &str = "cbmmo-token";
 
 fn toast(view: &mut View, ok: bool, message: &str) {
@@ -599,8 +597,8 @@ fn toast(view: &mut View, ok: bool, message: &str) {
     view.toast_until = web::now_ms() + 3500.0;
 }
 
-/// Panel de la cuenta y del dueño de la ciudad que miras; sin permiso para construir,
-/// la barra solo deja mirar (lo decide `theme.css` con la clase `readonly`).
+/// Panel for the account and the owner of the city being watched; without permission to
+/// build, the toolbar only lets you look (`theme.css` decides via the `readonly` class).
 fn account_ui(mut view: ResMut<View>, mut tool: ResMut<ToolState>, globe: Res<Globe>) {
     let can = view.can_build();
     web::body_class("readonly", !can);
@@ -617,25 +615,25 @@ fn account_ui(mut view: ResMut<View>, mut tool: ResMut<ToolState>, globe: Res<Gl
         (_, None) => String::new(),
         _ if globe.on => String::new(),
         _ if abandoned => {
-            "Ciudad abandonada: su dueño dejó de jugar y los vecinos se mudan a las ciudades de al lado"
+            "Abandoned city: its owner stopped playing and the residents are moving to nearby cities"
                 .into()
         }
         _ if can => String::new(),
         (Some(_), Some(_)) if owner.is_empty() && view.my_cities.is_empty() => {
-            "Esta ciudad no tiene dueño. <button data-act='claim'>Quedármela</button>".into()
+            "This city has no owner. <button data-act='claim'>Claim it</button>".into()
         }
         (None, Some(_)) if owner.is_empty() => {
-            "Esta ciudad no tiene dueño: entra con tu nombre (arriba a la derecha) para quedártela"
+            "This city has no owner: enter your name (top right) to claim it"
                 .into()
         }
-        _ if owner.is_empty() => "Ciudad sin dueño · solo puedes mirar".into(),
-        _ => format!("Ciudad de <b>{}</b> · solo puedes mirar", esc(&owner)),
+        _ if owner.is_empty() => "City without an owner · view only".into(),
+        _ => format!("<b>{}</b>'s city · view only", esc(&owner)),
     };
     let account = match &me {
         Some(n) => format!("<span class='me'>{}</span>", esc(n)),
         None => "<form id='login'><input id='account-name' maxlength='20' \
-                 placeholder='Tu nombre' autocomplete='off'>\
-                 <button data-act='register'>Entrar</button></form>"
+                 placeholder='Your name' autocomplete='off'>\
+                 <button data-act='register'>Play</button></form>"
             .to_string(),
     };
     let key = format!("{html}|{account}");
@@ -679,7 +677,7 @@ fn render_city_buttons(view: &View) {
             Some(o) => format!(" · {}", esc(o)),
         };
         html.push_str(&format!(
-            "<button class='{cls}' data-hex='{hex}'>{}<small>{} hab.{owner}</small></button>",
+            "<button class='{cls}' data-hex='{hex}'>{}<small>Pop. {}{owner}</small></button>",
             esc(name),
             thousands(pop as i64)
         ));
@@ -713,7 +711,7 @@ fn ui_events(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut globe: Res
             "act" if v == "register" => {
                 let name = web::input_value("account-name");
                 if name.trim().is_empty() {
-                    toast(&mut view, false, "Escribe tu nombre");
+                    toast(&mut view, false, "Enter your name");
                 } else {
                     web::send(&ClientMsg::Register { name });
                 }
@@ -728,10 +726,10 @@ fn ui_events(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut globe: Res
                 web::set_visible("found", false);
             }
             "act" => {
-                // Botones de impuestos: +1 / −1 punto sobre lo que dice el servidor.
+                // Tax buttons: +1 / −1 point on top of what the server says.
                 if let (Some(hex), Some(st)) = (view.hex, view.my_stats()) {
-                    // Clics seguidos: se suma sobre lo último pedido, no sobre lo que aún
-                    // no ha llegado del servidor.
+                    // Consecutive clicks: add to the last request, not to what has not
+                    // arrived from the server yet.
                     let (mut income, mut sales, mut business) = match view.tax_sent {
                         Some((i, s, b, at)) if web::now_ms() - at < 3000.0 => (i, s, b),
                         _ => (st.income_tax_pct, st.sales_tax_pct, st.business_tax_pct),
@@ -754,9 +752,9 @@ fn ui_events(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut globe: Res
                         },
                     });
                     view.tax_sent = Some((income, sales, business, web::now_ms()));
-                    web::set_html("tax-income", &format!("{income} %"));
-                    web::set_html("tax-sales", &format!("{sales} %"));
-                    web::set_html("tax-business", &format!("{business} %"));
+                    web::set_html("tax-income", &format!("{income}%"));
+                    web::set_html("tax-sales", &format!("{sales}%"));
+                    web::set_html("tax-business", &format!("{business}%"));
                 }
             }
             _ => {}
@@ -768,7 +766,7 @@ fn ui_events(mut view: ResMut<View>, mut tool: ResMut<ToolState>, mut globe: Res
     }
 }
 
-/// Cambios entre la vista del planeta y la de una ciudad.
+/// Switching between the planet view and a city view.
 fn mode_switch(
     keys: Res<ButtonInput<KeyCode>>,
     mut view: ResMut<View>,
@@ -794,7 +792,7 @@ fn mode_switch(
             watch(&mut view, hex);
             rig.centered = false;
         }
-        // Al entrar desde el planeta, la cámara empieza lejos, como si bajara.
+        // When entering from the planet, the camera starts far away, as if descending.
         rig.dist = rig.dist.clamp(1500.0, 3000.0);
     }
 }
@@ -808,7 +806,7 @@ fn set_tool(tool: &mut ToolState, t: Tool) {
 }
 
 // ---------------------------------------------------------------------------
-// Construir la escena a partir del plano
+// Build the scene from the layout
 // ---------------------------------------------------------------------------
 
 fn color(c: &str, alpha: f32) -> Color {
@@ -816,8 +814,8 @@ fn color(c: &str, alpha: f32) -> Color {
     Color::srgba(r, g, b, alpha)
 }
 
-/// Material para superficies planas sobre el suelo (calles): por las dos caras.
-/// Material con imagen que se repite (para calzadas y aceras).
+/// Material for flat surfaces on the ground (streets): double sided.
+/// Material with a repeating image (for roads and sidewalks).
 fn textured_material(
     mats: &mut Assets<StandardMaterial>,
     assets: &AssetServer,
@@ -864,16 +862,16 @@ fn material(mats: &mut Assets<StandardMaterial>, c: &str, alpha: f32) -> Handle<
     })
 }
 
-/// Lo necesario para colocar una forma del catálogo muchas veces sin repetir recursos.
+/// What is needed to place a catalog shape many times without duplicating resources.
 enum Shape {
     Model(Handle<WorldAsset>, f32, f32),
     Solid(Handle<Mesh>, Handle<StandardMaterial>, f32),
 }
 
-// Una sola malla por variante. Los colores de vértice de Bevy son lineales.
+// A single mesh per variant. Bevy vertex colors are linear.
 fn painted(mut mesh: Mesh, tint: &str) -> Mesh {
     let rgba = color(tint, 1.0).to_linear().to_f32_array();
-    // Gradiente de sombra desde el pie de cada volumen hasta el alero.
+    // Shadow gradient from the foot of each volume up to the eaves.
     let mut colors = vec![rgba; mesh.count_vertices()];
     if let Some(bevy::mesh::VertexAttributeValues::Float32x3(points)) =
         mesh.attribute(Mesh::ATTRIBUTE_POSITION)
@@ -908,7 +906,7 @@ fn shape(
                 let [x, y, z] = part.offset;
                 let [a, b, c] = part.r#box;
                 let piece = if part.round {
-                    // Caras independientes para que las copas conserven sus facetas.
+                    // Independent faces so the treetops keep their facets.
                     let mut crown = Sphere::new(0.5).mesh().ico(0).unwrap();
                     crown.duplicate_vertices();
                     crown.compute_flat_normals();
@@ -937,16 +935,16 @@ fn shape(
                     .with_rotation(Quat::from_rotation_z(part.tilt_deg.to_radians()))
                     .with_scale(Vec3::new(a, b, c));
                 mesh.merge(&painted(piece.transformed_by(transform), &part.color))
-                    .expect("primitivas triangulares con normales y UV");
+                    .expect("triangle primitives with normals and UVs");
             }
             Shape::Solid(meshes.add(mesh), material(mats, "#ffffff", v.alpha), h)
         }
     }
 }
 
-/// Coloca una forma en el suelo, en (x, y) del plano, con la fachada mirando a `rot`.
+/// Places a shape on the ground, at layout (x, y), with the facade facing `rot`.
 fn place(commands: &mut Commands, s: &Shape, p: V2, y: f32, rot: f32, extra: impl Bundle) {
-    // Los modelos miran hacia +Z: girarlos para que +Z apunte a (cos rot, sin rot).
+    // Models face +Z: rotate them so +Z points to (cos rot, sin rot).
     let yaw = std::f32::consts::FRAC_PI_2 - rot;
     match s {
         Shape::Model(h, scale, yaw0) => {
@@ -972,8 +970,8 @@ fn place(commands: &mut Commands, s: &Shape, p: V2, y: f32, rot: f32, extra: imp
     }
 }
 
-/// Grupos decorativos en las inmediaciones de las calles. La cuadrícula sólo
-/// existe durante el redibujado y nunca interviene en la colocación de solares.
+/// Decorative groups near the streets. The grid only
+/// exists while redrawing and never affects lot placement.
 fn plant_groves(
     commands: &mut Commands,
     l: &LayoutData,
@@ -1064,12 +1062,12 @@ fn rebuild_city(
     gltf_mats: Res<Assets<bevy::gltf::GltfMaterial>>,
     globe: Res<Globe>,
 ) {
-    // Mirando el planeta no se redibuja la ciudad (queda pendiente para la vuelta).
+    // While looking at the planet the city is not redrawn (it stays pending until we return).
     if globe.on {
         return;
     }
     let Some(art) = art else { return };
-    // Piezas del catálogo que aún se están cargando: al llegar, se redibuja la ciudad.
+    // Catalog pieces still loading: when they arrive, the city is redrawn.
     if !waiting.0.is_empty()
         && waiting
             .0
@@ -1092,7 +1090,7 @@ fn rebuild_city(
         commands.entity(e).despawn();
     }
 
-    // Terreno de la ciudad y alrededores.
+    // City land and surroundings.
     let size = l.size;
     let rgba = |c: &str| {
         let (r, g, b) = rgb(c);
@@ -1100,7 +1098,7 @@ fn rebuild_city(
     };
     let tc = &cat.terrain;
     let colors = [rgba(&tc.sand_color), rgba(&tc.color), rgba(&tc.high_color)];
-    // El terreno de la ciudad con detalle y los alrededores más bastos.
+    // The city land in detail and the surroundings coarser.
     commands.spawn((
         Mesh3d(meshes.add(geom::terrain_mesh(&l.terrain, 0.0, size, 200, colors, None))),
         MeshMaterial3d(mats.add(StandardMaterial {
@@ -1142,7 +1140,7 @@ fn rebuild_city(
         ));
     }
 
-    // La carretera hacia las vecinas se dibuja como una avenida más, con dos cruces extra.
+    // The highway to the neighbors is drawn as one more avenue, with two extra junctions.
     let mut all_nodes = l.nodes.clone();
     let hw_edge = l.highway.map(|(a, b)| {
         let n = all_nodes.len() as u32;
@@ -1158,7 +1156,7 @@ fn rebuild_city(
     });
     let nodes = &all_nodes;
 
-    // Calles: aceras, calzada y línea central, como mallas a lo largo de cada curva.
+    // Streets: sidewalks, road and center line, as meshes along each curve.
     for (k, style) in [
         (0u8, cat.roads.get("local")),
         (1u8, cat.roads.get("avenue")),
@@ -1178,14 +1176,14 @@ fn rebuild_city(
         if edges.is_empty() {
             continue;
         }
-        // Pieza modelada del catálogo, si la hay y ya está cargada.
+        // Modelled piece from the catalog, if there is one and it is loaded.
         let mut modelled = false;
         if let Some(seg) = &style.segment {
             let h: Handle<Mesh> = assets.load(seg.mesh.clone());
             let src = meshes.get(&h).cloned();
             match src.and_then(|m| geom::deform_along(nodes, &edges, &profs, &m, seg.length_m)) {
                 Some(mesh) => {
-                    // El material del glTF se copia a uno estándar cuando ha cargado.
+                    // The glTF material is copied to a standard one once loaded.
                     let gm = (!seg.material.is_empty())
                         .then(|| assets.load::<bevy::gltf::GltfMaterial>(seg.material.clone()));
                     let mat = match gm.as_ref().and_then(|h| gltf_mats.get(h)) {
@@ -1250,7 +1248,7 @@ fn rebuild_city(
                 CityPart,
             ));
         }
-        // Decoración a lo largo de las aceras.
+        // Props along the sidewalks.
         for prop in &cat.street_props {
             if prop.on != "all" && prop.on != if k == 1 { "avenue" } else { "local" } {
                 continue;
@@ -1286,8 +1284,8 @@ fn rebuild_city(
             }
         }
     }
-    // Puentes: pilares cada 24 m donde la calle va en alto, del suelo (o del fondo del
-    // agua) al tablero.
+    // Bridges: pillars every 24 m where the street is raised, from the ground (or the
+    // bottom of the water) to the deck.
     let pillar = cat
         .bridge_pillar
         .as_ref()
@@ -1336,7 +1334,7 @@ fn rebuild_city(
         }
     }
 
-    // Cruces: un disco para tapar la unión de los tramos.
+    // Junctions: a disc to cover where the segments meet.
     let mut joint_w: HashMap<u32, f32> = HashMap::new();
     for e in l.edges.iter().filter(|e| e.kind != kind::DEAD_ROAD) {
         let w = cat
@@ -1379,7 +1377,7 @@ fn rebuild_city(
         }
     }
 
-    // Edificios y solares.
+    // Buildings and lots.
     let names = ["residential", "shop", "office", "school"];
     let mut variants: HashMap<&str, Vec<Shape>> = HashMap::new();
     for (name, list) in &cat.buildings {
@@ -1425,7 +1423,7 @@ fn rebuild_city(
             continue;
         }
         if lot.kind & kind::FIRE != 0 {
-            // Llamas: una forma del catálogo que envuelve el edificio.
+            // Flames: a catalog shape that wraps the building.
             place(&mut commands, &flames, p, ground, lot.rot, ());
         }
         let name = if k == kind::GATEWAY {
@@ -1444,10 +1442,10 @@ fn rebuild_city(
             names.get(k as usize).copied().unwrap_or("residential")
         };
         if let Some(v) = variants.get(name).filter(|v| !v.is_empty()) {
-            // Las parcelas miden 20 m. Alternar a lo largo de la calle sin
-            // depender del orden de construcción ni del índice del servidor.
-            // En diagonales descendentes x+z es constante. Usar la otra
-            // diagonal si la fachada apunta hacia el primer o tercer cuadrante.
+            // Plots are 20 m wide. Alternate along the street without
+            // depending on build order or on the server's index.
+            // On descending diagonals x+z is constant. Use the other
+            // diagonal if the facade points to the first or third quadrant.
             let (sin, cos) = lot.rot.sin_cos();
             let along = if sin * cos > 0.01 {
                 p.x - p.y
@@ -1460,7 +1458,7 @@ fn rebuild_city(
     }
 
     if !rig.centered {
-        // Empezar sobre un barrio visible incluso en ciudades con largas vías de acceso.
+        // Start over a visible neighborhood even in cities with long access roads.
         let occupied = || {
             l.lots
                 .iter()
@@ -1503,7 +1501,7 @@ fn rebuild_city(
             }
         }
         rig.centered = true;
-        // `#cam=x,z,distancia,giro,inclinación` fija la cámara (para capturas y enlaces).
+        // `#cam=x,z,distance,yaw,pitch` sets the camera (for screenshots and links).
         if let Some(v) = web::location_hash().strip_prefix("cam=") {
             let n: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
             if n.len() == 5 {
@@ -1518,7 +1516,7 @@ fn rebuild_city(
 }
 
 // ---------------------------------------------------------------------------
-// Cámara
+// Camera
 // ---------------------------------------------------------------------------
 
 fn camera_control(
@@ -1537,7 +1535,7 @@ fn camera_control(
         return;
     }
     let dt = time.delta_secs();
-    // Girar: botón derecho (o central) arrastrando, o Q/E.
+    // Rotate: drag with the right (or middle) button, or Q/E.
     if buttons.pressed(MouseButton::Right) || buttons.pressed(MouseButton::Middle) {
         rig.yaw -= motion.delta.x * 0.005;
         rig.pitch = (rig.pitch + motion.delta.y * 0.004).clamp(0.15, 1.5);
@@ -1548,21 +1546,21 @@ fn camera_control(
     if keys.pressed(KeyCode::KeyE) {
         rig.yaw -= 1.5 * dt;
     }
-    // Acercar con la rueda.
+    // Zoom with the wheel.
     if scroll.delta.y != 0.0 {
         let k = if scroll.delta.y > 0.0 {
             0.88
         } else {
             1.0 / 0.88
         };
-        // Alejándose del todo, se sale al planeta.
+        // Moving all the way out leaves for the planet.
         if scroll.delta.y < 0.0 && rig.dist >= 12_000.0 {
             globe.enter(view.hex);
             return;
         }
         rig.dist = (rig.dist * k).clamp(30.0, 12_000.0);
     }
-    // Desplazar: WASD / flechas, o arrastrar con el izquierdo en el modo mirar.
+    // Pan: WASD / arrows, or drag with the left button in look mode.
     let fwd = Vec2::new(-rig.yaw.sin(), -rig.yaw.cos());
     let right = Vec2::new(fwd.y * -1.0, fwd.x);
     let mut mv = Vec2::ZERO;
@@ -1585,7 +1583,7 @@ fn camera_control(
         rig.focus += (-right * motion.delta.x + fwd * motion.delta.y) * k;
     }
     let Ok(mut t) = cam.single_mut() else { return };
-    // El foco sigue al terreno, para no meter la cámara dentro de una colina.
+    // The focus follows the terrain, so the camera does not go inside a hill.
     let ground = view
         .layout
         .as_ref()
@@ -1602,7 +1600,7 @@ fn camera_control(
 }
 
 // ---------------------------------------------------------------------------
-// Herramientas de construcción
+// Building tools
 // ---------------------------------------------------------------------------
 
 fn cursor_ground(
@@ -1616,7 +1614,7 @@ fn cursor_ground(
         let p = ray.plane_intersection_point(Vec3::ZERO, InfinitePlane3d::new(Vec3::Y))?;
         return Some(V2::new(p.x, p.z));
     }
-    // Avanza por el rayo hasta quedar bajo el terreno (o el agua) y afina por bisección.
+    // Marches along the ray until it is below the terrain (or water) and refines by bisection.
     let ground = |v: Vec3| terrain.height(v.x, v.z).max(WATER_LEVEL);
     let dir = *ray.direction;
     let (mut lo, mut t) = (0.0f32, 0.0f32);
@@ -1648,8 +1646,8 @@ fn cursor_ground(
     Some(V2::new(p.x, p.z))
 }
 
-/// Engancha el cursor a un cruce o a un tramo cercano, y si no al ángulo de 15° más
-/// cercano desde el punto anterior.
+/// Snaps the cursor to a nearby junction or segment, and otherwise to the nearest 15°
+/// angle from the previous point.
 fn snap(l: &LayoutData, p: V2, from: Option<V2>, free: bool) -> (V2, bool) {
     if free {
         return (p, false);
@@ -1711,11 +1709,11 @@ fn tools(
     globe: Res<Globe>,
 ) {
     if globe.on {
-        // Al volver a la ciudad hay que aplicar otra vez qué solares se ven.
+        // On returning to the city, which lots are visible must be applied again.
         *last_tool = None;
         return;
     }
-    // Mostrar los solares libres solo con las herramientas de zona.
+    // Show free lots only with the zoning tools.
     if *last_tool != Some(tool.tool) {
         let show = matches!(tool.tool, Tool::Zone(_));
         for mut v in &mut empties {
@@ -1727,7 +1725,7 @@ fn tools(
         }
         *last_tool = Some(tool.tool);
     }
-    // Atajos de teclado.
+    // Keyboard shortcuts.
     let shortcuts = [
         (KeyCode::Digit1, Tool::Look),
         (KeyCode::Digit2, Tool::Road),
@@ -1802,18 +1800,18 @@ fn tools(
                 let prof = Profile::of(&l.terrain, a.into(), c.into(), p.into());
                 let bridge = prof.bridge_m();
                 let per_m = if avenue { 2000 } else { 1000 };
-                // Igual que el servidor (build.rs).
+                // Same as the server (build.rs).
                 let cost = ((len - bridge) as i64 + bridge as i64 * BRIDGE_COST_MULT) * per_m;
-                // Los mismos motivos por los que el servidor la rechazaría, para avisar antes.
+                // The same reasons the server would reject it for, to warn earlier.
                 let inside = |q: V2| q.x >= 0.0 && q.y >= 0.0 && q.x <= l.size && q.y <= l.size;
                 let problem = if !inside(a) || !inside(p) {
-                    Some("Fuera del terreno de la ciudad".to_string())
+                    Some("Outside the city limits".to_string())
                 } else if l.terrain.is_water(a.x, a.y) || l.terrain.is_water(p.x, p.y) {
-                    Some("No puede empezar ni acabar en el agua".to_string())
+                    Some("Can't start or end in the water".to_string())
                 } else if bridge > MAX_BRIDGE_M {
-                    Some(format!("Puente demasiado largo (máximo {MAX_BRIDGE_M} m)"))
+                    Some(format!("Bridge too long (maximum {MAX_BRIDGE_M} m)"))
                 } else if cost > treasury {
-                    Some("Faltan fondos".to_string())
+                    Some("Not enough money".to_string())
                 } else {
                     None
                 };
@@ -1836,13 +1834,13 @@ fn tools(
                 }
                 let mut text = if bridge > 0.5 {
                     format!(
-                        "{} m ({} m en puente) · {} €",
+                        "{} m ({} m of bridge) · €{}",
                         len.round(),
                         bridge.round(),
                         thousands(cost / 100)
                     )
                 } else {
-                    format!("{} m · {} €", len.round(), thousands(cost / 100))
+                    format!("{} m · €{}", len.round(), thousands(cost / 100))
                 };
                 if let Some(why) = problem {
                     text = format!("{text}<br>{why}");
@@ -1854,9 +1852,9 @@ fn tools(
                 web::set_html(
                     "tip",
                     if tool.tool == Tool::Curve {
-                        "Clic: inicio · clic: curva · clic: final"
+                        "Click: start · click: bend · click: end"
                     } else {
-                        "Clic: inicio de la calle"
+                        "Click: start of the street"
                     },
                 );
                 web::place("tip", cursor_px.x, cursor_px.y);
@@ -1885,14 +1883,14 @@ fn tools(
                             avenue,
                         },
                     });
-                    // Como en Skylines: la siguiente calle empieza donde acaba esta.
+                    // As in Skylines: the next street starts where this one ends.
                     tool.points.clear();
                     tool.points.push(p);
                 }
             }
         }
         Tool::Grid => {
-            // Tres clics: esquina, largo (fija la dirección) y fondo.
+            // Three clicks: corner, length (sets the direction) and depth.
             let (p, _) = snap(l, raw, tool.points.last().copied(), free);
             gizmos.circle(
                 Isometry3d::new(g(p), Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
@@ -1915,10 +1913,10 @@ fn tools(
                 gizmos.line(g(*a), g(*b), col);
             }
             let tip = match tool.points.len() {
-                0 => "Rejilla · clic: primera esquina".to_string(),
-                1 => format!("Clic: largo · {} m", len.round()),
+                0 => "Grid · click: first corner".to_string(),
+                1 => format!("Click: length · {} m", len.round()),
                 _ => format!(
-                    "{} calles · {} m · {} € · clic: construir",
+                    "{} streets · {} m · €{} · click: build",
                     segs.len(),
                     len.round(),
                     thousands(cost / 100)
@@ -1954,7 +1952,7 @@ fn tools(
         }
         Tool::Demolish => {
             let red = Color::srgb(1.0, 0.25, 0.2);
-            // Primero edificios (más concretos); si no hay ninguno cerca, calles.
+            // Buildings first (more specific); if there are none nearby, streets.
             let lot = pick_building(l, window, cam);
             if let Some((i, _)) = lot {
                 let x = &l.lots[i];
@@ -1967,7 +1965,7 @@ fn tools(
                     Vec2::splat(18.0),
                     red,
                 );
-                web::set_html("tip", "Derribar edificio · sus vecinos se mudan o se van");
+                web::set_html("tip", "Demolish building · its residents move or leave");
                 if buttons.just_pressed(MouseButton::Left) {
                     web::send(&ClientMsg::Order {
                         hex,
@@ -2007,7 +2005,7 @@ fn tools(
                     web::set_html(
                         "tip",
                         &format!(
-                            "Quitar calle · {} m · devuelve {} €",
+                            "Remove street · {} m · refunds €{}",
                             len.round(),
                             thousands(refund / 100)
                         ),
@@ -2019,7 +2017,7 @@ fn tools(
                         });
                     }
                 } else {
-                    web::set_html("tip", "Derribar · apunta a un edificio o a una calle");
+                    web::set_html("tip", "Demolish · point at a building or a street");
                 }
             }
             web::place("tip", cursor_px.x, cursor_px.y);
@@ -2033,17 +2031,15 @@ fn tools(
                 Color::WHITE,
             );
             let tip = match k {
-                kind::RESIDENTIAL => "Viviendas · arrastra para pintar solares",
-                kind::SHOP => "Comercio · arrastra para pintar solares",
-                kind::OFFICE => "Oficinas · arrastra para pintar solares",
-                kind::INDUSTRY => {
-                    "Industria · fábricas que abastecen a las tiendas · arrastra para pintar"
-                }
-                kind::PARK => "Parque (10.000 €) · clic en un solar",
-                kind::FIRE_STATION => "Bomberos (40.000 €) · cubren 1,5 km · clic en un solar",
-                kind::POLICE => "Comisaría (35.000 €) · cubre 1,5 km · clic en un solar",
-                kind::CLINIC => "Centro de salud (60.000 €) · atiende a 2 km · clic en un solar",
-                _ => "Colegio (50.000 €) · clic en un solar",
+                kind::RESIDENTIAL => "Homes · drag to zone lots",
+                kind::SHOP => "Shops · drag to zone lots",
+                kind::OFFICE => "Offices · drag to zone lots",
+                kind::INDUSTRY => "Industry · factories that supply the shops · drag to zone lots",
+                kind::PARK => "Park (€10,000) · click a lot",
+                kind::FIRE_STATION => "Fire station (€40,000) · covers 1.5 km · click a lot",
+                kind::POLICE => "Police station (€35,000) · covers 1.5 km · click a lot",
+                kind::CLINIC => "Clinic (€60,000) · covers 2 km · click a lot",
+                _ => "School (€50,000) · click a lot",
             };
             web::set_html("tip", tip);
             web::place("tip", cursor_px.x, cursor_px.y);
@@ -2077,7 +2073,7 @@ fn tools(
                 tool.painted.clear();
             }
             if buttons.pressed(MouseButton::Left) {
-                // Un colegio por clic; las zonas se pintan arrastrando.
+                // One school per click; zones are painted by dragging.
                 let only_one = !matches!(
                     k,
                     kind::RESIDENTIAL | kind::SHOP | kind::OFFICE | kind::INDUSTRY
@@ -2102,7 +2098,7 @@ fn tools(
 }
 
 // ---------------------------------------------------------------------------
-// Coches: cada viaje del servidor se anima siguiendo las curvas de su ruta
+// Cars: each trip from the server is animated along the curves of its route
 // ---------------------------------------------------------------------------
 
 const MAX_CARS: usize = 4000;
@@ -2142,11 +2138,11 @@ fn cars(
         if t < d || tr.path.iter().any(|&n| n as usize >= l.nodes.len()) {
             continue;
         }
-        // Parte del viaje recorrida, repartida por longitud de tramo. Los primeros y
-        // últimos 2 minutos son salir y aparcar (TRIP_OVERHEAD_S en el servidor).
+        // Part of the trip covered, spread by segment length. The first and
+        // last 2 minutes are for leaving and parking (TRIP_OVERHEAD_S on the server).
         let mut hw_pos = None;
         if tr.highway != 0 {
-            // Por la carretera entre ciudades, a velocidad constante.
+            // On the intercity highway, at constant speed.
             let Some((ha, hb)) = l.highway else { continue };
             let f = ((t - d) / (a - d).max(1.0)).clamp(0.0, 1.0) as f32;
             let (from, to) = if tr.highway > 0 { (ha, hb) } else { (hb, ha) };
@@ -2188,7 +2184,7 @@ fn cars(
                 let behind = bezier(pa, c, pb, (u - step).clamp(0.0, 1.0));
                 dir = (ahead - behind).normalize_or(dir);
                 let width = if ed.kind == 1 { 14.0 } else { 8.0 };
-                // Circular por la derecha.
+                // Drive on the right.
                 pos += V2::new(-dir.y, dir.x) * (width * 0.22);
                 break;
             }
@@ -2246,8 +2242,8 @@ fn cars(
     }
 }
 
-/// Edificio bajo el cursor: recorre el rayo de la cámara de arriba abajo y devuelve el
-/// primer solar construido cuya caja aproximada atraviesa.
+/// Building under the cursor: walks the camera ray from top to bottom and returns the
+/// first built lot whose approximate box it crosses.
 fn pick_building(
     l: &LayoutData,
     window: &Window,
@@ -2272,7 +2268,7 @@ fn pick_building(
             {
                 continue;
             }
-            // Altura aproximada por tipo (las oficinas son torres), sobre su suelo.
+            // Approximate height by kind (offices are towers), above its ground.
             let ground = l.lot_ground(V2::new(x.pos[0], x.pos[1]));
             let top = if k == kind::OFFICE { 30.0 } else { 10.0 };
             if h as f32 > ground + top || (h as f32) < ground - 2.0 {
@@ -2295,23 +2291,23 @@ fn pick_building(
     None
 }
 
-/// Rellena el panel de presupuesto y demanda (estructura fija en index.html).
+/// Fills the budget and demand panel (fixed structure in index.html).
 fn budget_panel(st: &CityStats) {
     let money = |c: i64| {
         let cls = if c < 0 { " class='neg'" } else { "" };
         let sign = if c < 0 { "−" } else { "" };
-        format!("<span{cls}>{sign}{} €</span>", thousands(c.abs() / 100))
+        format!("<span{cls}>{sign}€{}</span>", thousands(c.abs() / 100))
     };
-    web::set_html("tax-income", &format!("{} %", st.income_tax_pct));
-    web::set_html("tax-sales", &format!("{} %", st.sales_tax_pct));
-    web::set_html("tax-business", &format!("{} %", st.business_tax_pct));
+    web::set_html("tax-income", &format!("{}%", st.income_tax_pct));
+    web::set_html("tax-sales", &format!("{}%", st.sales_tax_pct));
+    web::set_html("tax-business", &format!("{}%", st.business_tax_pct));
     for i in 0..9 {
         web::set_html(&format!("b{i}t"), &money(st.budget_today[i]));
         web::set_html(&format!("b{i}y"), &money(st.budget_yesterday[i]));
     }
     web::set_html("btt", &money(st.budget_today.iter().sum()));
     web::set_html("bty", &money(st.budget_yesterday.iter().sum()));
-    // Barras relativas al tamaño de la ciudad: llenas cuando falta para un 20 % más.
+    // Bars relative to city size: full when 20% more is missing.
     let scale = (st.residents as f32 * 0.2).max(10.0);
     for (id, n) in [
         ("d-homes", st.demand_homes),
@@ -2329,8 +2325,8 @@ fn budget_panel(st: &CityStats) {
     }
 }
 
-/// Calles de una rejilla: `a` esquina, `b` marca el largo (y la dirección) y `depth`
-/// el fondo hacia un lado. Los lados se redondean a manzanas de GRID_STEP.
+/// Streets of a grid: `a` corner, `b` sets the length (and direction) and `depth`
+/// the depth to one side. Sides are rounded to GRID_STEP blocks.
 fn grid_roads(a: V2, b: V2, depth: Option<V2>) -> Vec<(V2, V2)> {
     let d = b - a;
     let n_u = ((d.length() / GRID_STEP).round() as i32).clamp(1, 20);
@@ -2354,8 +2350,8 @@ fn grid_roads(a: V2, b: V2, depth: Option<V2>) -> Vec<(V2, V2)> {
     out
 }
 
-/// Trozos de curva que recorre un viaje: (tramo, t inicial, t final, longitud). Empieza
-/// en la puerta del edificio de salida y acaba en la del de llegada.
+/// Curve pieces a trip covers: (segment, initial t, final t, length). It starts
+/// at the door of the origin building and ends at the door of the destination.
 fn pieces(l: &LayoutData, tr: &Trip) -> Vec<(usize, f32, f32, f32)> {
     let mut out = Vec::new();
     let lot = |i: u32| {
@@ -2407,7 +2403,7 @@ fn fmt_time(t: f64) -> String {
     let t = t.max(0.0) as u64;
     let s = t % 86_400;
     format!(
-        "Día {} · {:02}:{:02}",
+        "Day {} · {:02}:{:02}",
         t / 86_400 + 1,
         s / 3600,
         (s % 3600) / 60
@@ -2419,7 +2415,7 @@ fn thousands(v: i64) -> String {
     let mut out = String::new();
     for (i, ch) in s.chars().enumerate() {
         if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push('.');
+            out.push(',');
         }
         out.push(ch);
     }
@@ -2430,8 +2426,8 @@ fn thousands(v: i64) -> String {
     }
 }
 
-/// Cartel al final de la carretera entre ciudades: a qué ciudades lleva y cuánta gente
-/// va o viene por ella ahora mismo.
+/// Sign at the end of the intercity highway: which cities it leads to and how many people
+/// are leaving or arriving on it right now.
 fn exit_label(
     view: Res<View>,
     globe: Res<Globe>,
@@ -2464,7 +2460,7 @@ fn exit_label(
     web::set_html(
         "exit-label",
         &format!(
-            "Hacia {}<small>{} saliendo · {} llegando</small>",
+            "To {}<small>{} leaving · {} arriving</small>",
             names.join(" · "),
             on_road(1),
             on_road(-1)
@@ -2482,7 +2478,7 @@ fn hud(mut view: ResMut<View>) {
     view.last_hud = now;
     let t = view.game_time();
     let mut html = format!(
-        "<div class='time'>{}</div><div class='speed'>×{} tiempo real</div>",
+        "<div class='time'>{}</div><div class='speed'>×{} real time</div>",
         fmt_time(t),
         view.speed
     );
@@ -2490,12 +2486,16 @@ fn hud(mut view: ResMut<View>) {
         let row = |k: &str, v: String| format!("<tr><td>{k}</td><td>{v}</td></tr>");
         html.push_str("<table>");
         html.push_str(&row(
-            "Tesorería",
-            format!("{} €", thousands(st.treasury_cents / 100)),
+            "Treasury",
+            if st.treasury_cents < 0 {
+                format!("−€{}", thousands(-st.treasury_cents / 100))
+            } else {
+                format!("€{}", thousands(st.treasury_cents / 100))
+            },
         ));
-        html.push_str(&row("Habitantes", thousands(st.residents as i64)));
+        html.push_str(&row("Population", thousands(st.residents as i64)));
         html.push_str(&row(
-            "Niños / adultos / jubilados",
+            "Children / adults / retired",
             format!(
                 "{} / {} / {}",
                 thousands(st.ages[0] as i64),
@@ -2504,7 +2504,7 @@ fn hud(mut view: ResMut<View>) {
             ),
         ));
         html.push_str(&row(
-            "Nacimientos / defunciones",
+            "Births / deaths",
             format!(
                 "{} / {}",
                 thousands(st.births as i64),
@@ -2515,9 +2515,9 @@ fn hud(mut view: ResMut<View>) {
         let total = ch.iter().sum::<u32>().max(1) as f32;
         let pct = |k: usize| (ch[k] as f32 * 100.0 / total).round();
         html.push_str(&row(
-            "Ocio: casa/comer/compras/parque/viaje/médico",
+            "Leisure: home/dining/shopping/park/travel/doctor",
             format!(
-                "{}/{}/{}/{}/{}/{} %",
+                "{}/{}/{}/{}/{}/{}%",
                 pct(0),
                 pct(1),
                 pct(2),
@@ -2526,35 +2526,32 @@ fn hud(mut view: ResMut<View>) {
                 pct(5)
             ),
         ));
-        html.push_str(&row("Salud media", format!("{} %", st.health)));
+        html.push_str(&row("Average health", format!("{}%", st.health)));
         html.push_str(&row(
-            "Llegados de otra ciudad / idos a otra",
+            "Moved in from / out to other cities",
             format!("{} / {}", st.moved_in, st.moved_away),
         ));
         html.push_str(&row(
-            "Parejas nuevas / se independizan",
+            "New couples / left the family home",
             format!("{} / {}", st.couples, st.moved_out),
         ));
-        html.push_str(&row("Viviendas libres", thousands(st.free_homes as i64)));
+        html.push_str(&row("Vacant homes", thousands(st.free_homes as i64)));
+        html.push_str(&row("Job openings", thousands(st.free_jobs as i64)));
         html.push_str(&row(
-            "Puestos de trabajo libres",
-            thousands(st.free_jobs as i64),
-        ));
-        html.push_str(&row(
-            "Plazas de colegio libres",
+            "Free school places",
             thousands(st.free_school_seats as i64),
         ));
-        html.push_str(&row("En paro", thousands(st.unemployed as i64)));
+        html.push_str(&row("Unemployed", thousands(st.unemployed as i64)));
         html.push_str(&row(
-            "Incendios apagados / perdidos",
+            "Fires put out / buildings lost",
             format!("{} / {}", st.fires_put_out, st.buildings_burned),
         ));
         html.push_str(&row(
-            "Robos parados / robos",
+            "Robberies stopped / total",
             format!("{} / {}", st.crimes_stopped, st.crimes),
         ));
         html.push_str(&row(
-            "Productos fabricados / vendidos",
+            "Goods made / sold",
             format!(
                 "{} / {}",
                 thousands(st.goods_produced as i64),
@@ -2562,7 +2559,7 @@ fn hud(mut view: ResMut<View>) {
             ),
         ));
         html.push_str(&row(
-            "Género de la vecina / de fuera",
+            "Goods from neighbors / imported",
             format!(
                 "{} / {}",
                 thousands(st.goods_from_neighbors as i64),
@@ -2570,37 +2567,31 @@ fn hud(mut view: ResMut<View>) {
             ),
         ));
         html.push_str(&row(
-            "Enfermos atendidos / sin médico",
+            "Sick treated / untreated",
             format!("{} / {}", st.sick_treated, st.sick_untreated),
         ));
+        html.push_str(&row("Immigrants arrived", thousands(st.immigrants as i64)));
+        html.push_str(&row("Left the city", thousands(st.emigrants as i64)));
         html.push_str(&row(
-            "Inmigrantes llegados",
-            thousands(st.immigrants as i64),
-        ));
-        html.push_str(&row(
-            "Se han ido de la ciudad",
-            thousands(st.emigrants as i64),
-        ));
-        html.push_str(&row(
-            "Trabajan en otra ciudad",
+            "Work in another city",
             thousands(st.hired_elsewhere as i64),
         ));
         html.push_str(&row(
-            "Visitantes de otras ciudades",
+            "Visitors from other cities",
             thousands(st.visitors as i64),
         ));
-        html.push_str(&row("Vecinos fuera ahora", thousands(st.away as i64)));
+        html.push_str(&row("Residents away now", thousands(st.away as i64)));
         html.push_str(&row(
-            "Coches en la calle",
+            "Cars on the road",
             thousands(view.trips.iter().filter(|x| x.depart as f64 <= t).count() as i64),
         ));
         html.push_str("</table>");
         budget_panel(st);
         if let Some((i, s, b, at)) = view.tax_sent {
             if now - at < 3000.0 {
-                web::set_html("tax-income", &format!("{i} %"));
-                web::set_html("tax-sales", &format!("{s} %"));
-                web::set_html("tax-business", &format!("{b} %"));
+                web::set_html("tax-income", &format!("{i}%"));
+                web::set_html("tax-sales", &format!("{s}%"));
+                web::set_html("tax-business", &format!("{b}%"));
             }
         }
     }

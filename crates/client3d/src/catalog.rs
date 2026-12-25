@@ -1,71 +1,71 @@
-//! Catálogo de arte: qué modelo o forma usa cada cosa del juego.
+//! Art catalog: which model or shape each thing in the game uses.
 //!
-//! Se lee de `web/assets/catalog.json`. Para cambiar el arte no hace falta tocar código:
-//! basta con editar ese fichero o sustituir los `.glb` a los que apunta. Cada entrada es
-//! un modelo glTF (`model`) o, mientras no haya arte, una caja de color (`box`).
+//! Read from `web/assets/catalog.json`. No code needs to change to change the art:
+//! just edit that file or replace the `.glb` files it points to. Each entry is
+//! a glTF model (`model`) or, while there is no art, a colored box (`box`).
 
 use serde::Deserialize;
 use std::collections::HashMap;
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct Catalog {
-    /// Variantes por tipo de edificio: residential, shop, office, school, gateway.
+    /// Variants per building kind: residential, shop, office, school, gateway.
     pub buildings: HashMap<String, Vec<Visual>>,
-    /// Edificio en obras.
+    /// Building under construction.
     pub construction: Visual,
-    /// Solar libre (se ve solo con las herramientas de zona).
+    /// Free lot (only visible with the zoning tools).
     pub empty_lot: Visual,
-    /// Pilar de puente (opcional; si no, una columna gris que llega del suelo al tablero).
+    /// Bridge pillar (optional; otherwise a gray column from the ground to the deck).
     #[serde(default)]
     pub bridge_pillar: Option<Visual>,
-    /// Llamas encima de un edificio que arde.
+    /// Flames on top of a burning building.
     #[serde(default = "default_fire")]
     pub fire: Visual,
     pub roads: HashMap<String, RoadStyle>,
     pub vehicles: Vec<Visual>,
-    /// Camiones que llevan productos de las fábricas a las tiendas (si no hay, se usan
-    /// los coches).
+    /// Trucks that carry goods from factories to shops (if missing, cars are
+    /// used).
     #[serde(default)]
     pub trucks: Vec<Visual>,
-    /// Decoración que se coloca sola a lo largo de las calles (farolas, papeleras...).
+    /// Props placed automatically along the streets (street lamps, bins...).
     #[serde(default)]
     pub street_props: Vec<StreetProp>,
     pub terrain: Terrain,
 }
 
-/// Una forma visible: modelo glTF o caja de relleno.
+/// A visible shape: glTF model or placeholder box.
 #[derive(Deserialize, Clone, Debug)]
 pub struct Visual {
-    /// Ruta dentro de `assets/`, por ejemplo `models/casa_a.glb#Scene0`.
+    /// Path inside `assets/`, for example `models/house_a.glb#Scene0`.
     #[serde(default)]
     pub model: Option<String>,
-    /// Caja de relleno: ancho, alto y fondo en metros.
+    /// Placeholder box: width, height and depth in meters.
     #[serde(default = "default_box")]
     pub r#box: [f32; 3],
     #[serde(default = "default_color")]
     pub color: String,
-    /// Opacidad (1 = opaco).
+    /// Opacity (1 = opaque).
     #[serde(default = "one")]
     pub alpha: f32,
     #[serde(default = "one")]
     pub scale: f32,
-    /// Giro extra en grados, por si el modelo no mira hacia +Z.
+    /// Extra rotation in degrees, in case the model does not face +Z.
     #[serde(default)]
     pub yaw_deg: f32,
-    /// Cajas extra de relleno (árboles, bancos...), colocadas respecto a la principal.
-    /// Se ignoran si hay `model`.
+    /// Extra placeholder boxes (trees, benches...), placed relative to the main one.
+    /// Ignored if there is a `model`.
     #[serde(default)]
     pub parts: Vec<Part>,
 }
 
-/// Caja extra de una forma de relleno: `offset` = [derecha, altura de la base, delante].
+/// Extra box of a placeholder shape: `offset` = [right, base height, forward].
 #[derive(Deserialize, Clone, Debug)]
 pub struct Part {
     #[serde(default)]
     pub round: bool,
     #[serde(default)]
     pub tilt_deg: f32,
-    /// Fracción de ancho y fondo conservada en la cara superior.
+    /// Fraction of width and depth kept on the top face.
     #[serde(default)]
     pub top: Option<[f32; 2]>,
     #[serde(default = "default_box")]
@@ -78,36 +78,36 @@ pub struct Part {
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct RoadStyle {
-    /// Ancho de la calzada en metros.
+    /// Road width in meters.
     pub width: f32,
     pub color: String,
-    /// Ancho de cada acera.
+    /// Width of each sidewalk.
     pub sidewalk: f32,
     pub sidewalk_color: String,
-    /// Línea central (vacío = sin línea).
+    /// Center line (empty = no line).
     #[serde(default)]
     pub line_color: String,
-    /// Imagen de la calzada y de la acera (ruta dentro de `assets/`; vacío = color liso).
-    /// En la calzada, el ancho de la imagen va de acera a acera.
+    /// Image of the road and the sidewalk (path inside `assets/`; empty = plain color).
+    /// On the road, the image spans from sidewalk to sidewalk.
     #[serde(default)]
     pub texture: String,
     #[serde(default)]
     pub sidewalk_texture: String,
-    /// Cada cuántos metros se repite la imagen a lo largo de la calle (0 = el ancho).
+    /// How many meters before the image repeats along the street (0 = the width).
     #[serde(default)]
     pub texture_length_m: f32,
-    /// Pieza de calle modelada que se repite y se dobla por la curva. Si está, sustituye a
-    /// las tiras de colores.
+    /// Modelled street piece that repeats and bends along the curve. If present, it replaces
+    /// the colored strips.
     #[serde(default)]
     pub segment: Option<RoadSegment>,
-    /// Pieza que se pone en cada cruce (si no, un disco del color de la calzada).
+    /// Piece placed at each junction (otherwise a disc in the road color).
     #[serde(default)]
     pub junction: Option<Visual>,
 }
 
-/// Malla de un tramo de calle: x de lado a lado (0 en el centro), y hacia arriba y z a lo
-/// largo, de 0 a `length_m`. Ejemplo: `models/calle.glb#Mesh0/Primitive0` y
-/// `models/calle.glb#Material0`.
+/// Mesh of a street segment: x from side to side (0 in the center), y up and z
+/// lengthwise, from 0 to `length_m`. Example: `models/street.glb#Mesh0/Primitive0` and
+/// `models/street.glb#Material0`.
 #[derive(Deserialize, Clone, Debug)]
 pub struct RoadSegment {
     pub mesh: String,
@@ -121,9 +121,9 @@ pub struct RoadSegment {
 pub struct StreetProp {
     pub name: String,
     pub visual: Visual,
-    /// Una cada tantos metros, a cada lado.
+    /// One every so many meters, on each side.
     pub every_m: f32,
-    /// En qué calles: "local", "avenue" o "all".
+    /// On which streets: "local", "avenue" or "all".
     #[serde(default = "all")]
     pub on: String,
 }
@@ -133,10 +133,10 @@ pub struct Terrain {
     pub color: String,
     #[serde(default = "default_outside")]
     pub outside_color: String,
-    /// Orillas y fondo del agua.
+    /// Shores and water bed.
     #[serde(default = "default_sand")]
     pub sand_color: String,
-    /// Zonas altas.
+    /// High areas.
     #[serde(default = "default_high")]
     pub high_color: String,
     #[serde(default = "default_water")]
@@ -173,14 +173,14 @@ fn all() -> String {
     "all".into()
 }
 
-/// Catálogo de reserva, el mismo que trae `web/assets/catalog.json`.
+/// Fallback catalog, the same one shipped in `web/assets/catalog.json`.
 pub const DEFAULT: &str = include_str!("../../../web/assets/catalog.json");
 
 pub fn parse(s: &str) -> Result<Catalog, String> {
     serde_json::from_str(s).map_err(|e| e.to_string())
 }
 
-/// "#rrggbb" → (r, g, b) en 0..1.
+/// "#rrggbb" → (r, g, b) in 0..1.
 pub fn rgb(hex: &str) -> (f32, f32, f32) {
     let h = hex.trim_start_matches('#');
     let p = |i: usize| {

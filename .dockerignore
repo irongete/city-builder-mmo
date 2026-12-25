@@ -2,6 +2,7 @@
 target
 web/pkg3d
 docs
-observabilidad
+observability
+world.bin*
 mundo.bin*
 *.snap

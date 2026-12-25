@@ -1,47 +1,47 @@
-//! Terreno procedural: colinas, río y costa a partir de una semilla y del paisaje del
-//! hexágono del planeta (`Landscape`). Servidor y cliente lo calculan igual, así que no se
-//! guarda ni se manda nada más que la semilla y el paisaje.
+//! Procedural terrain: hills, river and coast from a seed and the landscape of the
+//! planet's hexagon (`Landscape`). Server and client compute it the same way, so nothing
+//! but the seed and the landscape is stored or sent.
 
 use crate::planet::{self, h3o::CellIndex, Planet};
 use serde::{Deserialize, Serialize};
 
-/// Nivel del agua (m). Donde el terreno queda por debajo, hay agua.
+/// Water level (m). Where the ground is below it, there is water.
 pub const WATER_LEVEL: f32 = 0.0;
-/// Altura mínima del tablero de un puente sobre el agua (m).
+/// Minimum height of a bridge deck above the water (m).
 pub const BRIDGE_CLEARANCE: f32 = 5.0;
-/// Pendiente máxima de una calle (subida por metro).
+/// Maximum street grade (rise per meter).
 pub const MAX_GRADE: f32 = 0.14;
-/// Un metro en puente cuesta esto veces un metro de calle normal.
+/// A meter of bridge costs this many times a meter of normal street.
 pub const BRIDGE_COST_MULT: i64 = 5;
-/// Puente más largo que se puede construir (m).
+/// Longest bridge that can be built (m).
 pub const MAX_BRIDGE_M: f32 = 500.0;
-/// Cada cuánto se mira el terreno a lo largo de una calle (m).
+/// How often the terrain is sampled along a street (m).
 pub const PROFILE_STEP_M: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Terrain {
     pub seed: u64,
     pub size: f32,
-    /// Sin relieve: todo llano y sin agua (ciudades grandes de prueba).
+    /// No relief: all flat and without water (large test cities).
     pub relief: bool,
     pub land: Landscape,
 }
 
-/// Cómo es el hexágono del planeta donde está la ciudad. El mapa de la ciudad se orienta
-/// siempre con la entrada (y el pueblo inicial) al oeste, así que el mar, si lo hay, queda
-/// al este: la ciudad empieza tierra adentro y crece hacia la costa.
+/// What the planet hexagon under the city is like. The city map is always oriented
+/// with the entrance (and the initial village) to the west, so the sea, if any, is
+/// to the east: the city starts inland and grows towards the coast.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Landscape {
-    /// Altura de las colinas (1 = normal, menos = llanura, más = montaña).
+    /// Hill height (1 = normal, less = plain, more = mountain).
     pub hills: f32,
-    /// Fracción del lado del mapa (desde el oeste) donde empieza el mar; 0 = sin mar.
+    /// Fraction of the map side (from the west) where the sea begins; 0 = no sea.
     pub sea: f32,
-    /// Un río cruza la ciudad de norte a sur.
+    /// A river crosses the city from north to south.
     pub river: bool,
 }
 
 impl Default for Landscape {
-    /// El de las ciudades de antes de que el terreno saliera del planeta.
+    /// The one for cities from before terrain came from the planet.
     fn default() -> Self {
         Landscape {
             hills: 1.0,
@@ -52,11 +52,11 @@ impl Default for Landscape {
 }
 
 impl Landscape {
-    /// Paisaje de un hexágono: costa si tiene mar alrededor, montaña o llanura según la
-    /// altura del planeta y río en la mayoría de hexágonos de interior.
+    /// Landscape of a hexagon: coast if there is sea around it, mountain or plain depending
+    /// on the planet's height, and a river in most inland hexagons.
     pub fn of_cell(planet: &Planet, cell: CellIndex) -> Landscape {
         let e = planet.elevation(cell);
-        // Mar en el anillo de alrededor (6 hexágonos).
+        // Sea in the surrounding ring (6 hexagons).
         let ring: Vec<CellIndex> = cell.grid_disk::<Vec<_>>(1);
         let sea_n = ring
             .iter()
@@ -70,14 +70,14 @@ impl Landscape {
             _ => (0.55, false),
         };
         Landscape {
-            // La costa es llana.
+            // The coast is flat.
             hills: if sea_n > 0 { hills.min(1.0) } else { hills },
             sea,
             river,
         }
     }
 
-    /// Paisaje de la celda `cell` (número H3), o el de siempre si no es válida.
+    /// Landscape of cell `cell` (H3 number), or the classic one if it is not valid.
     pub fn of_cell_id(planet: &Planet, cell: u64) -> Landscape {
         planet::cell(cell)
             .map(|c| Landscape::of_cell(planet, c))
@@ -109,19 +109,19 @@ impl Terrain {
         }
     }
 
-    /// Donde empieza el mar a la altura `y` (x de la orilla), si hay mar.
+    /// Where the sea begins at height `y` (x of the shore), if there is sea.
     pub fn coast_x(&self, y: f32) -> Option<f32> {
         if self.land.sea <= 0.0 {
             return None;
         }
         let p1 = (mix(self.seed ^ 21) % 1000) as f32 / 1000.0 * 6.283;
         let p2 = (mix(self.seed ^ 22) % 1000) as f32 / 1000.0 * 6.283;
-        // Nunca a menos de 1,1 km del pueblo inicial.
+        // Never less than 1.1 km from the initial village.
         let base = (self.size * self.land.sea).max(1100.0);
         Some(base + 120.0 * (y / 470.0 + p1).sin() + 55.0 * (y / 160.0 + p2).sin())
     }
 
-    /// Valor pseudoaleatorio en [-1, 1] en un punto de la rejilla `k` de la capa `layer`.
+    /// Pseudorandom value in [-1, 1] at a grid point `k` of layer `layer`.
     fn lattice(&self, layer: u64, i: i64, j: i64) -> f32 {
         let h = mix(self.seed ^ mix(layer ^ mix((i as u64) ^ mix(j as u64).rotate_left(17))));
         (h >> 40) as f32 / (1u64 << 24) as f32 * 2.0 - 1.0
@@ -140,7 +140,7 @@ impl Terrain {
         top + (bot - top) * v
     }
 
-    /// Centro del río a la altura `y` (el río corre de norte a sur).
+    /// River center at height `y` (the river runs from north to south).
     pub fn river_x(&self, y: f32) -> f32 {
         let p1 = (mix(self.seed ^ 11) % 1000) as f32 / 1000.0 * 6.283;
         let p2 = (mix(self.seed ^ 12) % 1000) as f32 / 1000.0 * 6.283;
@@ -148,7 +148,7 @@ impl Terrain {
         center + 220.0 * (y / 530.0 + p1).sin() + 110.0 * (y / 210.0 + p2).sin()
     }
 
-    /// Altura del terreno (m) en un punto.
+    /// Ground height (m) at a point.
     pub fn height(&self, x: f32, y: f32) -> f32 {
         if !self.relief {
             return 2.0;
@@ -159,12 +159,12 @@ impl Terrain {
                 + 18.0 * self.noise(1, x, y, 900.0)
                 + 7.0 * self.noise(2, x, y, 400.0)
                 + 2.5 * self.noise(3, x, y, 180.0));
-        // El pueblo inicial y la entrada quedan en llano.
+        // The initial village and the entrance are on flat ground.
         let town = (300.0, self.size / 2.0);
         let dt = ((x - town.0).powi(2) + (y - town.1).powi(2)).sqrt();
         let flat = smooth(((dt - 450.0) / 400.0).clamp(0.0, 1.0));
         let mut h = 5.0 + (hills - 5.0) * flat;
-        // El río: cauce de 70 m de ancho con orillas que suben poco a poco.
+        // The river: a 70 m wide bed with gently rising banks.
         if self.land.river {
             let d = (x - self.river_x(y)).abs();
             if d < 220.0 {
@@ -173,7 +173,7 @@ impl Terrain {
                 h = bed + (h - bed) * k;
             }
         }
-        // El mar: la tierra baja hacia la orilla (playa de unos 250 m) y luego cae.
+        // The sea: the land slopes down to the shore (a beach of about 250 m) and then drops.
         if let Some(cx) = self.coast_x(y) {
             let d = x - cx;
             if d > -250.0 {
@@ -202,14 +202,14 @@ fn bezier(a: [f32; 2], c: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
     ]
 }
 
-/// Perfil de una calle: altura a lo largo de la curva (muestras uniformes en t) y si cada
-/// muestra va en puente. Sobre el agua, el tablero va en línea recta entre las dos orillas,
-/// al menos a `BRIDGE_CLEARANCE` sobre el agua.
+/// Profile of a street: height along the curve (uniform samples in t) and whether each
+/// sample is on a bridge. Over water, the deck runs straight between the two banks,
+/// at least `BRIDGE_CLEARANCE` above the water.
 #[derive(Clone, Debug, Default)]
 pub struct Profile {
     pub elev: Vec<f32>,
     pub bridge: Vec<bool>,
-    /// Longitud aproximada de la curva (m).
+    /// Approximate length of the curve (m).
     pub len: f32,
 }
 
@@ -230,11 +230,11 @@ impl Profile {
             let p = bezier(a, c, b, i as f32 / n as f32);
             let h = t.height(p[0], p[1]);
             ground.push(h);
-            // Sobre el agua, tablero de puente.
+            // Over water, a bridge deck.
             elev.push(h.max(WATER_LEVEL + BRIDGE_CLEARANCE * (h < WATER_LEVEL) as u8 as f32));
         }
-        // Terraplenes: se rellena (nunca se excava) hasta que ninguna subida ni bajada
-        // pase de la pendiente máxima. Así las calles nunca quedan bajo tierra.
+        // Embankments: fill in (never dig) until no rise or fall
+        // exceeds the maximum grade. That way streets are never underground.
         let r = MAX_GRADE * step;
         for i in 1..=n {
             elev[i] = elev[i].max(elev[i - 1] - r);
@@ -242,14 +242,14 @@ impl Profile {
         for i in (0..n).rev() {
             elev[i] = elev[i].max(elev[i + 1] - r);
         }
-        // Va en puente (con pilares) sobre el agua o donde queda muy por encima del suelo.
+        // It is a bridge (with pillars) over water or where it is well above the ground.
         let bridge = (0..=n)
             .map(|i| ground[i] < WATER_LEVEL || elev[i] - ground[i] > 1.5)
             .collect();
         Profile { elev, bridge, len }
     }
 
-    /// Altura en el parámetro `t` de la curva (0..1).
+    /// Height at parameter `t` of the curve (0..1).
     pub fn at(&self, t: f32) -> f32 {
         let n = self.elev.len() - 1;
         let f = (t.clamp(0.0, 1.0) * n as f32).min(n as f32);
@@ -258,13 +258,13 @@ impl Profile {
         self.elev[i] + (self.elev[(i + 1).min(n)] - self.elev[i]) * k
     }
 
-    /// Metros que van en puente.
+    /// Meters that are on a bridge.
     pub fn bridge_m(&self) -> f32 {
         let n = (self.elev.len() - 1) as f32;
         self.bridge.iter().filter(|&&b| b).count() as f32 * self.len / n
     }
 
-    /// Mayor pendiente del perfil (subida por metro).
+    /// Steepest grade of the profile (rise per meter).
     pub fn max_grade(&self) -> f32 {
         let step = self.len / (self.elev.len() - 1) as f32;
         self.elev
@@ -282,23 +282,19 @@ mod tests {
     fn river_bridges_and_gentle_roads() {
         for seed in 0..20u64 {
             let t = Terrain::new(seed * 7919, 2600.0, true);
-            // El pueblo inicial está en llano y seco.
+            // The initial village is flat and dry.
             for x in [0.0, 300.0, 600.0] {
                 assert!((t.height(x, 1300.0) - 5.0).abs() < 0.01);
             }
-            // Una calle que cruza el río necesita puente, y ninguna calle pasa de la
-            // pendiente máxima.
+            // A street that crosses the river needs a bridge, and no street exceeds the
+            // maximum grade.
             let y = 1300.0;
             let rx = t.river_x(y);
             assert!(t.is_water(rx, y));
             let p = Profile::of(&t, [rx - 400.0, y], [rx, y], [rx + 400.0, y]);
             let b = p.bridge_m();
-            assert!(b > 60.0 && b < MAX_BRIDGE_M, "puente de {b} m");
-            assert!(
-                p.max_grade() <= MAX_GRADE + 1e-3,
-                "pendiente {}",
-                p.max_grade()
-            );
+            assert!(b > 60.0 && b < MAX_BRIDGE_M, "bridge of {b} m");
+            assert!(p.max_grade() <= MAX_GRADE + 1e-3, "slope {}", p.max_grade());
             let (mut lo, mut hi) = (f32::MAX, f32::MIN);
             for i in 0..50 {
                 for j in 0..50 {
@@ -308,7 +304,7 @@ mod tests {
                 }
             }
             if seed == 0 {
-                eprintln!("alturas {lo:.1}..{hi:.1} m, puente {b:.0} m");
+                eprintln!("heights {lo:.1}..{hi:.1} m, bridge {b:.0} m");
             }
         }
     }
@@ -334,15 +330,15 @@ mod landscape_tests {
             river += l.river as u32;
             lo = lo.min(l.hills);
             hi = hi.max(l.hills);
-            // El pueblo inicial y la entrada siguen en llano y secos.
+            // The initial village and the entrance are still flat and dry.
             let t = Terrain::with(u64::from(c), 2600.0, true, l);
             for x in [0.0, 300.0, 600.0] {
                 assert!(!t.is_water(x, 1300.0));
             }
         }
-        eprintln!("{n} hexágonos: {coast} con costa, {river} con río, colinas {lo:.2}..{hi:.2}");
+        eprintln!("{n} hexagons: {coast} with coast, {river} with a river, hills {lo:.2}..{hi:.2}");
         assert!(coast > 0 && coast < n);
-        // El paisaje por defecto es el terreno de siempre.
+        // The default landscape is the classic terrain.
         let a = Terrain::new(7, 2600.0, true);
         assert_eq!(a.land, Landscape::default());
     }

@@ -1,0 +1,44 @@
+# Worker prototype: 1,000,000 citizens, 2 days, traffic refresh every 15 min
+
+## Generated city
+- Street grid: 183×183 junctions (33,489 nodes, 66,612 segments), 18.3 km per side
+- Buildings: 25,246 homes, 3,593 shops, 3,062 offices/industry, 1,588 schools
+- Homes: 568,076 units, 425,246 occupied by 425,246 households
+- Citizens: 1,000,000 (558,110 of working age, 533,545 employed; 235,177 of school age, 235,177 with a place; 139,606 retired)
+- Example: citizen 0 = Carla Rodríguez, citizen 1 = Martina Rodríguez
+- Generation time: 0.62 s (of which, CCH street structure 0.44 s with 1,038,115 arcs, first customization 106 ms)
+
+## Simulation (2 game days)
+- Real time taken: 577.41 s → 299× faster than real time
+- Events processed: 11,529,502 (6 per citizen and day)
+- Throughput: 19,967 events/s on one thread (in real time this city only needs 67 events/s)
+    - Wake up: 2,000,000
+    - Leave for work/school: 1,537,444
+    - Arrive at work/school: 1,537,444
+    - Finish work: 1,537,444
+    - Arrive at leisure: 595,481
+    - Finish leisure: 591,113
+    - Arrive home: 1,691,889
+    - Sleep: 1,710,345
+    - Free time: 328,342
+- Trips: 3,824,814 (1.9 per citizen and day), mean duration 8.4 min
+- Routes: 3,823,797 queries, 144.5 µs on average, 58 segments per route; 96% of simulation time
+- Congestion refreshes: 191 (107 ms on average, 115 ms max.); 4% of simulation time; maximum congestion factor ×10.0
+- Events and routes without the refreshes: 20,700 events/s
+- **Real-time cost:** 288.7 s of CPU per game day → 0.3342% of a core to keep this city alive
+- Leisure: 591,113 visits; 4,368 times the place was full; 134,808 times no place was found nearby
+- Economy: wages €144,118,826, sales €10,331,658, taxes €15,230,771 (treasury: €15,230,771); 0 wages unpaid for lack of cash
+- Ledger: total money before 624289353955 / after 624289353955 → balanced, no money was created or lost
+
+## Memory
+- State per citizen: 44 B → 44.0 MB for 1,000,000 citizens
+- Buildings: 29 B each → 1.0 MB
+- Event queue: 83.0 MB
+- Total process memory (includes the preprocessed street network): 219 MB
+
+## Snapshot (what travels when the city moves to another worker)
+- Size: 45.6 MB uncompressed, 17.1 MB with zstd
+- Save: 19 ms serialize + 162 ms compress
+- Load: 62 ms decompress + 10 ms deserialize + 534 ms rebuild the street network
+- At 10 Gbit/s the transfer takes about 14 ms
+- Identical state after loading: yes
