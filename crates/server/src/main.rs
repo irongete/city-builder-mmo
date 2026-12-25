@@ -483,11 +483,12 @@ fn main() {
         }
         let app = app
             .fallback_service(ServeDir::new(&a.web).precompressed_gzip())
-            // Navegadores y CDN preguntan siempre si hay versión nueva: el .js y el .wasm
-            // tienen que ser de la misma compilación.
+            // El navegador pregunta siempre si hay versión nueva: el .js y el .wasm tienen que
+            // ser de la misma compilación. `private` evita que Cloudflare lo guarde y cambie
+            // la cabecera por su propia caducidad de 4 horas.
             .layer(SetResponseHeaderLayer::if_not_present(
                 header::CACHE_CONTROL,
-                HeaderValue::from_static("no-cache"),
+                HeaderValue::from_static("private, no-cache"),
             ))
             .with_state(shared);
         let app = under_base(app, &a.base);
