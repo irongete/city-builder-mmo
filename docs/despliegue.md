@@ -25,4 +25,4 @@ docker run -d --name city-builder-mmo --network npm --restart unless-stopped \
   anterior en `/data/mundo.bin.sin-cargar-<fecha>`.
 - `--abandono-dias` cuenta días de juego: a 60×, 420 son 7 días reales.
 - La imagen se compila sin medidas: no hay `/metrics`.
-- Si solo cambia `web/` (arte), Docker reutiliza lo compilado y el despliegue es rápido.
+- Si solo cambia el arte de `web/` (salvo `catalog.json`), Docker reutiliza lo compilado y el despliegue es rápido.
