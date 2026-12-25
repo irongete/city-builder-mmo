@@ -1,7 +1,7 @@
-//! Puente con el navegador: WebSocket con el servidor y la interfaz en HTML.
+//! Bridge to the browser: WebSocket to the server and the HTML interface.
 //!
-//! La interfaz (barra de herramientas, panel, avisos) es HTML + CSS (`web/theme.css`),
-//! así que su aspecto se cambia sin tocar código. Bevy solo dibuja el mundo 3D.
+//! The interface (toolbar, panel, notices) is HTML + CSS (`web/theme.css`),
+//! so its look can be changed without touching code. Bevy only draws the 3D world.
 
 use protocol::{decode, encode, ClientMsg, ServerMsg};
 use std::cell::RefCell;
@@ -13,7 +13,7 @@ use web_sys::{BinaryType, HtmlElement, MessageEvent, MouseEvent, WebSocket};
 thread_local! {
     static WS: RefCell<Option<WebSocket>> = const { RefCell::new(None) };
     static INBOX: RefCell<VecDeque<ServerMsg>> = const { RefCell::new(VecDeque::new()) };
-    /// Clics en la interfaz HTML: ("tool", nombre) o ("city", hex).
+    /// Clicks on the HTML interface: ("tool", name) or ("city", hex).
     static UI_EVENTS: RefCell<VecDeque<(String, String)>> = const { RefCell::new(VecDeque::new()) };
     static CATALOG_TEXT: RefCell<Option<String>> = const { RefCell::new(None) };
     static CONNECTED: RefCell<bool> = const { RefCell::new(false) };
@@ -27,7 +27,7 @@ pub fn now_ms() -> f64 {
     window().performance().map(|p| p.now()).unwrap_or(0.0)
 }
 
-/// Lo que va tras `#` en la dirección (sin la almohadilla).
+/// What follows `#` in the address (without the hash).
 pub fn location_hash() -> String {
     window()
         .location()
@@ -65,7 +65,7 @@ pub fn set_visible(id: &str, on: bool) {
     }
 }
 
-/// Coloca un elemento (por ejemplo el globo con el coste) junto al ratón.
+/// Places an element (for example the cost bubble) next to the mouse.
 pub fn place(id: &str, x: f32, y: f32) {
     if let Some(e) = el(id) {
         let _ = e.style().set_property("left", &format!("{}px", x + 16.0));
@@ -73,14 +73,14 @@ pub fn place(id: &str, x: f32, y: f32) {
     }
 }
 
-/// Pone o quita una clase en `<body>` (la hoja de estilos decide qué cambia).
+/// Adds or removes a class on `<body>` (the stylesheet decides what changes).
 pub fn body_class(name: &str, on: bool) {
     if let Some(b) = window().document().and_then(|d| d.body()) {
         let _ = b.class_list().toggle_with_force(name, on);
     }
 }
 
-/// Texto escrito en un `<input>`.
+/// Text typed in an `<input>`.
 pub fn input_value(id: &str) -> String {
     window()
         .document()
@@ -90,7 +90,7 @@ pub fn input_value(id: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Almacenamiento del navegador (sobrevive a recargar la página).
+/// Browser storage (survives page reloads).
 pub fn stored(key: &str) -> Option<String> {
     window().local_storage().ok()??.get_item(key).ok()?
 }
@@ -128,7 +128,7 @@ pub fn connected() -> bool {
     CONNECTED.with(|c| *c.borrow())
 }
 
-/// Marca el botón activo de un grupo (`data-tool` o `data-hex`).
+/// Marks the active button of a group (`data-tool` or `data-hex`).
 pub fn mark_active(container: &str, attr: &str, value: &str) {
     let Some(c) = el(container) else { return };
     let Ok(list) = c.query_selector_all(&format!("[{attr}]")) else {
@@ -152,7 +152,10 @@ pub fn start() -> Result<(), JsValue> {
     } else {
         "ws"
     };
-    let ws = WebSocket::new(&format!("{}://{}/ws", proto, loc.host()?))?;
+    // Relative to the page, so the game can be published under a subpath.
+    let path = loc.pathname()?;
+    let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
+    let ws = WebSocket::new(&format!("{}://{}{}/ws", proto, loc.host()?, dir))?;
     ws.set_binary_type(BinaryType::Arraybuffer);
     {
         let cb = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {
@@ -174,14 +177,14 @@ pub fn start() -> Result<(), JsValue> {
     {
         let cb = Closure::<dyn FnMut()>::new(move || {
             CONNECTED.with(|c| *c.borrow_mut() = false);
-            set_html("status", "Conexión perdida con el servidor");
+            set_html("status", "Lost connection to the server");
         });
         ws.set_onclose(Some(cb.as_ref().unchecked_ref()));
         cb.forget();
     }
     WS.with(|w| *w.borrow_mut() = Some(ws));
 
-    // Clics en botones con data-tool o data-hex (delegación de eventos).
+    // Clicks on buttons with data-tool or data-hex (event delegation).
     let cb = Closure::<dyn FnMut(MouseEvent)>::new(move |e: MouseEvent| {
         let mut node: Option<web_sys::Element> = e.target().and_then(|t| t.dyn_into().ok());
         while let Some(x) = node {
@@ -193,8 +196,8 @@ pub fn start() -> Result<(), JsValue> {
                         _ => "act",
                     };
                     UI_EVENTS.with(|q| q.borrow_mut().push_back((kind.into(), v)));
-                    // Devolver el teclado al juego (si no, el botón se queda el foco y
-                    // dejan de funcionar los atajos).
+                    // Give the keyboard back to the game (otherwise the button keeps the focus and
+                    // shortcuts stop working).
                     if let Some(c) = el("game") {
                         let _ = c.focus();
                     }
@@ -210,7 +213,7 @@ pub fn start() -> Result<(), JsValue> {
         .add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())?;
     cb.forget();
 
-    // Catálogo de arte: se lee del servidor para poder cambiarlo sin recompilar.
+    // Art catalog: read from the server so it can change without recompiling.
     wasm_bindgen_futures::spawn_local(async {
         let text = async {
             let resp = wasm_bindgen_futures::JsFuture::from(

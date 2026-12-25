@@ -1,4 +1,4 @@
-//! Microbenchmark de rutas CCH sobre la rejilla de una ciudad de 1M.
+//! Microbenchmark of CCH routes on the grid of a 1M city.
 use sim_core::cch::{grid_nested_dissection, Cch};
 use sim_core::rng::Rng;
 use std::time::Instant;
@@ -25,12 +25,12 @@ fn main() {
     let order = grid_nested_dissection(side, side);
     let t = Instant::now();
     let mut cch = Cch::build(n, &edges, &order);
-    println!("estructura: {:?}, {} arcos", t.elapsed(), cch.num_arcs());
+    println!("structure: {:?}, {} arcs", t.elapsed(), cch.num_arcs());
     let mut rng = Rng::new(1);
     let w: Vec<u32> = edges.iter().map(|_| rng.range(60, 600)).collect();
     let t = Instant::now();
     cch.customize(&w);
-    println!("personalización: {:?}", t.elapsed());
+    println!("customization: {:?}", t.elapsed());
     let q: Vec<(u32, u32)> = (0..200_000)
         .map(|_| (rng.below(n as u32), rng.below(n as u32)))
         .collect();
@@ -41,7 +41,7 @@ fn main() {
         s += cch.distance(a, b) as u64;
     }
     println!(
-        "solo distancia: {:.2} µs",
+        "distance only: {:.2} µs",
         t.elapsed().as_secs_f64() * 1e6 / q.len() as f64
     );
     let t = Instant::now();
@@ -51,7 +51,7 @@ fn main() {
         len += path.len();
     }
     println!(
-        "con ruta: {:.2} µs, {:.0} nodos por ruta ({})",
+        "with route: {:.2} µs, {:.0} nodes per route ({})",
         t.elapsed().as_secs_f64() * 1e6 / q.len() as f64,
         len as f64 / q.len() as f64,
         s % 7

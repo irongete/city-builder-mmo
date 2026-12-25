@@ -1,10 +1,10 @@
-//! Núcleo de simulación de una ciudad (un hexágono) para el prototipo del worker.
+//! Simulation core of a city (one hexagon) for the worker prototype.
 //!
-//! Principios (ver documento de diseño):
-//! - Ciudadanos reales con casa, trabajo o colegio y dinero concretos.
-//! - Simulación por eventos: cada ciudadano tiene exactamente una cita pendiente.
-//! - Datos en columnas (SoA) para recorrer y serializar rápido.
-//! - Libro contable cerrado: el dinero solo cambia de cuenta.
+//! Principles (see the design document):
+//! - Real citizens with a specific home, job or school and money.
+//! - Event-based simulation: each citizen has exactly one pending appointment.
+//! - Data in columns (SoA) for fast iteration and serialization.
+//! - Closed ledger: money only changes accounts.
 
 pub mod abandon;
 pub mod build;

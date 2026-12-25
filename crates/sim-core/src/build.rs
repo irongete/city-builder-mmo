@@ -1,8 +1,8 @@
-//! Construir y crecer: órdenes del jugador, obras aceleradas e inmigración.
+//! Building and growing: player orders, accelerated construction and immigration.
 //!
-//! Todo pasa por el servidor: el cliente solo pide ("construye una calle de A a B") y la
-//! ciudad comprueba que es posible y que hay dinero. El crecimiento es real: llega gente
-//! solo si hay vivienda libre y un puesto de trabajo libre para ella.
+//! Everything goes through the server: the client only asks ("build a street from A to B") and
+//! the city checks that it is possible and that there is money. Growth is real: people come
+//! only if there is a vacant home and a job opening for them.
 
 use crate::city::{BuildingKind, NONE};
 use crate::rng::{hash3, Rng};
@@ -10,54 +10,54 @@ use crate::roads::{curve_len, KIND_AVENUE, KIND_LOCAL, P};
 use crate::sim::{Action, Sim, State};
 use crate::time::{GameTime, HOUR, MINUTE};
 
-/// Precio de un metro de calle, en céntimos (las avenidas cuestan el doble).
+/// Price of a meter of street, in cents (avenues cost twice as much).
 pub const ROAD_COST_PER_M: i64 = 10 * 100;
 pub const SCHOOL_COST: i64 = 50_000 * 100;
 pub const PARK_COST: i64 = 10_000 * 100;
 pub const FIRE_STATION_COST: i64 = 40_000 * 100;
 pub const POLICE_STATION_COST: i64 = 35_000 * 100;
 pub const CLINIC_COST: i64 = 60_000 * 100;
-/// Cada cuánto llegan inmigrantes y se busca trabajo.
+/// How often immigrants arrive and jobs are sought.
 pub const GROWTH_TICK_S: u32 = 15 * MINUTE;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Order {
-    /// Calle de `from` a `to` (en metros). Con `ctrl`, curva con ese punto de control.
+    /// Street from `from` to `to` (in meters). With `ctrl`, a curve with that control point.
     Road {
         from: P,
         ctrl: Option<P>,
         to: P,
         avenue: bool,
     },
-    /// Zonificar un solar (viviendas, comercio, oficinas) o construir un colegio en él.
+    /// Zone a lot (homes, shops, offices) or build a school on it.
     Zone { lot: u32, kind: BuildingKind },
-    /// Demoler un edificio (o cancelar su obra).
+    /// Demolish a building (or cancel its construction).
     DemolishLot { lot: u32 },
-    /// Demoler un tramo de calle. Se devuelve una parte de lo que costó.
+    /// Demolish a street segment. Part of what it cost is refunded.
     DemolishRoad { edge: u32 },
-    /// Fijar los impuestos de la ciudad (porcentajes).
+    /// Set the city's taxes (percentages).
     SetTaxes { income: u8, sales: u8, business: u8 },
-    /// El dueño ha dejado la ciudad: cierra y sus vecinos se van (ver `abandon`). La da
-    /// el servidor, no un jugador.
+    /// The owner has left the city: it closes and its residents leave (see `abandon`). It is
+    /// given by the server, not by a player.
     Abandon,
 }
 
-/// Cuánto le apetece a una familia de fuera mudarse aquí según los impuestos (1 con los
-/// tipos de partida). Es una decisión de cada familia que llega, no un número inventado:
-/// solo cambia la probabilidad de que una familia concreta se decida.
+/// How much a family from outside likes to move here depending on taxes (1 with the
+/// starting rates). It is a decision by each arriving family, not a made-up number:
+/// it only changes the chance that a particular family makes up its mind.
 pub fn tax_appeal(income_pct: u8, sales_pct: u8) -> f32 {
     let d = 0.04 * (income_pct as f32 - crate::city::INCOME_TAX_PCT as f32)
         + 0.02 * (sales_pct as f32 - crate::city::SALES_TAX_PCT as f32);
     (1.0 - d).clamp(0.1, 1.3)
 }
 
-/// Parte del coste de una calle que se recupera al demolerla.
+/// Part of a street's cost recovered when demolishing it.
 pub const ROAD_REFUND_PCT: i64 = 25;
 
-/// Un metro de puente cuesta esto veces lo que un metro de calle.
+/// A meter of bridge costs this many times a meter of street.
 pub use protocol::terrain::BRIDGE_COST_MULT;
 
-/// Duración de cada obra (acelerada respecto al tiempo real del juego).
+/// Duration of each construction (accelerated relative to the game's real time).
 pub fn build_time(kind: BuildingKind) -> u32 {
     match kind {
         BuildingKind::Residential => 30 * MINUTE,
@@ -72,23 +72,23 @@ pub fn build_time(kind: BuildingKind) -> u32 {
 }
 
 fn eur(c: i64) -> String {
-    let s = (c / 100).to_string();
+    let s = (c / 100).abs().to_string();
     let mut out = String::new();
     for (i, ch) in s.chars().enumerate() {
         if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push('.');
+            out.push(',');
         }
         out.push(ch);
     }
-    out + " €"
+    format!("{}€{out}", if c / 100 < 0 { "−" } else { "" })
 }
 
 impl Sim {
-    /// Aplica una orden del jugador. Devuelve un texto para enseñarle, o el motivo del rechazo.
+    /// Applies a player order. Returns a text to show them, or the reason for the rejection.
     pub fn apply_order(&mut self, order: &Order) -> Result<String, String> {
         let now = self.now();
         if self.city.abandoned_at != crate::city::NONE {
-            return Err("Esta ciudad está abandonada: sus vecinos se están yendo".into());
+            return Err("This city is abandoned: its residents are leaving".into());
         }
         if let Order::Abandon = order {
             return Ok(self.abandon(now));
@@ -102,13 +102,13 @@ impl Sim {
             } => {
                 let max = crate::city::MAX_TAX_PCT;
                 if income > max || sales > max || business > max {
-                    return Err(format!("El máximo es un {max} %"));
+                    return Err(format!("The maximum is {max}%"));
                 }
                 c.budget.income_tax_pct = income;
                 c.budget.sales_tax_pct = sales;
                 c.budget.business_tax_pct = business;
                 Ok(format!(
-                    "Impuestos: renta {income} %, ventas {sales} %, empresas {business} %"
+                    "Taxes: income {income}%, sales {sales}%, business {business}%"
                 ))
             }
             Order::Abandon => unreachable!(),
@@ -125,7 +125,7 @@ impl Sim {
                 } else {
                     ROAD_COST_PER_M
                 };
-                // Los metros en puente cuestan BRIDGE_COST_MULT veces más.
+                // Bridge meters cost BRIDGE_COST_MULT times more.
                 let bridge = protocol::terrain::Profile::of(
                     &c.terrain(),
                     [from.x, from.y],
@@ -137,7 +137,7 @@ impl Sim {
                 let cost = ((len - bridge) as i64 + bridge as i64 * BRIDGE_COST_MULT) * per_m;
                 if c.treasury < cost {
                     return Err(format!(
-                        "Faltan fondos: cuesta {} y hay {}",
+                        "Not enough money: it costs {} and you have {}",
                         eur(cost),
                         eur(c.treasury)
                     ));
@@ -145,16 +145,16 @@ impl Sim {
                 let kind = if avenue { KIND_AVENUE } else { KIND_LOCAL };
                 let r = c.build_road(from, ctrl, to, kind)?;
                 c.treasury -= cost;
-                c.external_net -= cost; // se paga a constructoras de fuera del mundo
+                c.external_net -= cost; // paid to builders from outside the world
                 self.layout_dirty = true;
                 let span = if bridge > 0.0 {
-                    format!(" ({} m en puente)", bridge.round())
+                    format!(" ({} m of bridge)", bridge.round())
                 } else {
                     String::new()
                 };
                 Ok(format!(
-                    "{} construida: {} m{span} por {}",
-                    if avenue { "Avenida" } else { "Calle" },
+                    "{} built: {} m{span} for {}",
+                    if avenue { "Avenue" } else { "Street" },
                     r.length_m.round(),
                     eur(cost)
                 ))
@@ -177,7 +177,7 @@ impl Sim {
                 c.treasury += refund;
                 c.external_net += refund;
                 self.layout_dirty = true;
-                Ok(format!("Calle demolida: se recuperan {}", eur(refund)))
+                Ok(format!("Street demolished: {} refunded", eur(refund)))
             }
             Order::Zone { lot, kind } => {
                 if lot as usize >= c.num_buildings()
@@ -194,14 +194,14 @@ impl Sim {
                             | BuildingKind::Factory
                     )
                 {
-                    return Err("Solar no válido".into());
+                    return Err("Invalid lot".into());
                 }
                 if c.b_kind[lot as usize] != BuildingKind::Empty as u8 {
-                    return Err("Ese solar ya está ocupado".into());
+                    return Err("That lot is already taken".into());
                 }
                 let (gw, node) = (c.bnode(c.gateway), c.bnode(lot));
                 if !c.roads.reachable(gw, node) {
-                    return Err("Esa calle no está conectada con la entrada de la ciudad".into());
+                    return Err("That street is not connected to the city entrance".into());
                 }
                 let cost = match kind {
                     BuildingKind::School => SCHOOL_COST,
@@ -213,7 +213,7 @@ impl Sim {
                 };
                 if c.treasury < cost {
                     return Err(format!(
-                        "Faltan fondos: cuesta {} y hay {}",
+                        "Not enough money: it costs {} and you have {}",
                         eur(cost),
                         eur(c.treasury)
                     ));
@@ -225,30 +225,30 @@ impl Sim {
                 c.pending_builds.push((ready, lot));
                 self.layout_dirty = true;
                 let what = match kind {
-                    BuildingKind::Residential => "Viviendas",
-                    BuildingKind::Shop => "Comercio",
-                    BuildingKind::Office => "Oficinas",
-                    BuildingKind::Park => "Parque",
-                    BuildingKind::FireStation => "Parque de bomberos",
-                    BuildingKind::PoliceStation => "Comisaría",
-                    BuildingKind::Clinic => "Centro de salud",
-                    BuildingKind::Factory => "Industria",
-                    _ => "Colegio",
+                    BuildingKind::Residential => "Homes",
+                    BuildingKind::Shop => "Shop",
+                    BuildingKind::Office => "Offices",
+                    BuildingKind::Park => "Park",
+                    BuildingKind::FireStation => "Fire station",
+                    BuildingKind::PoliceStation => "Police station",
+                    BuildingKind::Clinic => "Clinic",
+                    BuildingKind::Factory => "Factory",
+                    _ => "School",
                 };
                 let paid = if cost > 0 {
-                    format!(" por {}", eur(cost))
+                    format!(" for {}", eur(cost))
                 } else {
                     String::new()
                 };
                 Ok(format!(
-                    "{what} en obras{paid}: listas en {} min",
+                    "{what} under construction{paid}: ready in {} min",
                     build_time(kind) / 60
                 ))
             }
         }
     }
 
-    /// Termina las obras cuya hora ha llegado.
+    /// Finishes the constructions whose time has come.
     pub(crate) fn finish_builds(&mut self, t: GameTime) {
         let mut done = Vec::new();
         self.city.pending_builds.retain(|&(at, b)| {
@@ -265,11 +265,11 @@ impl Sim {
         }
     }
 
-    /// Búsqueda de empleo e inmigración.
+    /// Job hunting and immigration.
     pub(crate) fn growth_tick(&mut self, t: GameTime) {
         self.city.match_seats();
         if self.city.abandoned_at != NONE {
-            return; // nadie quiere venir a vivir aquí
+            return; // nobody wants to come and live here
         }
         let mut rng = Rng::new(hash3(
             self.city.seed,
@@ -284,7 +284,7 @@ impl Sim {
             if home == NONE {
                 break;
             }
-            // Cada familia mira la casa concreta: impuestos y si tiene un parque cerca.
+            // Each family looks at the specific home: taxes and whether there is a park nearby.
             let b = &self.city.budget;
             let park = if self.city.has_park_near(home) {
                 1.25
@@ -312,7 +312,7 @@ impl Sim {
             }
             let new = self.city.add_household(home, &mut rng, true);
             if new.is_empty() {
-                break; // no hay trabajo para nadie más
+                break; // there is no work for anyone else
             }
             for i in new {
                 self.stats.immigrants += 1;

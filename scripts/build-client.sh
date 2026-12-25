@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Compila el cliente web a wasm y genera web/pkg. Necesita:
+# Compiles the web client to wasm and generates web/pkg. Requires:
 #   rustup target add wasm32-unknown-unknown
 #   cargo install wasm-bindgen-cli --version 0.2.130
 set -e

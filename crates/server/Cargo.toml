@@ -5,17 +5,17 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-# Builds de desarrollo: puntos de medida y /metrics para Prometheus.
-# Producción: cargo build --release -p server --no-default-features
-default = ["metricas"]
-metricas = ["sim-core/metricas"]
+# Development builds: measuring points and /metrics for Prometheus.
+# Production: cargo build --release -p server --no-default-features
+default = ["metrics"]
+metrics = ["sim-core/metrics"]
 
 [dependencies]
 sim-core = { path = "../sim-core" }
 protocol = { path = "../protocol" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
 axum = { version = "0.8", features = ["ws"] }
-tower-http = { version = "0.7", features = ["fs"] }
+tower-http = { version = "0.7", features = ["fs", "set-header"] }
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1", features = ["alloc"] }
 getrandom = "0.3"

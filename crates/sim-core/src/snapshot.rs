@@ -1,7 +1,7 @@
-//! Snapshot de una ciudad: todas las columnas en binario, comprimido con zstd.
+//! Snapshot of a city: all the columns in binary, compressed with zstd.
 //!
-//! Es lo que viajaría de un worker a otro al mover la ciudad. La cola de eventos no se
-//! guarda: se reconstruye desde `c_next_time` / `c_next_action`.
+//! It is what would travel from one worker to another when moving the city. The event queue is
+//! not saved: it is rebuilt from `c_next_time` / `c_next_action`.
 
 use crate::city::City;
 use crate::rng::mix64;
@@ -126,7 +126,7 @@ pub fn save(city: &City, now: u32) -> (Vec<u8>, SnapshotReport) {
         seen.push(q as u64);
     }
     put(&mut raw, &seen);
-    // Comercio (añadido después: los snapshots antiguos acaban antes).
+    // Trade (added later: old snapshots end earlier).
     let g = &city.goods;
     put(&mut raw, &g.product);
     put(&mut raw, &g.stock);
@@ -173,13 +173,13 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
     let raw = zstd::decode_all(data).expect("zstd");
     let decompress = t0.elapsed();
     let t1 = Instant::now();
-    assert_eq!(&raw[..8], MAGIC, "formato de snapshot desconocido");
+    assert_eq!(&raw[..8], MAGIC, "unknown snapshot format");
     let mut p = 8;
     let hdr: Vec<u64> = take(&raw, &mut p);
     let (seed, w, h, now) = (hdr[0], hdr[1] as u32, hdr[2] as u32, hdr[3] as u32);
     let (hex, gateway) = (hdr[4] as u32, hdr[5] as u32);
     let (growth, next_household) = (hdr[6] != 0, hdr[7] as u32);
-    // Los snapshots de antes del paisaje no lo llevan: terreno de siempre.
+    // Snapshots from before landscapes don't have one: classic terrain.
     let landscape = if hdr.len() >= 13 {
         protocol::terrain::Landscape {
             hills: f32::from_bits(hdr[10] as u32),
@@ -270,7 +270,7 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
             factories: Vec::new(),
         }
     } else {
-        // Snapshot de antes del comercio: cada tienda con un producto y algo de género.
+        // Snapshot from before trade: each shop with one product and some stock.
         let mut g = crate::goods::Goods::default();
         g.fit(b_kind.len());
         for (b, &k) in b_kind.iter().enumerate() {
@@ -281,7 +281,7 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
         }
         g
     };
-    // Abandono (añadido después).
+    // Abandonment (added later).
     let ab: Vec<u64> = if p < raw.len() {
         take(&raw, &mut p)
     } else {
@@ -292,7 +292,7 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
     } else {
         Vec::new()
     };
-    assert_eq!(p, raw.len(), "bytes sobrantes en el snapshot");
+    assert_eq!(p, raw.len(), "leftover bytes in the snapshot");
     let deserialize = t1.elapsed();
     let t2 = Instant::now();
     let roads = Roads::from_parts(
@@ -398,7 +398,7 @@ pub fn load(data: &[u8]) -> (City, u32, LoadReport) {
     )
 }
 
-/// Huella del estado completo, para comprobar que dos ciudades son idénticas.
+/// Fingerprint of the full state, to check that two cities are identical.
 pub fn fingerprint(city: &City) -> u64 {
     fn fold<T: Pod>(h: u64, col: &[T]) -> u64 {
         let bytes: &[u8] = bytemuck::cast_slice(col);

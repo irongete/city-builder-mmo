@@ -1,4 +1,4 @@
-//! Geometría: curvas de las calles y mallas de calzada.
+//! Geometry: street curves and road meshes.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
@@ -22,7 +22,7 @@ pub fn curve_len(a: V2, c: V2, b: V2) -> f32 {
     len
 }
 
-/// Punto de la curva más cercano a `p`: (distancia, punto).
+/// Point on the curve closest to `p`: (distance, point).
 pub fn closest_on_curve(a: V2, c: V2, b: V2, p: V2) -> (f32, V2) {
     let mut best = (f32::MAX, a);
     let n = 48;
@@ -46,8 +46,8 @@ pub fn closest_on_curve(a: V2, c: V2, b: V2, p: V2) -> (f32, V2) {
     best
 }
 
-/// Una tira de `width` metros a lo largo de cada tramo, a altura `y`. La textura se
-/// repite cada `v_len` metros a lo largo (u = 0 a un lado y 1 al otro).
+/// A strip `width` meters wide along each segment, at height `y`. The texture
+/// repeats every `v_len` meters lengthwise (u = 0 on one side and 1 on the other).
 pub fn road_mesh(
     nodes: &[V2],
     edges: &[&Edge],
@@ -89,7 +89,7 @@ pub fn road_mesh(
                 base + 2 * i + 2,
                 base + 2 * i + 3,
             );
-            // Cara superior hacia +Y para recibir la misma luz que los cruces.
+            // Top face towards +Y so it gets the same light as the junctions.
             idx.extend_from_slice(&[l0, l1, r0, r0, l1, r1]);
         }
     }
@@ -103,10 +103,10 @@ pub fn road_mesh(
     .with_inserted_indices(Indices::U32(idx))
 }
 
-/// Copia una pieza de calle modelada (x = de lado a lado, y = arriba, z = a lo largo, de 0
-/// a `seg_len`) tantas veces como quepa en cada tramo y la dobla siguiendo la curva. Cada
-/// copia se estira un poco para que el tramo quede justo. Devuelve `None` si a la malla le
-/// faltan posiciones o índices.
+/// Copies a modelled street piece (x = side to side, y = up, z = lengthwise, from 0
+/// to `seg_len`) as many times as fits in each segment and bends it along the curve. Each
+/// copy is stretched a little so the segment fits exactly. Returns `None` if the mesh is
+/// missing positions or indices.
 pub fn deform_along(
     nodes: &[V2],
     edges: &[&Edge],
@@ -134,7 +134,7 @@ pub fn deform_along(
             V2::new(e.ctrl[0], e.ctrl[1]),
             nodes[e.b as usize],
         );
-        // Tabla de longitud acumulada para pasar de metros a parámetro t.
+        // Table of accumulated length to convert meters to parameter t.
         const N: usize = 64;
         let mut acc = [0f32; N + 1];
         let mut prev = a;
@@ -164,7 +164,7 @@ pub fn deform_along(
                 let dir = (bezier(a, c, b, (t + 0.01).min(1.0))
                     - bezier(a, c, b, (t - 0.01).max(0.0)))
                 .normalize_or(V2::X);
-                // Lado derecho de la marcha.
+                // Right-hand side of travel.
                 let side = V2::new(-dir.y, dir.x);
                 let w = q + side * p[0];
                 pos.push([w.x, prof.at(t) + p[1], w.y]);
@@ -188,9 +188,9 @@ pub fn deform_along(
     )
 }
 
-/// Malla del terreno: rejilla de `n`×`n` celdas sobre el cuadrado [x0, x0 + side], con
-/// colores por altura (arena junto al agua, hierba, monte).
-/// `hole`: cuadrado [0, hole] que se deja sin tapar (lo cubre otra malla más fina).
+/// Terrain mesh: grid of `n`×`n` cells over the square [x0, x0 + side], with
+/// colors by height (sand by the water, grass, hills).
+/// `hole`: square [0, hole] left uncovered (another, finer mesh covers it).
 pub fn terrain_mesh(
     t: &Terrain,
     x0: f32,
@@ -230,7 +230,7 @@ pub fn terrain_mesh(
             } else {
                 mixc(grass, high, ((y - 12.0) / 18.0).clamp(0.0, 1.0))
             };
-            // Variación suave en coordenadas mundiales, también en mapas planos.
+            // Smooth variation in world coordinates, on flat maps too.
             let x = x0 + i as f32 * cell;
             let z = x0 + j as f32 * cell;
             let light = 0.88

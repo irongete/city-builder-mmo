@@ -1,10 +1,10 @@
-# Prometheus + Grafana para mirar el rendimiento de la simulación en local.
+# Prometheus + Grafana to watch the simulation's performance locally.
 #
-#   1. Arranca el juego como siempre (npm run start): expone http://localhost:8080/metrics
-#   2. En esta carpeta: docker compose up -d
-#   3. Abre http://localhost:3000 → panel "Simulación · rendimiento"
+#   1. Start the game as usual (npm run start): it exposes http://localhost:8080/metrics
+#   2. In this folder: docker compose up -d
+#   3. Open http://localhost:3000 → dashboard "Simulation · performance"
 #
-# Prometheus (http://localhost:9090) lee las métricas del servidor cada 5 s.
+# Prometheus (http://localhost:9090) reads the server's metrics every 5 s.
 services:
   prometheus:
     image: prom/prometheus:v3.5.0
@@ -13,26 +13,26 @@ services:
       - --storage.tsdb.retention.time=15d
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - prometheus-datos:/prometheus
+      - prometheus-data:/prometheus
     ports:
       - "9090:9090"
     extra_hosts:
-      # En Linux, host.docker.internal no existe por defecto.
+      # On Linux, host.docker.internal does not exist by default.
       - "host.docker.internal:host-gateway"
     restart: unless-stopped
 
   grafana:
     image: grafana/grafana:12.1.0
     environment:
-      # Solo para uso local: entra sin usuario y con permisos de edición.
+      # For local use only: opens without a user and with edit permissions.
       - GF_AUTH_ANONYMOUS_ENABLED=true
       - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
       - GF_AUTH_DISABLE_LOGIN_FORM=true
-      - GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/var/lib/grafana/dashboards/simulacion.json
+      - GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/var/lib/grafana/dashboards/simulation.json
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
-      - grafana-datos:/var/lib/grafana
+      - grafana-data:/var/lib/grafana
     ports:
       - "3000:3000"
     depends_on:
@@ -40,5 +40,5 @@ services:
     restart: unless-stopped
 
 volumes:
-  prometheus-datos:
-  grafana-datos:
+  prometheus-data:
+  grafana-data:

@@ -1,7 +1,7 @@
-//! Benchmark del paso 3: varias ciudades en varios workers, con viajes entre ellas y
-//! una ciudad movida de worker en caliente.
+//! Step 3 benchmark: several cities on several workers, with trips between them and
+//! a city moved to another worker live.
 //!
-//! Uso: cargo run --release -p bench --bin world -- [ciudades] [ciudadanos_por_ciudad] [workers] [días]
+//! Usage: cargo run --release -p bench --bin world -- [cities] [citizens_per_city] [workers] [days]
 
 use sim_core::sim::ACTION_NAMES;
 use sim_core::time::{DAY, HOUR, MINUTE};
@@ -12,7 +12,7 @@ fn n(v: u64) -> String {
     let mut out = String::new();
     for (i, ch) in s.chars().enumerate() {
         if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push('.');
+            out.push(',');
         }
         out.push(ch);
     }
@@ -24,24 +24,24 @@ fn check(w: &World, rep: &[sim_core::world::CityReport], when: &str) -> String {
     let present: usize = rep.iter().map(|r| r.present).sum();
     let money: i64 = rep.iter().map(|r| r.money).sum::<i64>() + transit_money;
     let out = format!(
-        "- Personas {}: {} presentes + {} en la carretera entre ciudades = {} (población {}) → {}",
+        "- People {}: {} present + {} on the road between cities = {} (population {}) → {}",
         when,
         n(present as u64),
         n(transit_n as u64),
         n((present + transit_n) as u64),
         n(w.total_population as u64),
         if present + transit_n == w.total_population {
-            "nadie duplicado ni perdido"
+            "nobody duplicated or lost"
         } else {
             "ERROR"
         }
     ) + &format!(
-        "\n- Dinero {}: {} céntimos (incluido el que viaja con la gente) vs {} al inicio → {}",
+        "\n- Money {}: {} cents (including what travels with people) vs {} at the start → {}",
         when,
         money,
         w.initial_money,
         if money == w.initial_money {
-            "cuadra"
+            "balanced"
         } else {
             "ERROR"
         }
@@ -77,33 +77,30 @@ fn main() {
     let days: u32 = a.get(4).and_then(|s| s.parse().ok()).unwrap_or(2);
 
     println!(
-        "# Paso 3: {} ciudades × {} ciudadanos en {} workers, {} días\n",
+        "# Step 3: {} cities × {} citizens on {} workers, {} days\n",
         cities,
         n(per_city as u64),
         workers,
         days
     );
 
-    // --- Mundo A: con migraciones en caliente ---
+    // --- World A: with live migrations ---
     let mut w = World::new(params(cities, per_city, workers));
-    println!("## Mundo");
+    println!("## World");
     println!(
-        "- Población total: {} en {} ciudades (anillo de hexágonos vecinos)",
+        "- Total population: {} in {} cities (ring of neighboring hexagons)",
         n(w.total_population as u64),
         cities
     );
     println!(
-        "- Personas con empleo en una ciudad vecina: {} ({:.1}% de la población)",
+        "- People employed in a neighboring city: {} ({:.1}% of the population)",
         n(w.cross_jobs as u64),
         100.0 * w.cross_jobs as f64 / w.total_population as f64
     );
-    println!(
-        "- Generación en paralelo: {:.2} s\n",
-        w.gen_time.as_secs_f64()
-    );
+    println!("- Parallel generation: {:.2} s\n", w.gen_time.as_secs_f64());
 
-    // Migraciones: a las 7:30 del primer día (hora punta, con gente cruzando) se mueve la
-    // ciudad 0 a otro worker, y a mediodía del segundo día la 1.
+    // Migrations: at 7:30 on the first day (rush hour, with people crossing) city 0 moves
+    // to another worker, and at noon on the second day city 1 does.
     let plan = [(7 * HOUR + 30 * MINUTE, 0u32), (DAY + 12 * HOUR, 1u32)];
     for &(at, hex) in &plan {
         if at < days * DAY && hex < cities && workers > 1 {
@@ -112,18 +109,18 @@ fn main() {
             w.migrate(hex, (from + 1) % workers);
         }
     }
-    // Foto a las 13:00 del último día: mucha gente trabajando o de turismo en otra ciudad.
+    // Picture at 13:00 on the last day: many people working or sightseeing in another city.
     let noon = (days - 1) * DAY + 13 * HOUR;
     w.run_until(noon);
     let rep_noon = w.report();
-    let check_noon = check(&w, &rep_noon, "a las 13:00 del último día");
+    let check_noon = check(&w, &rep_noon, "at 13:00 on the last day");
     w.run_until(days * DAY);
     let rep = w.report();
 
-    println!("## Simulación");
+    println!("## Simulation");
     let wall = w.wall.as_secs_f64();
     println!(
-        "- Tiempo real: {:.1} s para {} días → {:.0}× tiempo real",
+        "- Real time: {:.1} s for {} days → {:.0}× real time",
         wall,
         days,
         (days * DAY) as f64 / wall
@@ -134,7 +131,7 @@ fn main() {
         .map(|d| d.as_secs_f64() * 1e3)
         .collect();
     busy.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    println!("- Pasos de 60 s de juego: {}; el worker más lento tarda {:.1} ms de mediana y {:.0} ms en el peor paso (en tiempo real hay 60.000 ms)",
+    println!("- 60 s game steps: {}; the slowest worker takes a median of {:.1} ms and {:.0} ms in the worst step (in real time there are 60,000 ms)",
         n(w.steps), busy[busy.len() / 2], busy[busy.len() - 1]);
     let total_events: u64 = rep.iter().map(|r| r.stats.events).sum();
     let mut by_action = [0u64; ACTION_NAMES.len()];
@@ -144,28 +141,28 @@ fn main() {
         }
     }
     println!(
-        "- Eventos: {} ({:.1} por ciudadano y día)",
+        "- Events: {} ({:.1} per citizen and day)",
         n(total_events),
         total_events as f64 / w.total_population as f64 / days as f64
     );
     println!(
-        "- Salidas hacia otra ciudad: {} · Entradas: {}",
+        "- Departures to another city: {} · Arrivals: {}",
         n(by_action[9]),
         n(by_action[10])
     );
     let tourist: u64 = rep.iter().map(|r| r.stats.tourist_trips).sum();
     let dups: u64 = rep.iter().map(|r| r.stats.duplicates_ignored).sum();
-    println!("- Viajes de turismo a otra ciudad: {}", n(tourist));
-    println!("- Traspasos encaminados: {} (incluye {} duplicados inyectados a propósito; {} descartados por el destino)",
+    println!("- Sightseeing trips to another city: {}", n(tourist));
+    println!("- Transfers routed: {} (includes {} duplicates injected on purpose; {} discarded by the destination)",
         n(w.transfers_routed), n(w.duplicates_injected), n(dups));
     println!();
 
-    println!("## Ciudades a las 13:00 del último día");
-    println!("| Ciudad | Worker | Presentes | Visitantes | Residentes fuera | Ventas acumuladas | Impuestos acumulados | Refresco de tráfico |");
+    println!("## Cities at 13:00 on the last day");
+    println!("| City | Worker | Present | Visitors | Residents away | Total sales | Total taxes | Traffic refresh |");
     println!("| --- | --- | --- | --- | --- | --- | --- | --- |");
     for r in &rep_noon {
         println!(
-            "| {} | {} | {} | {} | {} | {} € | {} € | {:.0} ms |",
+            "| {} | {} | {} | {} | {} | €{} | €{} | {:.0} ms |",
             r.hex,
             w.directory[&r.hex].0,
             n(r.present as u64),
@@ -178,9 +175,9 @@ fn main() {
     }
     println!();
 
-    println!("## Migraciones en caliente");
+    println!("## Live migrations");
     for m in &w.migrations {
-        println!("- Ciudad {} del worker {} al {} ({}): {:.0} ms en total (guardar {:.0} ms, snapshot {:.1} MB, cargar {:.0} ms de los que {:.0} ms son la estructura de calles); {} viajeros en camino hacia ella redirigidos al nuevo worker",
+        println!("- City {} from worker {} to {} ({}): {:.0} ms in total (save {:.0} ms, snapshot {:.1} MB, load {:.0} ms of which {:.0} ms are the street structure); {} travelers on their way to it rerouted to the new worker",
             m.hex, m.from, m.to, sim_core::time::fmt(m.at), m.total.as_secs_f64() * 1e3,
             (m.save.serialize + m.save.compress).as_secs_f64() * 1e3, m.save.compressed_bytes as f64 / 1e6,
             (m.load.decompress + m.load.deserialize + m.load.roads_prepare).as_secs_f64() * 1e3, m.load.roads_prepare.as_secs_f64() * 1e3,
@@ -188,13 +185,13 @@ fn main() {
     }
     println!();
 
-    println!("## Invariantes");
+    println!("## Invariants");
     println!("{}", check_noon);
-    println!("{}", check(&w, &rep, "a medianoche, al final"));
+    println!("{}", check(&w, &rep, "at midnight, at the end"));
     let fp_a: Vec<u64> = rep.iter().map(|r| r.fingerprint).collect();
     drop(w);
 
-    // --- Mundo B: mismo mundo con un solo worker y sin migraciones ---
+    // --- World B: same world with a single worker and no migrations ---
     let mut b = World::new(WorldParams {
         duplicate_every: 0,
         ..params(cities, per_city, 1)
@@ -202,25 +199,25 @@ fn main() {
     b.run_until(days * DAY);
     let fp_b: Vec<u64> = b.report().iter().map(|r| r.fingerprint).collect();
     println!(
-        "- Mismo mundo en 1 worker, sin migraciones ni duplicados: estado final {}",
+        "- Same world on 1 worker, without migrations or duplicates: final state {}",
         if fp_a == fp_b {
-            "idéntico ciudad a ciudad (las migraciones y los duplicados no alteran nada)"
+            "identical city by city (migrations and duplicates change nothing)"
         } else {
-            "DISTINTO"
+            "DIFFERENT"
         }
     );
     println!(
-        "- Tiempo con 1 worker: {:.1} s (con {} workers: {:.1} s)",
+        "- Time with 1 worker: {:.1} s (with {} workers: {:.1} s)",
         b.wall.as_secs_f64(),
         workers,
         wall
     );
     assert_eq!(fp_a, fp_b);
 
-    // Con la feature `metricas` (por defecto en el benchmark): tiempo por bloque.
-    sim_core::metrics::volcar();
-    let tabla = sim_core::metrics::tabla();
-    if !tabla.is_empty() {
-        println!("\n## Tiempo por bloque (métricas)\n\n{tabla}");
+    // With the `metrics` feature (on by default in the benchmark): time per block.
+    sim_core::metrics::flush();
+    let table = sim_core::metrics::table();
+    if !table.is_empty() {
+        println!("\n## Time per block (metrics)\n\n{table}");
     }
 }
