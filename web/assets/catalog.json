@@ -1,5 +1,5 @@
 {
-  "_comentario": "Catálogo de arte. Cambia 'box' por 'model': 'models/tu_modelo.glb#Scene0' para usar tus modelos (deben mirar hacia +Z; usa yaw_deg si no). Varias entradas = variantes.",
+  "_comment": "Art catalog. Replace 'box' with 'model': 'models/your_model.glb#Scene0' to use your own models (they must face +Z; otherwise use yaw_deg). Several entries = variants.",
   "buildings": {
     "residential": [
       {
@@ -1181,8 +1181,8 @@
       "sidewalk": 2,
       "sidewalk_color": "#bcbcb5",
       "line_color": "",
-      "texture": "textures/calzada.png",
-      "sidewalk_texture": "textures/acera.png",
+      "texture": "textures/road.png",
+      "sidewalk_texture": "textures/sidewalk.png",
       "texture_length_m": 8
     },
     "avenue": {
@@ -1191,13 +1191,13 @@
       "sidewalk": 2.5,
       "sidewalk_color": "#bcbcb5",
       "line_color": "#e8e2c8",
-      "texture": "textures/avenida.png",
-      "sidewalk_texture": "textures/acera.png",
+      "texture": "textures/avenue.png",
+      "sidewalk_texture": "textures/sidewalk.png",
       "texture_length_m": 8,
-      "_ejemplo_pieza_modelada": "Renombra esta clave a 'segment' para usar una malla glTF doblada por la curva en vez de la textura",
+      "_modelled_piece_example": "Rename this key to 'segment' to use a glTF mesh bent along the curve instead of the texture",
       "_segment": {
-        "mesh": "models/ejemplo_bulevar.gltf#Mesh0/Primitive0",
-        "material": "models/ejemplo_bulevar.gltf#Material0",
+        "mesh": "models/example_boulevard.gltf#Mesh0/Primitive0",
+        "material": "models/example_boulevard.gltf#Material0",
         "length_m": 12
       }
     }
@@ -1282,7 +1282,7 @@
   ],
   "street_props": [
     {
-      "name": "farola",
+      "name": "street_lamp",
       "visual": {
         "box": [0.32, 7, 0.32],
         "color": "#23374a",

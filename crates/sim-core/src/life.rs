@@ -1,14 +1,14 @@
-//! Familia y ciclo de vida: los vecinos cumplen años, se emparejan, tienen hijos, se
-//! independizan y mueren. Todo pasa con personas y casas reales:
-//! - Un bebé nace en la vivienda de su familia (no hace falta casa nueva).
-//! - Un joven solo se independiza si hay una vivienda libre de verdad.
-//! - Una pareja nueva se va a vivir a una de las dos casas y deja la otra libre.
-//! - Al morir, su dinero pasa a su familia o, si no queda nadie, a la ciudad; si era el
-//!   último de la casa, la vivienda queda libre.
+//! Family and life cycle: residents have birthdays, pair up, have children, move
+//! out and die. It all happens with real people and homes:
+//! - A baby is born in its family's home (no new home needed).
+//! - A young person only moves out if there really is a vacant home.
+//! - A new couple goes to live in one of the two homes and leaves the other vacant.
+//! - When someone dies, their money goes to their family or, if nobody is left, to the city; if
+//!   they were the last in the household, the home becomes vacant.
 //!
-//! Solo en las ciudades que crecen (las de los jugadores). Módulo enganchado a la
-//! simulación: los cumpleaños y las muertes, por la noche al acostarse (en casa, sin nada
-//! a medias); las parejas, nacimientos y mudanzas, una vez al día a medianoche.
+//! Only in growing cities (the players' ones). Module hooked into the
+//! simulation: birthdays and deaths, at night at bedtime (at home, with nothing
+//! half done); couples, births and moves, once a day at midnight.
 
 use crate::city::{
     gid, BuildingKind, ADULT_AGE, FLAG_AWAY, FLAG_FREE, FLAG_VISITOR, NONE, RETIRE_AGE,
@@ -18,18 +18,18 @@ use crate::sim::{Action, Sim, State};
 use crate::time::{GameTime, DAY, MINUTE};
 use std::collections::HashMap;
 
-/// Días reales que dura un año de vida. Como las obras, la vida va acelerada: con 1, un
-/// bebé va al colegio a los 4 días, trabaja a los 18 y una vida entera dura unos 3 meses.
+/// Real days a year of life lasts. Like construction, life is accelerated: with 1, a
+/// baby goes to school after 4 days, works after 18 and a whole life lasts about 3 months.
 pub const DAYS_PER_YEAR: u32 = 1;
-/// Probabilidad por año de tener un hijo (pareja con una mujer en edad fértil).
+/// Yearly chance of having a child (couple with a woman of childbearing age).
 pub const BIRTH_CHANCE: f32 = 0.12;
-/// Probabilidad por año de que un adulto sin pareja la busque, y de que un joven que vive
-/// con sus padres se independice si hay casa libre.
+/// Yearly chance that a single adult looks for a partner, and that a young person living
+/// with their parents moves out if there is a vacant home.
 pub const PAIR_CHANCE: f32 = 0.2;
 pub const MOVE_OUT_CHANCE: f32 = 0.25;
 pub const MAX_HOUSEHOLD: usize = 6;
 
-/// Probabilidad de morir en un año, según la edad.
+/// Chance of dying within a year, by age.
 pub fn death_chance(age: u8) -> f32 {
     let a = age as f32;
     if age == 0 {
@@ -41,12 +41,12 @@ pub fn death_chance(age: u8) -> f32 {
     }
 }
 
-/// Sexo, derivado del id global (igual en cualquier ciudad). Va con el nombre.
+/// Sex, derived from the global id (the same in any city). It goes with the name.
 pub fn is_female(gid: u64) -> bool {
     hash3(0x5E_C5, gid, 1) % 2 == 0
 }
 
-/// Una familia vista desde su ciudad: los que viven en la misma casa.
+/// A family as seen from its city: those who live in the same home.
 pub(crate) struct Family {
     pub hh: u32,
     pub home: u32,
@@ -54,15 +54,15 @@ pub(crate) struct Family {
     pub adults: u8,
     pub kids: u8,
     pub fertile: bool,
-    /// Todos están en la ciudad (nadie de viaje por otra).
+    /// Everyone is in the city (nobody traveling elsewhere).
     pub all_here: bool,
 }
 
 impl Sim {
-    /// Al acostarse: cumpleaños, cambios de etapa y, a veces, la muerte. Devuelve si ha
-    /// muerto (no hay que programarle nada más).
+    /// At bedtime: birthdays, stage changes and, sometimes, death. Returns whether they
+    /// died (nothing more needs scheduling).
     pub(crate) fn life_night(&mut self, c: u32, t: GameTime) -> bool {
-        let _m = crate::metrics::medir(crate::metrics::Medida::CiudadVidaNoche);
+        let _m = crate::metrics::measure(crate::metrics::Metric::CityNightLife);
         let i = c as usize;
         self.health_night(i);
         let city = &mut self.city;
@@ -78,14 +78,14 @@ impl Sim {
             && city.c_job_hex[i] == city.hex
             && city.b_kind[job as usize] == BuildingKind::School as u8;
         if (age == ADULT_AGE && local_school) || (age == RETIRE_AGE && job != NONE) {
-            // Deja el colegio (buscará trabajo) o se jubila.
+            // Leaves school (will look for a job) or retires.
             self.release_seat(i);
             if age == RETIRE_AGE {
                 self.stats.retirements += 1;
             }
         }
         let mut rng = Rng::new(hash3(self.city.seed, self.city.c_gid[i], t as u64 ^ 0xDEAD));
-        // Con mala salud se muere antes (hasta el triple de probable).
+        // People in poor health die sooner (up to three times as likely).
         let frail = 1.0 + 2.0 * (1.0 - self.city.health(i) as f32 / 255.0);
         if rng.chance(death_chance(age) * frail) {
             self.die(i);
@@ -94,8 +94,8 @@ impl Sim {
         false
     }
 
-    /// Cada noche la salud cambia según la vida que lleva: la edad la desgasta, el hambre
-    /// y el aburrimiento también; dormir, divertirse y vivir cerca de un parque la cuidan.
+    /// Every night health changes with the life they lead: age wears it down, and so do hunger
+    /// and boredom; sleeping, having fun and living near a park look after it.
     fn health_night(&mut self, i: usize) {
         let c = &self.city;
         let age = c.c_age[i];
@@ -105,7 +105,7 @@ impl Sim {
             60..=74 => -6,
             _ => -10,
         };
-        d += 4; // dormir
+        d += 4; // sleeping
         if c.c_fun[i] < 60 {
             d -= 4;
         } else if c.c_fun[i] > 170 {
@@ -133,8 +133,8 @@ impl Sim {
                 && city.c_home_hex[j] == hex
                 && city.c_flags[j] & (FLAG_FREE | FLAG_VISITOR) == 0
         };
-        // Herencia: a alguien de la familia que esté aquí (mejor un adulto); si no, a la
-        // ciudad. El dinero no sale del mundo.
+        // Inheritance: to someone in the family who is here (preferably an adult); otherwise to
+        // the city. The money does not leave the world.
         let mut heir = NONE as usize;
         let mut anyone = false;
         for j in 0..city.num_citizens() {
@@ -167,8 +167,8 @@ impl Sim {
         self.stats.deaths += 1;
     }
 
-    /// Una vez al día, a medianoche: nacimientos, jóvenes que se independizan y parejas.
-    /// Cada familia vive como mucho uno de estos cambios al día.
+    /// Once a day, at midnight: births, young people moving out and couples.
+    /// Each family goes through at most one of these changes a day.
     pub(crate) fn life_day(&mut self, t: GameTime) {
         let families = self.families();
         let mut rng = Rng::new(hash3(
@@ -192,7 +192,7 @@ impl Sim {
                 continue;
             }
             if f.adults >= 2 && f.all_here && moves_left > 0 {
-                // ¿Hay un hijo mayor que quiera irse? Solo si queda una casa libre.
+                // Is there a grown child who wants to leave? Only if a vacant home is left.
                 let kid = f.members.iter().copied().find(|&m| {
                     let a = self.city.c_age[m as usize];
                     (20..=35).contains(&a)
@@ -228,8 +228,8 @@ impl Sim {
                 }
             }
         }
-        // Se emparejan de dos en dos, en orden al azar. La familia que se muda deja su
-        // vivienda libre.
+        // They pair up two by two, in random order. The family that moves leaves its
+        // home vacant.
         for n in (1..lookers.len()).rev() {
             lookers.swap(n, rng.below(n as u32 + 1) as usize);
         }
@@ -281,7 +281,7 @@ impl Sim {
         self.stats.births += 1;
     }
 
-    /// Familias de residentes, en orden de aparición (determinista).
+    /// Families of residents, in order of appearance (deterministic).
     pub(crate) fn families(&self) -> Vec<Family> {
         let c = &self.city;
         let mut index: HashMap<(u32, u32), usize> = HashMap::new();
@@ -326,8 +326,8 @@ impl Sim {
     }
 }
 
-/// Viviendas cuyo número de hogares ocupados (`b_used`) no coincide con las familias que
-/// viven en ellas. Los que ya se van del mundo (su casa se derribó) no cuentan. Debe ser 0.
+/// Homes whose number of occupying households (`b_used`) does not match the families
+/// living in them. Those already leaving the world (home torn down) don't count. Must be 0.
 pub fn home_mismatches(c: &crate::City) -> u32 {
     use crate::sim::Purpose;
     let mut seen: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();

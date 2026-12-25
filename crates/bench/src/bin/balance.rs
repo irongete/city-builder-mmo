@@ -1,6 +1,6 @@
-//! Compara el mismo mundo con y sin reparto automático por carga.
+//! Compares the same world with and without automatic load balancing.
 //!
-//! Uso: cargo run --release -p bench --bin balance -- [ciudades] [ciudadanos_por_ciudad] [workers] [días]
+//! Usage: cargo run --release -p bench --bin balance -- [cities] [citizens_per_city] [workers] [days]
 
 use sim_core::time::{fmt, DAY, HOUR, MINUTE};
 use sim_core::world::{World, WorldParams};
@@ -31,7 +31,7 @@ fn main() {
     let days: u32 = a.get(4).and_then(|s| s.parse().ok()).unwrap_or(1);
     let p = params(cities, per_city, workers, false);
     println!(
-        "# Reparto por carga: {} ciudades de tamaño variable ({}), {} workers, {} día(s)\n",
+        "# Load balancing: {} cities of varying size ({}), {} workers, {} day(s)\n",
         cities,
         (0..cities)
             .map(|h| p.city_size(h).to_string())
@@ -45,8 +45,8 @@ fn main() {
     let mut rows = Vec::new();
     for (label, w, rb) in [
         ("1 worker", 1, false),
-        ("reparto fijo", workers, false),
-        ("reparto por carga", workers, true),
+        ("fixed assignment", workers, false),
+        ("balanced by load", workers, true),
     ] {
         let mut world = World::new(params(cities, per_city, w, rb));
         world.run_until(days * DAY);
@@ -66,16 +66,16 @@ fn main() {
             world.migrations.len(),
         ));
         if rb {
-            println!("## Repartos");
+            println!("## Rebalances");
             for r in &world.rebalances {
                 if !r.moves.is_empty() {
                     let mv: Vec<String> = r
                         .moves
                         .iter()
-                        .map(|(h, f, t)| format!("ciudad {} del worker {} al {}", h, f, t))
+                        .map(|(h, f, t)| format!("city {} from worker {} to {}", h, f, t))
                         .collect();
                     println!(
-                        "- {}: desequilibrio {:.2} → {:.2} ({})",
+                        "- {}: imbalance {:.2} → {:.2} ({})",
                         fmt(r.at),
                         r.imbalance_before,
                         r.imbalance_after,
@@ -90,16 +90,11 @@ fn main() {
                 .take(4)
                 .map(|r| format!("{:.2}", r.imbalance_before))
                 .collect();
-            println!(
-                "- Desequilibrio en las últimas revisiones: {}\n",
-                tail.join(", ")
-            );
+            println!("- Imbalance in the latest checks: {}\n", tail.join(", "));
         }
     }
-    println!("## Resultado");
-    println!(
-        "| Configuración | Workers | Tiempo | Aceleración vs 1 worker | Paso p99 | Migraciones |"
-    );
+    println!("## Result");
+    println!("| Configuration | Workers | Time | Speedup vs 1 worker | Step p99 | Migrations |");
     println!("| --- | --- | --- | --- | --- | --- |");
     let base = rows[0].2;
     for (label, w, t, p99, m) in &rows {
@@ -115,8 +110,8 @@ fn main() {
     }
     let same = fps.iter().all(|f| f == &fps[0]);
     println!(
-        "\n- Estado final idéntico en las tres configuraciones: {}",
-        if same { "sí" } else { "NO" }
+        "\n- Identical final state in the three configurations: {}",
+        if same { "yes" } else { "NO" }
     );
     assert!(same);
 }

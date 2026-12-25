@@ -1,12 +1,12 @@
-//! Ciudades abandonadas. Cuando su dueño deja de jugar, la ciudad cierra poco a poco:
-//! - Cierran a la vez empresas, colegios y servicios (quien trabajaba allí, también si
-//!   venía de otra ciudad, se queda sin puesto al llegar).
-//! - Cada medianoche se cierra una parte de las viviendas. Cada familia que se queda sin
-//!   casa se muda junta a la ciudad vecina con más viviendas libres, o se va del mundo si
-//!   no hay ninguna. Allí ocupa una vivienda real libre; si ya no queda, se va del mundo.
-//! - Ya no llega nadie nuevo ni nace nadie.
+//! Abandoned cities. When its owner stops playing, the city closes little by little:
+//! - Businesses, schools and services close at once (whoever worked there, including
+//!   people from another city, loses the job on arrival).
+//! - Each midnight part of the homes close. Each family left without a home
+//!   moves together to the neighboring city with the most vacant homes, or leaves the world if
+//!   there are none. There it takes a real vacant home; if none is left, it leaves the world.
+//! - Nobody new arrives and nobody is born.
 //!
-//! Cuando no queda nadie, el mundo borra la ciudad y el hexágono queda libre
+//! When nobody is left, the world deletes the city and the hexagon becomes free
 //! (`World::step`).
 
 use crate::city::{gid, BuildingKind, FLAG_FREE, NONE};
@@ -14,7 +14,7 @@ use crate::sim::{Purpose, Sim};
 use crate::time::{GameTime, DAY};
 
 impl Sim {
-    /// Empieza el abandono: cierra todo lo que no es vivienda y la primera tanda de casas.
+    /// Starts the abandonment: closes everything that is not housing and the first batch of homes.
     pub(crate) fn abandon(&mut self, now: GameTime) -> String {
         self.city.abandoned_at = now;
         for b in 0..self.city.num_buildings() {
@@ -31,10 +31,10 @@ impl Sim {
         }
         self.close_homes();
         self.layout_dirty = true;
-        "Ciudad abandonada: cierra y sus vecinos se van".into()
+        "City abandoned: it is closing and its residents are leaving".into()
     }
 
-    /// Cada medianoche: otra tanda de viviendas cerradas y limpieza de llegadas viejas.
+    /// Each midnight: another batch of closed homes and cleanup of old arrivals.
     pub(crate) fn abandon_day(&mut self, t: GameTime) {
         self.city.arrivals.retain(|a| a[4] + DAY > t);
         if self.city.abandoned_at != NONE {
@@ -42,8 +42,8 @@ impl Sim {
         }
     }
 
-    /// Cierra un tercio de las viviendas abiertas (y al menos una): las familias se van al
-    /// despertarse, cuando estén todos en casa.
+    /// Closes a third of the open homes (at least one): families leave when they
+    /// wake up, once everyone is home.
     fn close_homes(&mut self) {
         let c = &self.city;
         let open: Vec<u32> = (0..c.num_buildings() as u32)
@@ -60,11 +60,11 @@ impl Sim {
         }
     }
 
-    /// Llega a la entrada alguien que se muda aquí desde otra ciudad. Su familia ocupa una
-    /// vivienda libre (la misma para todos los que llegan del mismo hogar) y pasa a ser
-    /// vecina de esta ciudad, con un id nuevo. Si no queda ninguna casa, se va del mundo.
+    /// Someone moving here from another city arrives at the entrance. Their family takes a
+    /// vacant home (the same for everyone from the same household) and becomes a
+    /// resident of this city, with a new id. If no home is left, they leave the world.
     pub(crate) fn settle(&mut self, i: usize, t: GameTime) {
-        let _m = crate::metrics::medir(crate::metrics::Medida::CiudadInstalarse);
+        let _m = crate::metrics::measure(crate::metrics::Metric::CitySettleIn);
         let gw = self.city.gateway;
         let c = &mut self.city;
         let key = (c.c_home_hex[i], c.c_household[i]);
@@ -100,7 +100,7 @@ impl Sim {
         c.c_home[j] = home;
         c.c_home_hex[j] = c.hex;
         c.c_household[j] = hh;
-        // Si ya trabajaba aquí (o en otra ciudad), conserva el puesto.
+        // If they already worked here (or in another city), they keep the job.
         let keeps_job = c.c_job[i] != NONE;
         if keeps_job {
             c.c_job[j] = c.c_job[i];
@@ -117,7 +117,7 @@ impl Sim {
         c.c_traits[j] = c.c_traits[i];
         c.c_last_update[j] = t;
         c.c_loc[j] = gw;
-        // El hueco de visitante queda libre.
+        // The visitor slot is freed.
         c.c_money[i] = 0;
         c.c_flags[i] = FLAG_FREE;
         c.c_home[i] = NONE;
@@ -133,14 +133,14 @@ impl Sim {
     }
 }
 
-/// Probabilidad por día de que una familia que trabaja toda en otra ciudad se mude allí.
+/// Daily chance that a family that all works in another city moves there.
 pub const MOVE_FOR_WORK_CHANCE: f32 = 0.2;
 
 impl Sim {
-    /// Cada medianoche: las familias cuyos adultos con trabajo lo tienen todos en la misma
-    /// ciudad vecina se mudan allí si quedan viviendas libres (conservan el puesto; los
-    /// niños buscan colegio allí). Así un parado que encontró trabajo en la vecina acaba
-    /// viviendo donde trabaja. Se van juntos, si están todos en casa.
+    /// Each midnight: families whose working adults all have their jobs in the same
+    /// neighboring city move there if vacant homes are left (they keep the job; the
+    /// children look for a school there). So an unemployed person who found work next door ends up
+    /// living where they work. They leave together, if everyone is home.
     pub(crate) fn move_for_work(&mut self, t: GameTime) {
         use crate::city::{ADULT_AGE, FLAG_AWAY};
         use crate::sim::State;
@@ -172,7 +172,7 @@ impl Sim {
                 if c.c_age[m] >= ADULT_AGE && c.c_job[m] != NONE {
                     let jh = c.c_job_hex[m];
                     if jh == hex || (dest != NONE && jh != dest) {
-                        ok = false; // alguien trabaja aquí, o en dos ciudades distintas
+                        ok = false; // someone works here, or in two different cities
                         break;
                     }
                     dest = jh;

@@ -1,24 +1,24 @@
-//! Decisiones por necesidades (utilidad). En su tiempo libre, cada vecino mira las
-//! opciones reales que tiene a mano y puntúa cada una según lo que necesita:
-//! - Volver a casa: cansancio y hora (de noche apetece más).
-//! - Comer: hambre (solo en una tienda de alimentación con género y aforo libre).
-//! - Ir de compras (ropa, hogar): falta de diversión y dinero para gastar.
-//! - Pasear por un parque: falta de diversión; gratis, pero no quita el hambre.
-//! - Hacer turismo en una ciudad vecina: falta de diversión, si tiene ahorros.
-//! - Ir al médico: si se encuentra mal (salud baja) y hay un centro de salud con sitio.
+//! Decisions by needs (utility). In their free time, each resident looks at the
+//! real options at hand and scores each one by what they need:
+//! - Go home: tiredness and time of day (more appealing at night).
+//! - Eat: hunger (only at a food shop with stock and free capacity).
+//! - Go shopping (clothes, household): lack of fun and money to spend.
+//! - Stroll in a park: lack of fun; free, but it does not satisfy hunger.
+//! - Go sightseeing in a neighboring city: lack of fun, if they have savings.
+//! - See the doctor: if they feel ill (low health) and there is a clinic with room.
 //!
-//! La distancia y el precio restan. La personalidad (`c_traits`) cambia cuánto le gusta
-//! cada cosa, y un poco de azar hace que no todos elijan igual. Gana la puntuación más
-//! alta. Solo se consideran sitios que existen y tienen sitio: si no hay ninguno, la
-//! necesidad queda sin cubrir y cuenta como demanda de comercio.
+//! Distance and price subtract. Personality (`c_traits`) changes how much they like
+//! each thing, and a bit of chance keeps everyone from choosing alike. The highest
+//! score wins. Only places that exist and have room are considered: if there are none, the
+//! need stays unmet and counts as shop demand.
 
 use crate::city::{ADULT_AGE, NONE};
 use crate::rng::Rng;
 use crate::sim::{Action, Purpose, Sim};
 use crate::time::{GameTime, DAY, HOUR};
 
-/// Opciones de tiempo libre, en el orden de `SimStats::choices`.
-pub const CHOICE_NAMES: [&str; 6] = ["casa", "comer", "compras", "parque", "turismo", "médico"];
+/// Free-time options, in the order of `SimStats::choices`.
+pub const CHOICE_NAMES: [&str; 6] = ["home", "eat", "shopping", "park", "sightseeing", "doctor"];
 const HOME: usize = 0;
 const FOOD: usize = 1;
 const SHOP: usize = 2;
@@ -26,19 +26,19 @@ const PARK: usize = 3;
 const TRIP: usize = 4;
 const DOCTOR: usize = 5;
 
-/// Producto de las tiendas de comida (ver `goods::PRODUCTS`).
+/// Product of the food shops (see `goods::PRODUCTS`).
 pub const FOOD_PRODUCT: u8 = 0;
 
-/// Gusto por cada opción según la personalidad: entre 0,7 y 1,3.
+/// Taste for each option by personality: between 0.7 and 1.3.
 #[inline]
 fn taste(traits: u32, k: u32) -> f32 {
     0.7 + ((traits >> (k * 4)) & 15) as f32 / 15.0 * 0.6
 }
 
 impl Sim {
-    /// Decide qué hace con su tiempo libre desde el edificio `from`.
+    /// Decides what to do with their free time from building `from`.
     pub(crate) fn free_time(&mut self, c: u32, t: GameTime, from: u32, rng: &mut Rng) {
-        let _m = crate::metrics::medir(crate::metrics::Medida::CiudadDecidirOcio);
+        let _m = crate::metrics::measure(crate::metrics::Metric::CityChooseLeisure);
         let i = c as usize;
         let city = &self.city;
         let age = city.c_age[i];
@@ -65,7 +65,7 @@ impl Sim {
         let goods = self.uses_goods();
         let mut wanted_shop = false;
         if adult {
-            // Tiendas reales con aforo libre (y género, si la ciudad vende productos).
+            // Real shops with free capacity (and stock, if the city sells products).
             let food = self.find_shop(rng, from, Some(true));
             let other = if goods {
                 self.find_shop(rng, from, Some(false))
@@ -101,7 +101,7 @@ impl Sim {
                     );
                 }
             } else if affordable(food) {
-                // Sin productos, cada tienda sirve para las dos cosas.
+                // Without products, any shop serves both purposes.
                 let (opt, u) = if u_food >= u_shop {
                     (FOOD, u_food)
                 } else {
@@ -115,7 +115,7 @@ impl Sim {
                 );
             }
             wanted_shop = (hunger > 0.6 || bored > 0.5) && !affordable(food) && !affordable(other);
-            // Turismo: se le ocurre a veces (según la ciudad) y compite con lo demás.
+            // Sightseeing: it occurs to them sometimes (depending on the city) and competes with the rest.
             if self.city.c_home_hex[i] == self.city.hex
                 && !self.neighbors.is_empty()
                 && money > 2_000
@@ -129,7 +129,7 @@ impl Sim {
                 );
             }
         }
-        // Parque: también para los niños a partir de 6 años.
+        // Park: also for children from age 6.
         if age >= 6 {
             let p = self.city.park_near(from);
             if p != NONE {
@@ -138,7 +138,7 @@ impl Sim {
                 consider(PARK, p, u, &mut best);
             }
         }
-        // Médico: cuanto peor salud, más ganas; solo si hay un centro de salud con sitio.
+        // Doctor: the worse their health, the keener; only if there is a clinic with room.
         let health = self.city.health(i) as f32 / 255.0;
         if health < 0.55 {
             let cl = self.city.clinic_near(from, false);
@@ -156,7 +156,7 @@ impl Sim {
         match best.0 {
             FOOD | SHOP | PARK => self.travel(c, t, from, best.1, Action::ArriveLeisure),
             DOCTOR => {
-                // Reserva su sitio en la consulta, como quien va enfermo.
+                // Reserves their place at the clinic, like someone going there ill.
                 self.city.b_visitors[best.1 as usize] += 1;
                 self.travel(c, t, from, best.1, Action::ArriveClinic);
             }
@@ -169,11 +169,11 @@ impl Sim {
         }
     }
 
-    /// Una tienda real cerca de `near` con aforo libre (y género): mira unas cuantas al
-    /// azar y se queda con la más cercana. `food`: solo de comida, solo de otras cosas o
-    /// cualquiera (`None`).
+    /// A real shop near `near` with free capacity (and stock): looks at a few at
+    /// random and keeps the nearest. `food`: only food, only other things or
+    /// any (`None`).
     pub(crate) fn find_shop(&self, rng: &mut Rng, near: u32, food: Option<bool>) -> u32 {
-        let _m = crate::metrics::medir(crate::metrics::Medida::CiudadBuscarTienda);
+        let _m = crate::metrics::measure(crate::metrics::Metric::CityFindShop);
         let c = &self.city;
         if c.shops.is_empty() {
             return NONE;

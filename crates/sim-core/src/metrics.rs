@@ -1,191 +1,191 @@
-//! Puntos de medida de la simulación (solo en builds que no son de producción).
+//! Measuring points of the simulation (only in non-production builds).
 //!
-//! Con la feature `metricas` cada bloque de la simulación apunta cuánto tarda en un
-//! histograma; sin ella todo esto desaparece al compilar (las guardas son de tamaño cero
-//! y las funciones están vacías), así que la build de producción no paga nada.
+//! With the `metrics` feature each block of the simulation records how long it takes in a
+//! histogram; without it all this disappears at compile time (the guards are zero-sized
+//! and the functions are empty), so the production build pays nothing.
 //!
-//! Uso:
+//! Usage:
 //! ```ignore
-//! let _m = metrics::medir(Medida::CiudadRutas);
-//! // ... trabajo ...
-//! // al salir del bloque se apunta el tiempo
+//! let _m = metrics::measure(Metric::CityRoutes);
+//! // ... work ...
+//! // on leaving the block the time is recorded
 //! ```
 //!
-//! Cada hilo apunta en su propia tabla (sin bloqueos ni atómicos en el camino caliente) y
-//! la vuelca a la tabla global con [`volcar`] al terminar cada orden. El servidor la
-//! expone en formato Prometheus con [`prometheus`].
+//! Each thread records in its own table (no locks or atomics on the hot path) and
+//! flushes it to the global table with [`flush`] after each command. The server
+//! exposes it in Prometheus format with [`prometheus`].
 //!
-//! Los tiempos son inclusivos: el de un bloque incluye el de sus hijos. Cada medida dice
-//! quién es su padre para poder bajar de nivel en Grafana.
+//! Times are inclusive: a block's time includes that of its children. Each metric says
+//! who its parent is, so you can drill down in Grafana.
 
-/// Activas en esta build.
-pub const ACTIVAS: bool = cfg!(feature = "metricas");
+/// Enabled in this build.
+pub const ENABLED: bool = cfg!(feature = "metrics");
 
-macro_rules! medidas {
-    ($($v:ident => ($nombre:literal, $padre:literal, $ayuda:literal),)*) => {
-        /// Bloques medidos. El nombre usa puntos para la jerarquía; `padre` es el bloque
-        /// que lo contiene (vacío si es un bloque principal).
+macro_rules! metrics {
+    ($($v:ident => ($name:literal, $parent:literal, $help:literal),)*) => {
+        /// Measured blocks. The name uses dots for the hierarchy; `parent` is the block
+        /// that contains it (empty if it is a top-level block).
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         #[repr(u8)]
-        pub enum Medida { $($v,)* }
-        pub const NUM_MEDIDAS: usize = [$(Medida::$v),*].len();
-        pub const TODAS: [Medida; NUM_MEDIDAS] = [$(Medida::$v),*];
-        impl Medida {
-            pub const fn nombre(self) -> &'static str {
-                match self { $(Medida::$v => $nombre,)* }
+        pub enum Metric { $($v,)* }
+        pub const NUM_METRICS: usize = [$(Metric::$v),*].len();
+        pub const ALL: [Metric; NUM_METRICS] = [$(Metric::$v),*];
+        impl Metric {
+            pub const fn name(self) -> &'static str {
+                match self { $(Metric::$v => $name,)* }
             }
-            pub const fn padre(self) -> &'static str {
-                match self { $(Medida::$v => $padre,)* }
+            pub const fn parent(self) -> &'static str {
+                match self { $(Metric::$v => $parent,)* }
             }
-            pub const fn ayuda(self) -> &'static str {
-                match self { $(Medida::$v => $ayuda,)* }
+            pub const fn help(self) -> &'static str {
+                match self { $(Metric::$v => $help,)* }
             }
         }
     };
 }
 
-medidas! {
-    // --- Servidor (hilo de simulación) ---
-    ServidorCiclo => ("servidor.ciclo", "", "Un ciclo del hilo de simulación del servidor, sin la espera"),
-    ServidorPlanos => ("servidor.planos", "servidor.ciclo", "Planos de ciudad que han cambiado: calcular y mandar el delta"),
-    ServidorViajes => ("servidor.viajes", "servidor.ciclo", "Viajes nuevos: agrupar y mandar a los clientes"),
-    ServidorEstadisticas => ("servidor.estadisticas", "servidor.ciclo", "Informe de ciudades y envío de estadísticas"),
-    ServidorAbandonos => ("servidor.abandonos", "servidor.ciclo", "Ciudades abandonadas y destruidas"),
-    ServidorGuardar => ("servidor.guardar", "servidor.ciclo", "Guardar el mundo en disco"),
-    ServidorOrden => ("servidor.orden", "", "Atender una orden de un jugador"),
-    // --- Mundo (coordinador de workers) ---
-    MundoPaso => ("mundo.paso", "servidor.ciclo", "Un paso del mundo completo"),
-    MundoReparto => ("mundo.paso.reparto", "mundo.paso", "Repartir traspasos y mensajes entre workers"),
-    MundoRecoger => ("mundo.paso.recoger", "mundo.paso", "Recoger los traspasos que salen y apuntar el paso"),
-    MundoEsperarWorkers => ("mundo.paso.workers", "mundo.paso", "Mandar el paso a los workers y esperar a todos"),
-    MundoMercadoTrabajo => ("mundo.mercado_trabajo", "mundo.paso", "Mercado de trabajo entre ciudades (cada hora)"),
-    MundoDestruirVacias => ("mundo.destruir_vacias", "mundo.paso", "Destruir ciudades abandonadas vacías (cada hora)"),
-    MundoRebalanceo => ("mundo.rebalanceo", "mundo.paso", "Repartir ciudades entre workers por carga"),
-    MundoMigrar => ("mundo.migrar", "mundo.rebalanceo", "Mover una ciudad de worker"),
-    MundoInforme => ("mundo.informe", "", "Informe de todas las ciudades"),
-    MundoPlano => ("mundo.plano", "", "Pedir el plano de una ciudad"),
-    MundoGuardar => ("mundo.guardar", "", "Serializar el mundo"),
+metrics! {
+    // --- Server (simulation thread) ---
+    ServerCycle => ("server.cycle", "", "One cycle of the server's simulation thread, without the wait"),
+    ServerLayouts => ("server.layouts", "server.cycle", "City layouts that changed: compute and send the delta"),
+    ServerTrips => ("server.trips", "server.cycle", "New trips: group them and send them to the clients"),
+    ServerStats => ("server.stats", "server.cycle", "Report on the cities and sending of statistics"),
+    ServerAbandonments => ("server.abandonments", "server.cycle", "Abandoned and destroyed cities"),
+    ServerSave => ("server.save", "server.cycle", "Save the world to disk"),
+    ServerCommand => ("server.command", "", "Handle a player's order"),
+    // --- World (worker coordinator) ---
+    WorldStep => ("world.step", "server.cycle", "One step of the whole world"),
+    WorldDispatch => ("world.step.dispatch", "world.step", "Hand out transfers and messages to the workers"),
+    WorldCollect => ("world.step.collect", "world.step", "Collect outgoing transfers and record the step"),
+    WorldWaitWorkers => ("world.step.workers", "world.step", "Send the step to the workers and wait for all of them"),
+    WorldJobMarket => ("world.job_market", "world.step", "Intercity job market (every hour)"),
+    WorldDestroyEmpty => ("world.destroy_empty", "world.step", "Destroy empty abandoned cities (every hour)"),
+    WorldRebalance => ("world.rebalance", "world.step", "Spread cities over workers by load"),
+    WorldMigrate => ("world.migrate", "world.rebalance", "Move a city to another worker"),
+    WorldReport => ("world.report", "", "Report on all the cities"),
+    WorldLayout => ("world.layout", "", "Request the layout of a city"),
+    WorldSave => ("world.save", "", "Serialize the world"),
     // --- Worker ---
-    WorkerPaso => ("worker.paso", "", "Un paso de un worker (todas sus ciudades)"),
-    WorkerMercado => ("worker.mercado", "", "Ofertas de trabajo de las ciudades del worker"),
-    WorkerInforme => ("worker.informe", "", "Informe de las ciudades del worker"),
-    WorkerPlano => ("worker.plano", "", "Plano de una ciudad"),
-    WorkerOrden => ("worker.orden", "", "Aplicar una orden de construcción"),
-    WorkerSoltar => ("worker.soltar", "", "Serializar una ciudad para moverla"),
-    WorkerAdoptar => ("worker.adoptar", "", "Cargar una ciudad que llega de otro worker"),
-    WorkerGuardar => ("worker.guardar", "", "Serializar las ciudades del worker"),
-    // --- Ciudad ---
-    CiudadPaso => ("ciudad.paso", "worker.paso", "Un paso de una ciudad"),
-    CiudadEntregar => ("ciudad.entregar", "ciudad.paso", "Recibir viajeros y mensajes de otras ciudades"),
-    CiudadSimular => ("ciudad.simular", "ciudad.paso", "Simular la ciudad hasta el final del paso"),
-    CiudadRueda => ("ciudad.rueda", "ciudad.simular", "Sacar y ordenar las citas de cada segundo"),
-    CiudadEventos => ("ciudad.eventos", "ciudad.simular", "Atender las citas de los ciudadanos"),
-    CiudadCongestion => ("ciudad.congestion", "ciudad.simular", "Refrescar la congestión (curva BPR + CCH)"),
-    CiudadCierres => ("ciudad.cierres", "ciudad.simular", "Terminar cierres de edificios"),
-    CiudadDiaImpuestoEmpresas => ("ciudad.dia.impuesto_empresas", "ciudad.simular", "Impuesto a empresas (diario)"),
-    CiudadDiaCierre => ("ciudad.dia.cierre", "ciudad.simular", "Cerrar el día del presupuesto y de los productos"),
-    CiudadDiaSalarios => ("ciudad.dia.salarios", "ciudad.simular", "Revisar sueldos (diario)"),
-    CiudadDiaAbandono => ("ciudad.dia.abandono", "ciudad.simular", "Abandono de ciudad (diario)"),
-    CiudadDiaVida => ("ciudad.dia.vida", "ciudad.simular", "Ciclo de vida: nacimientos, parejas, independizarse (diario)"),
-    CiudadDiaMudanzas => ("ciudad.dia.mudanzas_trabajo", "ciudad.simular", "Mudarse a la ciudad del trabajo (diario)"),
-    CiudadHoraServicios => ("ciudad.hora.servicios", "ciudad.simular", "Pagar servicios (cada hora)"),
-    CiudadHoraMantenimiento => ("ciudad.hora.mantenimiento", "ciudad.simular", "Mantenimiento de calles y edificios (cada hora)"),
-    CiudadHoraIncendios => ("ciudad.hora.incendios", "ciudad.simular", "Empezar incendios (cada hora)"),
-    CiudadHoraDelitos => ("ciudad.hora.delitos", "ciudad.simular", "Robos y policía (cada hora)"),
-    CiudadHoraProduccion => ("ciudad.hora.produccion", "ciudad.simular", "Producción de las fábricas (cada hora)"),
-    CiudadHoraReponer => ("ciudad.hora.reponer_tiendas", "ciudad.simular", "Pedidos de las tiendas y camiones (cada hora)"),
-    CiudadMinutoEntregas => ("ciudad.minuto.entregas", "ciudad.simular", "Camiones que llegan (cada minuto)"),
-    CiudadMinutoIncendios => ("ciudad.minuto.incendios", "ciudad.simular", "Incendios que terminan (cada minuto)"),
-    CiudadMinutoObras => ("ciudad.minuto.obras", "ciudad.simular", "Obras que terminan (cada minuto)"),
-    CiudadCrecimiento => ("ciudad.crecimiento", "ciudad.simular", "Inmigración y ocupación de casas nuevas"),
-    // --- Eventos de ciudadanos (uno por acción) ---
-    EvDespertarse => ("ciudad.evento.despertarse", "ciudad.eventos", "Despertarse"),
-    EvSalirTrabajo => ("ciudad.evento.salir_trabajo", "ciudad.eventos", "Salir al trabajo o colegio"),
-    EvLlegarTrabajo => ("ciudad.evento.llegar_trabajo", "ciudad.eventos", "Llegar al trabajo o colegio"),
-    EvTerminarJornada => ("ciudad.evento.terminar_jornada", "ciudad.eventos", "Terminar la jornada (sueldo)"),
-    EvLlegarOcio => ("ciudad.evento.llegar_ocio", "ciudad.eventos", "Llegar a una tienda o parque"),
-    EvTerminarOcio => ("ciudad.evento.terminar_ocio", "ciudad.eventos", "Terminar el ocio"),
-    EvLlegarCasa => ("ciudad.evento.llegar_casa", "ciudad.eventos", "Llegar a casa"),
-    EvDormir => ("ciudad.evento.dormir", "ciudad.eventos", "Irse a dormir (incluye la vida nocturna)"),
-    EvTiempoLibre => ("ciudad.evento.tiempo_libre", "ciudad.eventos", "Tiempo libre"),
-    EvSalirCiudad => ("ciudad.evento.salir_ciudad", "ciudad.eventos", "Salir de la ciudad"),
-    EvEntrarCiudad => ("ciudad.evento.entrar_ciudad", "ciudad.eventos", "Entrar en la ciudad"),
-    EvLlegarMedico => ("ciudad.evento.llegar_medico", "ciudad.eventos", "Llegar al centro de salud"),
-    EvTerminarMedico => ("ciudad.evento.terminar_medico", "ciudad.eventos", "Salir del centro de salud"),
-    // --- Trabajo que se hace dentro de los eventos (cruza varias acciones) ---
-    CiudadRutas => ("ciudad.rutas", "ciudad.eventos:dentro", "Calcular una ruta (CCH) y sumar su tráfico"),
-    CiudadDecidirOcio => ("ciudad.decidir_ocio", "ciudad.eventos:dentro", "Elegir qué hacer en el tiempo libre (incluye su ruta)"),
-    CiudadBuscarTienda => ("ciudad.buscar_tienda", "ciudad.eventos:dentro", "Buscar una tienda cercana"),
-    CiudadVidaNoche => ("ciudad.vida_noche", "ciudad.eventos:dentro", "Salud y muerte al dormir"),
-    CiudadInstalarse => ("ciudad.instalarse", "ciudad.eventos:dentro", "Un recién llegado busca casa y trabajo"),
+    WorkerStep => ("worker.step", "", "One step of a worker (all its cities)"),
+    WorkerMarket => ("worker.market", "", "Job offers of the worker's cities"),
+    WorkerReport => ("worker.report", "", "Report on the worker's cities"),
+    WorkerLayout => ("worker.layout", "", "Layout of a city"),
+    WorkerCommand => ("worker.command", "", "Apply a building order"),
+    WorkerRelease => ("worker.release", "", "Serialize a city to move it"),
+    WorkerAdopt => ("worker.adopt", "", "Load a city arriving from another worker"),
+    WorkerSave => ("worker.save", "", "Serialize the worker's cities"),
+    // --- City ---
+    CityStep => ("city.step", "worker.step", "One step of a city"),
+    CityDeliver => ("city.deliver", "city.step", "Receive travelers and messages from other cities"),
+    CitySimulate => ("city.simulate", "city.step", "Simulate the city until the end of the step"),
+    CityWheel => ("city.wheel", "city.simulate", "Take out and sort the appointments of each second"),
+    CityEvents => ("city.events", "city.simulate", "Handle the citizens' appointments"),
+    CityCongestion => ("city.congestion", "city.simulate", "Refresh congestion (BPR curve + CCH)"),
+    CityClosures => ("city.closures", "city.simulate", "Finish building closures"),
+    CityDayBusinessTax => ("city.day.business_tax", "city.simulate", "Business tax (daily)"),
+    CityDayClose => ("city.day.close", "city.simulate", "Close the day for the budget and the products"),
+    CityDayWages => ("city.day.wages", "city.simulate", "Review wages (daily)"),
+    CityDayAbandon => ("city.day.abandon", "city.simulate", "City abandonment (daily)"),
+    CityDayLife => ("city.day.life", "city.simulate", "Life cycle: births, couples, moving out (daily)"),
+    CityDayJobMoves => ("city.day.job_moves", "city.simulate", "Move to the city where people work (daily)"),
+    CityHourServices => ("city.hour.services", "city.simulate", "Pay for services (every hour)"),
+    CityHourUpkeep => ("city.hour.upkeep", "city.simulate", "Street and building maintenance (every hour)"),
+    CityHourFires => ("city.hour.fires", "city.simulate", "Start fires (every hour)"),
+    CityHourCrime => ("city.hour.crime", "city.simulate", "Robberies and police (every hour)"),
+    CityHourProduction => ("city.hour.production", "city.simulate", "Factory production (every hour)"),
+    CityHourRestock => ("city.hour.restock_shops", "city.simulate", "Shop orders and trucks (every hour)"),
+    CityMinuteDeliveries => ("city.minute.deliveries", "city.simulate", "Arriving trucks (every minute)"),
+    CityMinuteFires => ("city.minute.fires", "city.simulate", "Fires that end (every minute)"),
+    CityMinuteConstruction => ("city.minute.construction", "city.simulate", "Constructions that finish (every minute)"),
+    CityGrowth => ("city.growth", "city.simulate", "Immigration and occupation of new homes"),
+    // --- Citizen events (one per action) ---
+    EvWakeUp => ("city.event.wake_up", "city.events", "Wake up"),
+    EvLeaveForWork => ("city.event.leave_for_work", "city.events", "Leave for work or school"),
+    EvArriveWork => ("city.event.arrive_work", "city.events", "Arrive at work or school"),
+    EvFinishWork => ("city.event.finish_work", "city.events", "Finish the working day (wage)"),
+    EvArriveLeisure => ("city.event.arrive_leisure", "city.events", "Arrive at a shop or park"),
+    EvFinishLeisure => ("city.event.finish_leisure", "city.events", "Finish leisure"),
+    EvArriveHome => ("city.event.arrive_home", "city.events", "Arrive home"),
+    EvSleep => ("city.event.sleep", "city.events", "Go to bed (includes nightly life)"),
+    EvFreeTime => ("city.event.free_time", "city.events", "Free time"),
+    EvLeaveCity => ("city.event.leave_city", "city.events", "Leave the city"),
+    EvEnterCity => ("city.event.enter_city", "city.events", "Enter the city"),
+    EvArriveDoctor => ("city.event.arrive_doctor", "city.events", "Arrive at the clinic"),
+    EvFinishDoctor => ("city.event.finish_doctor", "city.events", "Leave the clinic"),
+    // --- Work done inside the events (spans several actions) ---
+    CityRoutes => ("city.routes", "city.events:inside", "Compute a route (CCH) and add its traffic"),
+    CityChooseLeisure => ("city.choose_leisure", "city.events:inside", "Choose what to do in free time (includes its route)"),
+    CityFindShop => ("city.find_shop", "city.events:inside", "Find a nearby shop"),
+    CityNightLife => ("city.nightly_life", "city.events:inside", "Health and death at bedtime"),
+    CitySettleIn => ("city.settle_in", "city.events:inside", "A newcomer looks for a home and a job"),
 }
 
-impl Medida {
-    /// Medida del evento de un ciudadano por su acción (`sim::Action as u8`).
-    pub const fn evento(action: u8) -> Medida {
+impl Metric {
+    /// Metric of a citizen's event by its action (`sim::Action as u8`).
+    pub const fn event(action: u8) -> Metric {
         match action {
-            0 => Medida::EvDespertarse,
-            1 => Medida::EvSalirTrabajo,
-            2 => Medida::EvLlegarTrabajo,
-            3 => Medida::EvTerminarJornada,
-            4 => Medida::EvLlegarOcio,
-            5 => Medida::EvTerminarOcio,
-            6 => Medida::EvLlegarCasa,
-            7 => Medida::EvDormir,
-            8 => Medida::EvTiempoLibre,
-            9 => Medida::EvSalirCiudad,
-            10 => Medida::EvEntrarCiudad,
-            11 => Medida::EvLlegarMedico,
-            _ => Medida::EvTerminarMedico,
+            0 => Metric::EvWakeUp,
+            1 => Metric::EvLeaveForWork,
+            2 => Metric::EvArriveWork,
+            3 => Metric::EvFinishWork,
+            4 => Metric::EvArriveLeisure,
+            5 => Metric::EvFinishLeisure,
+            6 => Metric::EvArriveHome,
+            7 => Metric::EvSleep,
+            8 => Metric::EvFreeTime,
+            9 => Metric::EvLeaveCity,
+            10 => Metric::EvEnterCity,
+            11 => Metric::EvArriveDoctor,
+            _ => Metric::EvFinishDoctor,
         }
     }
 }
 
-/// Límites de los cubos del histograma: 1 µs × 4^k, de 1 µs a ~4,2 s, y luego +Inf.
-pub const NUM_CUBOS: usize = 13;
+/// Histogram bucket limits: 1 µs × 4^k, from 1 µs to ~4.2 s, and then +Inf.
+pub const NUM_BUCKETS: usize = 13;
 
 #[inline(always)]
-pub fn cubo(ns: u64) -> usize {
+pub fn bucket(ns: u64) -> usize {
     let us = ns.saturating_sub(1) / 1000;
     let bits = 64 - us.leading_zeros() as usize;
-    ((bits + 1) / 2).min(NUM_CUBOS - 1)
+    ((bits + 1) / 2).min(NUM_BUCKETS - 1)
 }
 
-pub fn limite_cubo(k: usize) -> f64 {
+pub fn bucket_limit(k: usize) -> f64 {
     1e-6 * 4f64.powi(k as i32)
 }
 
 #[derive(Clone, Copy)]
-pub struct Acumulado {
-    pub veces: u64,
+pub struct Totals {
+    pub count: u64,
     pub ns: u64,
-    pub cubos: [u64; NUM_CUBOS],
+    pub buckets: [u64; NUM_BUCKETS],
 }
 
-impl Acumulado {
-    pub const CERO: Acumulado = Acumulado {
-        veces: 0,
+impl Totals {
+    pub const ZERO: Totals = Totals {
+        count: 0,
         ns: 0,
-        cubos: [0; NUM_CUBOS],
+        buckets: [0; NUM_BUCKETS],
     };
-    #[cfg(feature = "metricas")]
-    fn sumar(&mut self, o: &Acumulado) {
-        self.veces += o.veces;
+    #[cfg(feature = "metrics")]
+    fn add(&mut self, o: &Totals) {
+        self.count += o.count;
         self.ns += o.ns;
-        for (a, b) in self.cubos.iter_mut().zip(o.cubos.iter()) {
+        for (a, b) in self.buckets.iter_mut().zip(o.buckets.iter()) {
             *a += b;
         }
     }
 }
 
-/// Tipo de una métrica con etiquetas libres (ciudad, worker...).
+/// Type of a metric with free labels (city, worker...).
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Tipo {
-    Contador,
-    Indicador,
+pub enum Kind {
+    Counter,
+    Gauge,
 }
 
-#[cfg(feature = "metricas")]
+#[cfg(feature = "metrics")]
 mod imp {
     use super::*;
     use std::cell::RefCell;
@@ -194,139 +194,139 @@ mod imp {
     use std::time::{Duration, Instant};
 
     thread_local! {
-        static LOCAL: RefCell<[Acumulado; NUM_MEDIDAS]> =
-            const { RefCell::new([Acumulado::CERO; NUM_MEDIDAS]) };
+        static LOCAL: RefCell<[Totals; NUM_METRICS]> =
+            const { RefCell::new([Totals::ZERO; NUM_METRICS]) };
     }
-    static GLOBAL: Mutex<[Acumulado; NUM_MEDIDAS]> = Mutex::new([Acumulado::CERO; NUM_MEDIDAS]);
+    static GLOBAL: Mutex<[Totals; NUM_METRICS]> = Mutex::new([Totals::ZERO; NUM_METRICS]);
 
-    type Serie = (&'static str, Tipo, BTreeMap<String, f64>);
-    static LIBRES: Mutex<BTreeMap<&'static str, Serie>> = Mutex::new(BTreeMap::new());
+    type Series = (&'static str, Kind, BTreeMap<String, f64>);
+    static FREE: Mutex<BTreeMap<&'static str, Series>> = Mutex::new(BTreeMap::new());
 
-    /// Guarda de una medida: apunta el tiempo al salir del bloque.
-    pub struct Guarda {
-        m: Medida,
+    /// Guard of a measurement: records the time on leaving the block.
+    pub struct Guard {
+        m: Metric,
         t0: Instant,
     }
 
-    impl Drop for Guarda {
+    impl Drop for Guard {
         #[inline(always)]
         fn drop(&mut self) {
-            apuntar(self.m, self.t0.elapsed());
+            record(self.m, self.t0.elapsed());
         }
     }
 
     #[inline(always)]
-    pub fn medir(m: Medida) -> Guarda {
-        Guarda {
+    pub fn measure(m: Metric) -> Guard {
+        Guard {
             m,
             t0: Instant::now(),
         }
     }
 
     #[inline(always)]
-    pub fn apuntar(m: Medida, d: Duration) {
+    pub fn record(m: Metric, d: Duration) {
         let ns = d.as_nanos() as u64;
         LOCAL.with(|l| {
             let a = &mut l.borrow_mut()[m as usize];
-            a.veces += 1;
+            a.count += 1;
             a.ns += ns;
-            a.cubos[cubo(ns)] += 1;
+            a.buckets[bucket(ns)] += 1;
         });
     }
 
-    pub fn volcar() {
+    pub fn flush() {
         LOCAL.with(|l| {
             let mut l = l.borrow_mut();
             let mut g = GLOBAL.lock().unwrap();
             for (g, l) in g.iter_mut().zip(l.iter_mut()) {
-                if l.veces > 0 {
-                    g.sumar(l);
-                    *l = Acumulado::CERO;
+                if l.count > 0 {
+                    g.add(l);
+                    *l = Totals::ZERO;
                 }
             }
         });
     }
 
-    pub fn foto() -> Vec<Acumulado> {
+    pub fn snapshot() -> Vec<Totals> {
         GLOBAL.lock().unwrap().to_vec()
     }
 
-    fn libre(
-        nombre: &'static str,
-        ayuda: &'static str,
-        tipo: Tipo,
-        etiquetas: String,
+    fn free(
+        name: &'static str,
+        help: &'static str,
+        kind: Kind,
+        labels: String,
         f: impl FnOnce(&mut f64),
     ) {
-        let mut s = LIBRES.lock().unwrap();
+        let mut s = FREE.lock().unwrap();
         let e = s
-            .entry(nombre)
-            .or_insert_with(|| (ayuda, tipo, BTreeMap::new()));
-        f(e.2.entry(etiquetas).or_insert(0.0));
+            .entry(name)
+            .or_insert_with(|| (help, kind, BTreeMap::new()));
+        f(e.2.entry(labels).or_insert(0.0));
     }
 
-    pub fn fijar(nombre: &'static str, ayuda: &'static str, etiquetas: String, v: f64) {
-        libre(nombre, ayuda, Tipo::Indicador, etiquetas, |x| *x = v);
+    pub fn set(name: &'static str, help: &'static str, labels: String, v: f64) {
+        free(name, help, Kind::Gauge, labels, |x| *x = v);
     }
 
-    pub fn sumar(nombre: &'static str, ayuda: &'static str, etiquetas: String, v: f64) {
-        libre(nombre, ayuda, Tipo::Contador, etiquetas, |x| *x += v);
+    pub fn add(name: &'static str, help: &'static str, labels: String, v: f64) {
+        free(name, help, Kind::Counter, labels, |x| *x += v);
     }
 
-    /// Contador que ya lleva la cuenta otro (por ejemplo, las estadísticas de una ciudad).
-    pub fn contador(nombre: &'static str, ayuda: &'static str, etiquetas: String, v: f64) {
-        libre(nombre, ayuda, Tipo::Contador, etiquetas, |x| *x = v);
+    /// Counter already kept by someone else (for example, a city's statistics).
+    pub fn counter(name: &'static str, help: &'static str, labels: String, v: f64) {
+        free(name, help, Kind::Counter, labels, |x| *x = v);
     }
 
     pub fn prometheus() -> String {
         use std::fmt::Write;
         let mut o = String::with_capacity(64 * 1024);
-        o.push_str("# HELP sim_build_info Build con puntos de medida activos.\n");
-        o.push_str("# TYPE sim_build_info gauge\nsim_build_info{metricas=\"1\"} 1\n");
-        o.push_str("# HELP sim_medida_segundos Tiempo de cada bloque de la simulación (inclusivo: incluye a sus hijos).\n");
-        o.push_str("# TYPE sim_medida_segundos histogram\n");
-        let g = foto();
-        for m in TODAS {
+        o.push_str("# HELP sim_build_info Build with measuring points enabled.\n");
+        o.push_str("# TYPE sim_build_info gauge\nsim_build_info{metrics=\"1\"} 1\n");
+        o.push_str("# HELP sim_block_seconds Time of each block of the simulation (inclusive: includes its children).\n");
+        o.push_str("# TYPE sim_block_seconds histogram\n");
+        let g = snapshot();
+        for m in ALL {
             let a = &g[m as usize];
-            let lab = format!("medida=\"{}\",padre=\"{}\"", m.nombre(), m.padre());
+            let lab = format!("block=\"{}\",parent=\"{}\"", m.name(), m.parent());
             let mut acc = 0u64;
-            for k in 0..NUM_CUBOS - 1 {
-                acc += a.cubos[k];
+            for k in 0..NUM_BUCKETS - 1 {
+                acc += a.buckets[k];
                 let _ = writeln!(
                     o,
-                    "sim_medida_segundos_bucket{{{lab},le=\"{:e}\"}} {acc}",
-                    limite_cubo(k)
+                    "sim_block_seconds_bucket{{{lab},le=\"{:e}\"}} {acc}",
+                    bucket_limit(k)
                 );
             }
             let _ = writeln!(
                 o,
-                "sim_medida_segundos_bucket{{{lab},le=\"+Inf\"}} {}",
-                a.veces
+                "sim_block_seconds_bucket{{{lab},le=\"+Inf\"}} {}",
+                a.count
             );
-            let _ = writeln!(o, "sim_medida_segundos_sum{{{lab}}} {}", a.ns as f64 * 1e-9);
-            let _ = writeln!(o, "sim_medida_segundos_count{{{lab}}} {}", a.veces);
+            let _ = writeln!(o, "sim_block_seconds_sum{{{lab}}} {}", a.ns as f64 * 1e-9);
+            let _ = writeln!(o, "sim_block_seconds_count{{{lab}}} {}", a.count);
         }
-        o.push_str("# HELP sim_medida_info Descripción de cada bloque medido.\n# TYPE sim_medida_info gauge\n");
-        for m in TODAS {
+        o.push_str("# HELP sim_block_info Description of each measured block.\n# TYPE sim_block_info gauge\n");
+        for m in ALL {
             let _ = writeln!(
                 o,
-                "sim_medida_info{{medida=\"{}\",padre=\"{}\",descripcion=\"{}\"}} 1",
-                m.nombre(),
-                m.padre(),
-                m.ayuda().replace('"', "'")
+                "sim_block_info{{block=\"{}\",parent=\"{}\",description=\"{}\"}} 1",
+                m.name(),
+                m.parent(),
+                m.help().replace('"', "'")
             );
         }
-        for (nombre, (ayuda, tipo, series)) in LIBRES.lock().unwrap().iter() {
-            let t = match tipo {
-                Tipo::Contador => "counter",
-                Tipo::Indicador => "gauge",
+        for (name, (help, kind, series)) in FREE.lock().unwrap().iter() {
+            let t = match kind {
+                Kind::Counter => "counter",
+                Kind::Gauge => "gauge",
             };
-            let _ = writeln!(o, "# HELP {nombre} {ayuda}\n# TYPE {nombre} {t}");
+            let _ = writeln!(o, "# HELP {name} {help}\n# TYPE {name} {t}");
             for (lab, v) in series {
                 if lab.is_empty() {
-                    let _ = writeln!(o, "{nombre} {v}");
+                    let _ = writeln!(o, "{name} {v}");
                 } else {
-                    let _ = writeln!(o, "{nombre}{{{lab}}} {v}");
+                    let _ = writeln!(o, "{name}{{{lab}}} {v}");
                 }
             }
         }
@@ -334,69 +334,69 @@ mod imp {
     }
 }
 
-#[cfg(not(feature = "metricas"))]
+#[cfg(not(feature = "metrics"))]
 mod imp {
     use super::*;
     use std::time::Duration;
 
-    /// Sin métricas: no ocupa nada y no hace nada.
-    pub struct Guarda;
+    /// Without metrics: takes no space and does nothing.
+    pub struct Guard;
 
     #[inline(always)]
-    pub fn medir(_: Medida) -> Guarda {
-        Guarda
+    pub fn measure(_: Metric) -> Guard {
+        Guard
     }
     #[inline(always)]
-    pub fn apuntar(_: Medida, _: Duration) {}
+    pub fn record(_: Metric, _: Duration) {}
     #[inline(always)]
-    pub fn volcar() {}
-    pub fn foto() -> Vec<Acumulado> {
+    pub fn flush() {}
+    pub fn snapshot() -> Vec<Totals> {
         Vec::new()
     }
     #[inline(always)]
-    pub fn fijar(_: &'static str, _: &'static str, _: String, _: f64) {}
+    pub fn set(_: &'static str, _: &'static str, _: String, _: f64) {}
     #[inline(always)]
-    pub fn sumar(_: &'static str, _: &'static str, _: String, _: f64) {}
+    pub fn add(_: &'static str, _: &'static str, _: String, _: f64) {}
     #[inline(always)]
-    pub fn contador(_: &'static str, _: &'static str, _: String, _: f64) {}
+    pub fn counter(_: &'static str, _: &'static str, _: String, _: f64) {}
     pub fn prometheus() -> String {
         String::new()
     }
 }
 
-pub use imp::{apuntar, contador, fijar, foto, medir, prometheus, sumar, volcar, Guarda};
+pub use imp::{add, counter, flush, measure, prometheus, record, set, snapshot, Guard};
 
-/// Valor de etiqueta con comillas y barras escapadas.
-pub fn etiqueta(v: &str) -> String {
+/// Label value with quotes and backslashes escaped.
+pub fn label(v: &str) -> String {
     v.replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('\n', " ")
 }
 
-/// Tabla legible de las medidas acumuladas (para el benchmark). Vacía sin métricas.
-pub fn tabla() -> String {
+/// Readable table of the accumulated timings (for the benchmark). Empty without metrics.
+pub fn table() -> String {
     use std::fmt::Write;
-    let g = foto();
+    let g = snapshot();
     if g.is_empty() {
         return String::new();
     }
     let mut o = String::new();
     let _ = writeln!(
         o,
-        "| Bloque | Padre | Llamadas | Total (s) | Media (µs) |\n|---|---|---:|---:|---:|"
+        "| Block | Parent | Calls | Total (s) | Mean (µs) |\n|---|---|---:|---:|---:|"
     );
-    let mut v: Vec<_> = TODAS.iter().filter(|m| g[**m as usize].veces > 0).collect();
+    let mut v: Vec<_> = ALL.iter().filter(|m| g[**m as usize].count > 0).collect();
     v.sort_by_key(|m| std::cmp::Reverse(g[**m as usize].ns));
     for m in v {
         let a = &g[*m as usize];
         let _ = writeln!(
             o,
             "| {} | {} | {} | {:.3} | {:.2} |",
-            m.nombre(),
-            m.padre(),
-            a.veces,
+            m.name(),
+            m.parent(),
+            a.count,
             a.ns as f64 * 1e-9,
-            a.ns as f64 / a.veces as f64 / 1e3
+            a.ns as f64 / a.count as f64 / 1e3
         );
     }
     o
@@ -407,42 +407,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cubos() {
-        assert_eq!(cubo(0), 0);
-        assert_eq!(cubo(1000), 0);
-        assert_eq!(cubo(1001), 1);
-        assert_eq!(cubo(4000), 1);
-        assert_eq!(cubo(4001), 2);
-        assert_eq!(cubo(16_000), 2);
-        assert_eq!(cubo(16_001), 3);
-        assert_eq!(cubo(u64::MAX), NUM_CUBOS - 1);
-        for k in 0..NUM_CUBOS - 1 {
-            let lim = (limite_cubo(k) * 1e9).round() as u64;
-            assert_eq!(cubo(lim), k);
-            assert_eq!(cubo(lim + 1), k + 1);
+    fn buckets() {
+        assert_eq!(bucket(0), 0);
+        assert_eq!(bucket(1000), 0);
+        assert_eq!(bucket(1001), 1);
+        assert_eq!(bucket(4000), 1);
+        assert_eq!(bucket(4001), 2);
+        assert_eq!(bucket(16_000), 2);
+        assert_eq!(bucket(16_001), 3);
+        assert_eq!(bucket(u64::MAX), NUM_BUCKETS - 1);
+        for k in 0..NUM_BUCKETS - 1 {
+            let lim = (bucket_limit(k) * 1e9).round() as u64;
+            assert_eq!(bucket(lim), k);
+            assert_eq!(bucket(lim + 1), k + 1);
         }
     }
 
     #[test]
-    fn padres_existen() {
-        for m in TODAS {
-            let p = m.padre();
-            if p.is_empty() || p.ends_with(":dentro") {
+    fn parents_exist() {
+        for m in ALL {
+            let p = m.parent();
+            if p.is_empty() || p.ends_with(":inside") {
                 continue;
             }
-            assert!(TODAS.iter().any(|o| o.nombre() == p), "{} no existe", p);
+            assert!(ALL.iter().any(|o| o.name() == p), "{} does not exist", p);
         }
     }
 
-    #[cfg(feature = "metricas")]
+    #[cfg(feature = "metrics")]
     #[test]
-    fn apunta_y_exporta() {
+    fn records_and_exports() {
         {
-            let _m = medir(Medida::CiudadRueda);
+            let _m = measure(Metric::CityWheel);
         }
-        volcar();
+        flush();
         let t = prometheus();
-        assert!(t.contains("medida=\"ciudad.rueda\""));
-        assert!(foto()[Medida::CiudadRueda as usize].veces >= 1);
+        assert!(t.contains("block=\"city.wheel\""));
+        assert!(snapshot()[Metric::CityWheel as usize].count >= 1);
     }
 }

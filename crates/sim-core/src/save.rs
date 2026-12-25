@@ -1,14 +1,14 @@
-//! Guardar y cargar el mundo entero: las ciudades (cada una con su snapshot), quién va
-//! por la carretera entre ciudades, los mensajes pendientes y los contadores.
+//! Save and load the whole world: the cities (each with its snapshot), who is
+//! on the intercity highway, the pending messages and the counters.
 //!
-//! Se guarda entre dos pasos, así que no hay nada a medias: al cargar, la simulación
-//! sigue exactamente donde estaba.
+//! It is saved between two steps, so nothing is half done: on load, the simulation
+//! goes on exactly where it was.
 
 use crate::city::CitizenRecord;
 use crate::sim::{CityMsg, SimStats, Transfer, NUM_ACTIONS};
 
 pub const WORLD_MAGIC: &[u8; 8] = b"CBMWv002";
-/// Versión anterior (se sigue pudiendo cargar).
+/// Previous version (can still be loaded).
 pub const WORLD_MAGIC_V1: &[u8; 8] = b"CBMWv001";
 
 #[derive(Default)]
@@ -44,7 +44,7 @@ impl<'a> R<'a> {
     }
     fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
         if self.pos + n > self.buf.len() {
-            return Err("fichero del mundo cortado".into());
+            return Err("world file cut short".into());
         }
         let s = &self.buf[self.pos..self.pos + n];
         self.pos += n;
@@ -68,8 +68,8 @@ impl<'a> R<'a> {
     }
 }
 
-/// Contadores de `SimStats` en el orden en que se guardan. Los nuevos van al final:
-/// un fichero antiguo trae menos y los que faltan quedan a cero.
+/// `SimStats` counters in the order they are saved. New ones go at the end:
+/// an old file has fewer and the missing ones stay at zero.
 fn counters(s: &mut SimStats) -> [&mut u64; 49] {
     let [c0, c1, c2, c3, c4, c5] = &mut s.choices;
     [
@@ -141,7 +141,7 @@ pub fn put_stats(w: &mut W, s: &SimStats) {
     }
 }
 
-/// `version` 1: 11 acciones y 20 contadores sin longitud delante.
+/// `version` 1: 11 actions and 20 counters without a length in front.
 pub fn get_stats(r: &mut R, version: u8) -> Result<SimStats, String> {
     let mut s = SimStats::default();
     let na = if version == 1 { 11 } else { r.u32()? as usize };
@@ -402,6 +402,6 @@ pub fn get_msg(r: &mut R) -> Result<CityMsg, String> {
             }
             CityMsg::HomesIn { to_hex, homes }
         }
-        t => return Err(format!("mensaje desconocido {t}")),
+        t => return Err(format!("unknown message {t}")),
     })
 }

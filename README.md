@@ -1,73 +1,83 @@
 # City Builder MMO
 
-City builder web multijugador masivo en Rust. Toda la simulación vive en el servidor: cada
-ciudadano es una persona real con casa, trabajo o colegio y dinero concretos.
+Massively multiplayer web city builder in Rust. The whole simulation lives on the server: each
+citizen is a real person with a specific home, job or school and money.
 
-Diseño técnico: ver el documento "City Builder MMO: diseño técnico" del proyecto.
+Technical design: see the project's "City Builder MMO" technical design document.
 
-## Jugar en el navegador (3D)
+## Play in the browser (3D)
 
 ```sh
-# una vez
+# once
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130
-# compilar el cliente 3D y arrancar el servidor (necesita Node.js)
-npm run start                        # npm run start -- --big para la ciudad grande
+# build the 3D client and start the server (requires Node.js)
+npm run start                        # npm run start -- --big for the large city
 ```
 
-`npm run start` hace lo mismo que `./scripts/build-client3d.sh` (en Windows
-`.\scripts\build-client3d.ps1`) seguido de `cargo run --release -p server`. `npm run build`
-solo compila el cliente.
+`npm run start` does the same as `./scripts/build-client3d.sh` (on Windows
+`.\scripts\build-client3d.ps1`) followed by `cargo run --release -p server`. `npm run build`
+only builds the client.
 
-El mundo se guarda en `mundo.bin` (cada hora de juego y al cerrar con Ctrl+C) y se carga al
-arrancar. `npm run start -- --nuevo` empieza un mundo nuevo; `--mundo <ruta>` usa otro fichero.
+Then open http://localhost:8080. Each city starts as a village and grows with what you build:
+straight and curved streets, zones and schools. All the art is changed in
+`web/assets/catalog.json`. More in [docs/results-play-3d.md](docs/results-play-3d.md).
 
-Para construir hay que entrar con un nombre (arriba a la derecha) y quedarse una ciudad sin
-dueño o fundar una en el planeta. Las ciudades de otros jugadores solo se miran.
+The world is saved to `world.bin` (every game hour and when closing with Ctrl+C) and loaded at
+startup. `npm run start -- --new` starts a new world; `--save <path>` uses another file. A
+`mundo.bin` from an older version is renamed to `world.bin` automatically.
 
-Y abrir http://localhost:8080. Cada ciudad empieza como un pueblo y crece con lo que construyes:
-calles rectas y curvas, zonas y colegios. Todo el arte se cambia en `web/assets/catalog.json`.
-Más en [docs/resultados-jugar-3d.md](docs/resultados-jugar-3d.md).
+To build you have to enter with a name (top right) and claim a city without an owner or found
+one on the planet. Other players' cities can only be watched.
 
-## Medir el rendimiento
+## Publishing
 
-Las builds de desarrollo miden cada bloque de la simulación y lo exponen en
-http://localhost:8080/metrics. Con Docker, `docker compose up -d` en `observabilidad/` arranca
-Prometheus y Grafana (http://localhost:3000) con el panel ya hecho. Producción, sin medidas:
-`npm run start -- --produccion`. Más en [observabilidad/README.md](observabilidad/README.md).
+The game is at <https://irongete.com/city-builder-mmo/>. To publish a new version, see
+[docs/deployment.md](docs/deployment.md).
 
-## Estado
+## Measuring performance
 
-- Paso 2: **prototipo de un worker** que simula una ciudad (un hexágono).
-  Resultados en [docs/resultados-paso2.md](docs/resultados-paso2.md).
-- Paso 3: **varias ciudades en varios workers**, con viajes entre ellas y migración en caliente.
-  Resultados en [docs/resultados-paso3.md](docs/resultados-paso3.md).
-- Paso 4: **servidor en tiempo real y cliente web** en Rust/wasm, y reparto de ciudades por carga.
-  Detalles en [docs/resultados-paso4.md](docs/resultados-paso4.md).
-- Jugar: **construir en 3D** con calles libres (curvas, cruces automáticos), solares, obras,
-  inmigración real y cliente Bevy. Detalles en [docs/resultados-jugar-3d.md](docs/resultados-jugar-3d.md).
+Development builds measure every block of the simulation and expose it at
+http://localhost:8080/metrics. With Docker, `docker compose up -d` in `observability/` starts
+Prometheus and Grafana (http://localhost:3000) with the dashboard ready. Production, without
+metrics: `npm run start -- --production`. More in
+[observability/README.md](observability/README.md).
 
-## Estructura
+## Status
 
-| Ruta | Qué contiene |
+- Step 2: **prototype of a worker** that simulates one city (one hexagon).
+  Results in [docs/results-step2.md](docs/results-step2.md).
+- Step 3: **several cities on several workers**, with trips between them and live migration.
+  Results in [docs/results-step3.md](docs/results-step3.md).
+- Step 4: **real-time server and web client** in Rust/wasm, and load balancing of cities.
+  Details in [docs/results-step4.md](docs/results-step4.md).
+- Play: **building in 3D** with free-form streets (curves, automatic junctions), lots,
+  construction, real immigration and a Bevy client. Details in
+  [docs/results-play-3d.md](docs/results-play-3d.md).
+- Planet: **a sphere of hexagons** where cities are founded. Details in
+  [docs/results-planet.md](docs/results-planet.md).
+
+## Structure
+
+| Path | Contents |
 | --- | --- |
-| `crates/sim-core` | Núcleo: ciudad en columnas, rueda de eventos, rutinas, rutas (CCH), snapshot, mundo con workers |
-| `crates/bench` | Binarios de medida: `bench` (una ciudad), `world` (varias ciudades y workers), `balance` (reparto por carga), `routes` (rutas) |
-| `crates/protocol` | Mensajes entre servidor y cliente, compartidos por ambos |
-| `crates/server` | Servidor de juego: mundo en tiempo real + WebSocket + ficheros del cliente |
-| `crates/client3d` | Cliente 3D (Bevy → wasm); se compila en `web/pkg3d` con `scripts/build-client3d.sh` |
-| `crates/client` | Vista 2D de depuración (Rust → wasm); compilada en `web/pkg`, en `/2d.html` |
-| `observabilidad/` | Prometheus + Grafana (Docker) con el panel de rendimiento de la simulación |
-| `web/` | Páginas del cliente, tema (`theme.css`) y catálogo de arte (`assets/catalog.json`) |
+| `crates/sim-core` | Core: city in columns, event wheel, routines, routes (CCH), snapshot, world with workers |
+| `crates/bench` | Measuring binaries: `bench` (one city), `world` (several cities and workers), `balance` (load balancing), `routes` (routes) |
+| `crates/protocol` | Messages between server and client, shared by both |
+| `crates/server` | Game server: real-time world + WebSocket + client files |
+| `crates/client3d` | 3D client (Bevy → wasm); built into `web/pkg3d` with `scripts/build-client3d.sh` |
+| `crates/client` | 2D debug view (Rust → wasm); built into `web/pkg`, at `/2d.html` |
+| `observability/` | Prometheus + Grafana (Docker) with the simulation performance dashboard |
+| `web/` | Client pages, theme (`theme.css`) and art catalog (`assets/catalog.json`) |
 
-## Uso
+## Usage
 
 ```sh
 cargo test --release
-# ciudadanos, días de juego, minutos entre refrescos de tráfico
+# citizens, game days, minutes between traffic refreshes
 cargo run --release -p bench -- 1000000 2 15
-# progreso hora a hora
+# progress hour by hour
 PROGRESS=1 cargo run --release -p bench -- 200000 1 15
-# ciudades, ciudadanos por ciudad, workers, días
+# cities, citizens per city, workers, days
 cargo run --release -p bench --bin world -- 8 200000 4 2
 ```

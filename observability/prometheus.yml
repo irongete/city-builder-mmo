@@ -3,7 +3,7 @@ global:
   evaluation_interval: 5s
 
 scrape_configs:
-  # El servidor del juego (build de desarrollo). Si usas otro puerto (--port), cámbialo aquí.
-  - job_name: simulacion
+  # The game server (development build). If you use another port (--port), change it here.
+  - job_name: simulation
     static_configs:
       - targets: ["host.docker.internal:8080"]

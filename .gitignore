@@ -1,5 +1,6 @@
 /target
 *.snap
 /web/pkg3d/
-/mundo.bin
-/mundo.bin.tmp
+/world.bin*
+# Name used by older versions (the server renames it).
+/mundo.bin*

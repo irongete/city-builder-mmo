@@ -1,8 +1,8 @@
-//! Rueda de tiempo: una cubeta por segundo. Inserción y extracción O(1).
+//! Time wheel: one bucket per second. O(1) insertion and extraction.
 //!
-//! Cada ciudadano tiene exactamente un evento pendiente y nunca a más de dos días vista,
-//! así que una rueda de 2 × 86.400 cubetas basta. La rueda no necesita guardarse en el
-//! snapshot: se reconstruye a partir de la columna `next_time` de los ciudadanos.
+//! Each citizen has exactly one pending event and never more than two days ahead,
+//! so a wheel of 2 × 86,400 buckets is enough. The wheel does not need to be saved in the
+//! snapshot: it is rebuilt from the citizens' `next_time` column.
 
 use crate::time::{GameTime, DAY};
 
@@ -10,7 +10,7 @@ pub const SPAN: u32 = 2 * DAY;
 
 pub struct EventWheel {
     buckets: Vec<Vec<u32>>,
-    /// Instante del próximo segundo aún no procesado.
+    /// Instant of the next second not yet processed.
     now: GameTime,
     len: usize,
 }
@@ -38,13 +38,13 @@ impl EventWheel {
 
     #[inline]
     pub fn schedule(&mut self, at: GameTime, id: u32) {
-        assert!(at >= self.now, "evento en el pasado");
-        assert!(at - self.now < SPAN, "evento demasiado lejano");
+        assert!(at >= self.now, "event in the past");
+        assert!(at - self.now < SPAN, "event too far ahead");
         self.buckets[(at % SPAN) as usize].push(id);
         self.len += 1;
     }
 
-    /// Saca los eventos del segundo actual en `out` y avanza un segundo.
+    /// Takes the events of the current second into `out` and advances one second.
     #[inline]
     pub fn pop_second(&mut self, out: &mut Vec<u32>) -> GameTime {
         let t = self.now;
@@ -56,7 +56,7 @@ impl EventWheel {
         t
     }
 
-    /// Memoria aproximada de la rueda en bytes.
+    /// Approximate memory of the wheel in bytes.
     pub fn heap_bytes(&self) -> usize {
         self.buckets.iter().map(|b| b.capacity() * 4).sum::<usize>()
             + self.buckets.capacity() * std::mem::size_of::<Vec<u32>>()

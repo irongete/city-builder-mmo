@@ -1,8 +1,8 @@
 #!/usr/bin/env sh
-# Compila el cliente 3D (Bevy) a wasm y genera web/pkg3d. Necesita:
+# Compiles the 3D client (Bevy) to wasm and generates web/pkg3d. Requires:
 #   rustup target add wasm32-unknown-unknown
 #   cargo install wasm-bindgen-cli --version 0.2.130
-# Opcional: wasm-opt (binaryen) reduce bastante el tamaño si está instalado.
+# Optional: wasm-opt (binaryen) makes it quite a bit smaller if installed.
 set -e
 cd "$(dirname "$0")/.."
 cargo build -p client3d --profile web --target wasm32-unknown-unknown

@@ -1,18 +1,18 @@
-//! Varias ciudades repartidas en workers, con un coordinador.
+//! Several cities spread over workers, with a coordinator.
 //!
-//! - Cada worker es un hilo dueño de varias ciudades. En producción sería una máquina;
-//!   aquí se comunican por canales, con los mismos mensajes que irían por la red.
-//! - Avance sincronizado por pasos (`step_s`). Un viaje entre ciudades dura
-//!   `INTERCITY_TRAVEL_S`, mucho más que un paso, así que un ciudadano que sale durante un
-//!   paso siempre llega a destino en un paso posterior: los workers nunca se esperan
-//!   dentro de un paso y el resultado es determinista.
-//! - El coordinador guarda el directorio hexágono → worker y encamina los traspasos.
-//! - Mover una ciudad: el worker origen la suelta como snapshot, el destino la adopta y
-//!   el directorio cambia de época. Los traspasos pendientes van al nuevo dueño.
+//! - Each worker is a thread that owns several cities. In production it would be a machine;
+//!   here they talk over channels, with the same messages that would go over the network.
+//! - Synchronized advance in steps (`step_s`). A trip between cities takes
+//!   `INTERCITY_TRAVEL_S`, much longer than a step, so a citizen who leaves during a
+//!   step always arrives in a later step: workers never wait for each other
+//!   within a step and the result is deterministic.
+//! - The coordinator keeps the hexagon → worker directory and routes the transfers.
+//! - Moving a city: the source worker releases it as a snapshot, the destination adopts it and
+//!   the directory moves to a new epoch. Pending transfers go to the new owner.
 
 use crate::build::Order;
 use crate::city::{BuildingKind, City, CityParams, ADULT_AGE, NONE, RETIRE_AGE};
-use crate::metrics::{self, medir, Medida as M};
+use crate::metrics::{self, measure, Metric as M};
 use crate::rng::{hash3, Rng};
 use crate::roads::P;
 use crate::sim::{CityMsg, MarketOffer, Sim, SimStats, Transfer, TripOut, INTERCITY_TRAVEL_S};
@@ -30,45 +30,45 @@ pub struct WorldParams {
     pub citizens_per_city: u32,
     pub workers: u32,
     pub seed: u64,
-    /// Parte de los empleados que trabaja en una ciudad vecina.
+    /// Share of employees who work in a neighboring city.
     pub commute_share: f32,
     pub tourism_chance: f32,
     pub step_s: u32,
     pub congestion_refresh_s: u32,
-    /// Uno de cada N traspasos se envía dos veces, para probar que no se duplica nadie.
+    /// One in N transfers is sent twice, to prove that nobody is duplicated.
     pub duplicate_every: u32,
-    /// Cada cuántos segundos de juego el coordinador revisa la carga y reparte (0 = nunca).
+    /// How many game seconds between load checks and balancing by the coordinator (0 = never).
     pub rebalance_every_s: u32,
-    /// Variación de tamaño entre ciudades: 0,5 → entre el 50 % y el 150 % de `citizens_per_city`.
+    /// Size variation between cities: 0.5 → between 50% and 150% of `citizens_per_city`.
     pub size_variation: f32,
-    /// Guardar los viajes con su ruta para enseñarlos en el cliente.
+    /// Keep trips with their route to show them in the client.
     pub record_trips: bool,
-    /// Las ciudades empiezan como pueblos y crecen con lo que construye el jugador.
+    /// Cities start as villages and grow with what the player builds.
     pub small_start: bool,
 }
 
-/// Lo que el cliente necesita para dibujar una ciudad.
+/// What the client needs to draw a city.
 #[derive(Clone, Debug)]
 pub struct CityLayout {
     pub hex: u32,
-    /// Lado del terreno, en metros.
+    /// Side of the land, in meters.
     pub size: f32,
-    /// Edificio que hace de punto de entrada.
+    /// Building that acts as the gateway.
     pub gateway: u32,
-    /// Posición de cada cruce (los viajes son listas de cruces).
+    /// Position of each junction (trips are lists of junctions).
     pub nodes: Vec<P>,
-    /// Tramos: (cruce, cruce, punto de control de la curva, tipo de calle).
+    /// Segments: (junction, junction, curve control point, street kind).
     pub edges: Vec<(u32, u32, P, u8)>,
-    /// Edificios y solares, por id: (centro, orientación, tipo con 0x80 si está en obras,
-    /// tramo al que da la puerta o `NONE`, posición de la puerta en ese tramo).
+    /// Buildings and lots, by id: (center, orientation, kind with 0x80 if under construction,
+    /// segment the door faces or `NONE`, position of the door on that segment).
     pub lots: Vec<(P, f32, u8, u32, f32)>,
-    /// Ciudades vecinas, unidas por la carretera que sale de la entrada.
+    /// Neighboring cities, linked by the highway that leaves from the entrance.
     pub neighbors: Vec<u32>,
     pub terrain: protocol::terrain::Terrain,
 }
 
 pub const KIND_UNDER_CONSTRUCTION: u8 = 0x80;
-/// Bit de `CityLayout::lots`: en demolición (esperando a que se vacíe).
+/// Bit of `CityLayout::lots`: being demolished (waiting to be empty).
 pub const KIND_CLOSING: u8 = 0x40;
 pub const KIND_FIRE: u8 = 0x20;
 
@@ -80,7 +80,7 @@ impl WorldParams {
     }
 }
 
-/// Ciudades vecinas de `hex`: las que están a `planet::NEIGHBOR_DIST` hexágonos o menos.
+/// Neighboring cities of `hex`: those at `planet::NEIGHBOR_DIST` hexagons or less.
 pub fn neighbors(hex: u32, cells: &[u64]) -> Vec<u32> {
     let all: Vec<(u32, u64)> = cells
         .iter()
@@ -119,7 +119,7 @@ enum Cmd {
         hex: u32,
     },
     Report,
-    /// Snapshot de todas sus ciudades, sin soltarlas.
+    /// Snapshot of all its cities, without releasing them.
     Save,
     Order {
         hex: u32,
@@ -140,35 +140,35 @@ pub struct CityReport {
     pub free_homes: u64,
     pub free_jobs: u64,
     pub free_school_seats: u64,
-    /// Adultos en edad de trabajar, presentes, sin empleo.
+    /// Working-age adults, present, without a job.
     pub unemployed: u32,
     pub stats: SimStats,
     pub cch_refresh_avg: Duration,
     pub budget: crate::city::Budget,
-    /// Caja de las empresas por tipo (viviendas, comercio, oficinas, colegios) y ahorros
-    /// de los vecinos presentes, en céntimos.
+    /// Cash of businesses by kind (homes, shops, offices, schools) and savings
+    /// of the residents present, in cents.
     pub cash_by_kind: [i64; 4],
     pub citizen_money: i64,
-    /// Ver `protocol::CityStats`.
+    /// See `protocol::CityStats`.
     pub demand_homes: u32,
     pub demand_shops: u32,
     pub demand_jobs: u32,
     pub demand_parks: u32,
-    /// Vecinos cuya casa queda fuera del alcance de los bomberos.
+    /// Residents whose home is out of reach of the firefighters.
     pub demand_fire: u32,
-    /// Vecinos cuya casa queda fuera del alcance de una comisaría / un centro de salud.
+    /// Residents whose home is out of reach of a police station / a clinic.
     pub demand_police: u32,
     pub demand_health: u32,
-    /// Unidades que las tiendas han tenido que traer de fuera del mapa (hoy o ayer, la
-    /// mayor): lo que podría producir la industria de la ciudad.
+    /// Units the shops have had to bring from off the map (today or yesterday, the
+    /// larger): what the city's industry could produce.
     pub demand_industry: u32,
-    /// Residentes por edad: niños (< 18), en edad de trabajar y jubilados.
+    /// Residents by age: children (< 18), working age and retired.
     pub ages: [u32; 3],
-    /// Viviendas cuyo contador de hogares no cuadra con las familias que viven en ellas
-    /// (debe ser 0; ver `life::home_mismatches`).
+    /// Homes whose household counter does not match the families living in them
+    /// (must be 0; see `life::home_mismatches`).
     pub home_mismatch: u32,
     pub abandoned: bool,
-    /// Salud media de los vecinos presentes (0-100).
+    /// Average health of the residents present (0-100).
     pub health: u8,
 }
 
@@ -179,10 +179,10 @@ enum Reply {
     Stepped {
         outbox: Vec<Transfer>,
         busy: Duration,
-        /// Tiempo de CPU de cada ciudad en este paso: la carga que usa el coordinador.
+        /// CPU time of each city in this step: the load the coordinator uses.
         city_busy: Vec<(u32, Duration)>,
         trips: Vec<(u32, TripOut)>,
-        /// Ciudades cuyo plano ha cambiado.
+        /// Cities whose layout has changed.
         dirty: Vec<u32>,
         msgs: Vec<CityMsg>,
     },
@@ -208,18 +208,18 @@ fn seats(c: &City, kind: BuildingKind) -> u64 {
 fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
     let mut sims: HashMap<u32, Sim> = HashMap::new();
     for cmd in rx {
-        let medida = match &cmd {
-            Cmd::Step { .. } => Some(M::WorkerPaso),
-            Cmd::Market => Some(M::WorkerMercado),
-            Cmd::Report => Some(M::WorkerInforme),
-            Cmd::Layout { .. } => Some(M::WorkerPlano),
-            Cmd::Order { .. } => Some(M::WorkerOrden),
-            Cmd::Release { .. } => Some(M::WorkerSoltar),
-            Cmd::AdoptSnapshot { .. } => Some(M::WorkerAdoptar),
-            Cmd::Save => Some(M::WorkerGuardar),
+        let metric = match &cmd {
+            Cmd::Step { .. } => Some(M::WorkerStep),
+            Cmd::Market => Some(M::WorkerMarket),
+            Cmd::Report => Some(M::WorkerReport),
+            Cmd::Layout { .. } => Some(M::WorkerLayout),
+            Cmd::Order { .. } => Some(M::WorkerCommand),
+            Cmd::Release { .. } => Some(M::WorkerRelease),
+            Cmd::AdoptSnapshot { .. } => Some(M::WorkerAdopt),
+            Cmd::Save => Some(M::WorkerSave),
             _ => None,
         };
-        let guarda = medida.map(medir);
+        let guard = metric.map(measure);
         match cmd {
             Cmd::Adopt { sim } => {
                 sims.insert(sim.city.hex, *sim);
@@ -261,7 +261,7 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                 let mut dirty = Vec::new();
                 for hex in hexes {
                     let tc = Instant::now();
-                    let _m = medir(M::CiudadPaso);
+                    let _m = measure(M::CityStep);
                     let sim = sims.get_mut(&hex).unwrap();
                     if let Some(v) = msgs_by_hex.remove(&hex) {
                         sim.deliver_msgs(v);
@@ -280,7 +280,7 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
                 }
                 assert!(
                     by_hex.is_empty(),
-                    "traspaso enviado a un worker que no tiene esa ciudad"
+                    "transfer sent to a worker that does not have that city"
                 );
                 tx.send(Reply::Stepped {
                     outbox,
@@ -303,12 +303,12 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
             Cmd::SetNeighbors { hex, neighbors } => {
                 if let Some(sim) = sims.get_mut(&hex) {
                     sim.neighbors = neighbors.clone();
-                    // El plano lleva las vecinas (la carretera de salida).
+                    // The layout includes the neighbors (the exit highway).
                     sim.layout_dirty = true;
                 }
             }
             Cmd::Release { hex } => {
-                let sim = sims.remove(&hex).expect("ciudad no está en este worker");
+                let sim = sims.remove(&hex).expect("city is not on this worker");
                 let (data, save) = snapshot::save(&sim.city, sim.now());
                 tx.send(Reply::Released {
                     data,
@@ -349,7 +349,7 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
             Cmd::Order { hex, order } => {
                 let r = sims
                     .get_mut(&hex)
-                    .expect("ciudad no está en este worker")
+                    .expect("city is not on this worker")
                     .apply_order(&order);
                 tx.send(Reply::OrderResult(r)).unwrap();
             }
@@ -480,8 +480,8 @@ fn worker_loop(rx: Receiver<Cmd>, tx: Sender<Reply>) {
             }
             Cmd::Stop => break,
         }
-        drop(guarda);
-        metrics::volcar();
+        drop(guard);
+        metrics::flush();
     }
 }
 
@@ -505,18 +505,18 @@ pub struct MigrationReport {
 pub struct World {
     pub params: WorldParams,
     pub planet: protocol::planet::Planet,
-    /// Hexágono (celda H3) de cada ciudad, por id de ciudad.
+    /// Hexagon (H3 cell) of each city, by city id.
     pub cells: Vec<u64>,
     workers: Vec<WorkerHandle>,
-    /// Directorio: hexágono → worker, y época (sube en cada migración).
+    /// Directory: hexagon → worker, and epoch (goes up with each migration).
     pub directory: HashMap<u32, (u32, u64)>,
-    /// Traspasos pendientes de entregar en el próximo paso.
+    /// Transfers waiting to be delivered in the next step.
     in_flight: Vec<Transfer>,
-    /// Mensajes entre ciudades pendientes de entregar en el próximo paso.
+    /// Messages between cities waiting to be delivered in the next step.
     msgs_in_flight: Vec<CityMsg>,
-    /// Pagos por servicios de tiendas de una ciudad a oficinas de otra (céntimos).
+    /// Payments for services from one city's shops to another's offices (cents).
     pub services_between_cities: i64,
-    /// Contrataciones propuestas por el mercado de trabajo entre ciudades.
+    /// Hires proposed by the intercity job market.
     pub market_proposals: u64,
     pub now: GameTime,
     pub initial_money: i64,
@@ -529,23 +529,23 @@ pub struct World {
     pub migrations: Vec<MigrationReport>,
     pub gen_time: Duration,
     pub cross_jobs: usize,
-    /// CPU acumulada por ciudad desde el último reparto.
+    /// CPU accumulated per city since the last balancing.
     pub city_cost: HashMap<u32, f64>,
     last_rebalance: GameTime,
     pub rebalances: Vec<RebalanceReport>,
-    /// Viajes registrados desde la última recogida (si `record_trips`).
+    /// Trips recorded since the last collection (if `record_trips`).
     pub trips: Vec<(u32, TripOut)>,
-    /// Ciudades cuyo plano ha cambiado desde la última recogida.
+    /// Cities whose layout has changed since the last collection.
     pub dirty_layouts: Vec<u32>,
-    /// Ciudades abandonadas que aún se están vaciando (se deduce de las ciudades).
+    /// Abandoned cities still emptying out (derived from the cities).
     pub abandoned: HashSet<u32>,
-    /// Ciudades borradas desde la última recogida (su hexágono queda libre).
+    /// Cities deleted since the last collection (their hexagon becomes free).
     pub destroyed: Vec<u32>,
 }
 
 pub struct RebalanceReport {
     pub at: GameTime,
-    /// Carga del worker más cargado dividida por la media, antes y después.
+    /// Load of the busiest worker divided by the average, before and after.
     pub imbalance_before: f64,
     pub imbalance_after: f64,
     pub moves: Vec<(u32, u32, u32)>,
@@ -566,7 +566,7 @@ fn spawn_workers(n: u32) -> Vec<WorkerHandle> {
     workers
 }
 
-/// Vecinos de `c` cuya casa no cumple `covered` (por ejemplo, sin bomberos cerca).
+/// Residents of `c` whose home does not meet `covered` (for example, no firefighters nearby).
 fn uncovered(c: &City, covered: impl Fn(u32) -> bool) -> u32 {
     let ok: Vec<bool> = (0..c.num_buildings() as u32)
         .map(|b| c.b_kind[b as usize] == BuildingKind::Residential as u8 && covered(b))
@@ -582,10 +582,10 @@ fn uncovered(c: &City, covered: impl Fn(u32) -> bool) -> u32 {
 }
 
 impl World {
-    /// El mundo entero en binario (ver `save`). Se llama entre dos pasos.
+    /// The whole world in binary (see `save`). Called between two steps.
     pub fn save(&self) -> Vec<u8> {
         use crate::save::*;
-        let _m = medir(M::MundoGuardar);
+        let _m = measure(M::WorldSave);
         let mut w = W::default();
         w.0.extend_from_slice(WORLD_MAGIC);
         w.u64(self.params.seed);
@@ -625,15 +625,15 @@ impl World {
         w.0
     }
 
-    /// Carga un mundo guardado con `save`. De los parámetros se usan los de simulación
-    /// (workers, turismo...); la semilla, el reloj y las ciudades salen del fichero.
+    /// Loads a world saved with `save`. Of the parameters, the simulation ones are used
+    /// (workers, sightseeing...); the seed, the clock and the cities come from the file.
     pub fn load(mut p: WorldParams, data: &[u8]) -> Result<Self, String> {
         use crate::save::*;
         let t0 = Instant::now();
         let version = match data.get(..8) {
             Some(m) if m == WORLD_MAGIC => 2,
             Some(m) if m == WORLD_MAGIC_V1 => 1,
-            _ => return Err("no es un fichero del mundo (o es de otra versión)".into()),
+            _ => return Err("not a world file (or from another version)".into()),
         };
         let mut r = R::new(&data[8..]);
         p.seed = r.u64()?;
@@ -659,7 +659,7 @@ impl World {
         }
         let nc = r.u32()? as usize;
         if nc > n {
-            return Err(format!("{nc} ciudades guardadas pero {n} hexágonos"));
+            return Err(format!("{nc} cities saved but {n} hexagons"));
         }
         let workers = spawn_workers(p.workers);
         let mut directory = HashMap::new();
@@ -714,7 +714,7 @@ impl World {
             abandoned: HashSet::new(),
             destroyed: Vec::new(),
         };
-        // Ciudades abandonadas que aún se estaban vaciando: fuera de las listas de vecinas.
+        // Abandoned cities still emptying out: kept off the neighbor lists.
         world.abandoned = world
             .report()
             .iter()
@@ -731,12 +731,12 @@ impl World {
     pub fn new(p: WorldParams) -> Self {
         assert!(
             p.step_s < INTERCITY_TRAVEL_S,
-            "el paso debe ser menor que el viaje entre ciudades"
+            "the step must be shorter than the trip between cities"
         );
         let t0 = Instant::now();
         let planet = protocol::planet::Planet::new(p.seed);
         let cells = planet.initial_cells(p.cities);
-        // Generar las ciudades en paralelo.
+        // Generate the cities in parallel.
         let mut cities: Vec<City> = std::thread::scope(|s| {
             let hs: Vec<_> = (0..p.cities)
                 .map(|hex| {
@@ -752,13 +752,13 @@ impl World {
                 .collect();
             hs.into_iter().map(|h| h.join().unwrap()).collect()
         });
-        // Mercado de empleo entre ciudades: parte de los empleados intercambian su puesto
-        // con alguien de la ciudad vecina. Los puestos siguen siendo los mismos y reales.
+        // Intercity job market: some of the employees swap jobs with someone
+        // from the neighboring city. The jobs are still the same real ones.
         let mut cross_jobs = 0;
         if p.cities > 1 {
             let mut rng = Rng::new(hash3(p.seed, 0xC0FFEE, 0));
             for a in 0..p.cities as usize {
-                // Con la siguiente vecina (por id); la última no tiene.
+                // With the next neighbor (by id); the last one has none.
                 let Some(b) = neighbors(a as u32, &cells)
                     .into_iter()
                     .find(|&b| b as usize > a)
@@ -782,7 +782,7 @@ impl World {
                 };
                 let va = pick(&cities[a], &mut rng);
                 let vb = pick(&cities[b], &mut rng);
-                // Cada pareja de vecinas aporta la mitad de la cuota de cada ciudad.
+                // Each pair of neighbors provides half of each city's quota.
                 let k = ((va.len().min(vb.len()) as f32) * p.commute_share / 2.0) as usize;
                 for n in 0..k {
                     let (ia, ib) = (va[n], vb[n]);
@@ -846,22 +846,22 @@ impl World {
         }
     }
 
-    /// Avanza un paso: todos los workers en paralelo, y luego se encaminan los traspasos.
+    /// Advances one step: all workers in parallel, and then the transfers are routed.
     pub fn step(&mut self) {
         self.step_inner();
-        // Las medidas de este hilo pasan a la tabla global (los workers ya lo hacen).
-        metrics::volcar();
+        // This thread's timings go to the global table (the workers already do it).
+        metrics::flush();
     }
 
     fn step_inner(&mut self) {
-        let _m = medir(M::MundoPaso);
+        let _m = measure(M::WorldStep);
         let t0 = Instant::now();
-        let reparto = medir(M::MundoReparto);
+        let dispatch = measure(M::WorldDispatch);
         let until = self.now + self.params.step_s;
         let mut inboxes: Vec<Vec<Transfer>> = (0..self.workers.len()).map(|_| Vec::new()).collect();
         for mut tr in std::mem::take(&mut self.in_flight) {
             if !self.directory.contains_key(&tr.to_hex) {
-                // Iba a una ciudad que ya no existe: vuelve a casa (sin ese puesto).
+                // They were going to a city that no longer exists: back home (without that job).
                 let r = &mut tr.record;
                 if r.job_hex == tr.to_hex {
                     r.job = NONE;
@@ -884,12 +884,12 @@ impl World {
             if let Some(&(w, _)) = self.directory.get(&m.to_hex()) {
                 msg_boxes[w as usize].push(m);
             } else {
-                // A una ciudad que ya no existe: si llevaba dinero, sale del mundo.
+                // To a city that no longer exists: any money it carried leaves the world.
                 self.initial_money -= m.money();
             }
         }
-        drop(reparto);
-        let espera = medir(M::MundoEsperarWorkers);
+        drop(dispatch);
+        let wait = measure(M::WorldWaitWorkers);
         for ((w, inbox), msgs) in inboxes.into_iter().enumerate().zip(msg_boxes) {
             self.workers[w]
                 .tx
@@ -913,20 +913,20 @@ impl World {
                     self.dirty_layouts.extend(dirty);
                     busy_max = busy_max.max(busy);
                     out.append(&mut outbox);
-                    if metrics::ACTIVAS {
-                        metrics::sumar(
-                            "sim_worker_ocupado_segundos_total",
-                            "Tiempo de CPU que cada worker pasa simulando sus ciudades.",
+                    if metrics::ENABLED {
+                        metrics::add(
+                            "sim_worker_busy_seconds_total",
+                            "CPU time each worker spends simulating its cities.",
                             format!("worker=\"{wi}\""),
                             busy.as_secs_f64(),
                         );
                     }
                     for (hex, d) in city_busy {
                         *self.city_cost.entry(hex).or_default() += d.as_secs_f64();
-                        if metrics::ACTIVAS {
-                            metrics::sumar(
-                                "sim_ciudad_segundos_total",
-                                "Tiempo de CPU que cuesta simular cada ciudad.",
+                        if metrics::ENABLED {
+                            metrics::add(
+                                "sim_city_seconds_total",
+                                "CPU time it takes to simulate each city.",
                                 format!("hex=\"{hex}\""),
                                 d.as_secs_f64(),
                             );
@@ -936,10 +936,10 @@ impl World {
                 _ => unreachable!(),
             }
         }
-        drop(espera);
-        let recoger = medir(M::MundoRecoger);
-        // Prueba de robustez: algunos traspasos llegan dos veces, como en una red con
-        // reintentos. El destino debe descartar el duplicado.
+        drop(wait);
+        let collect = measure(M::WorldCollect);
+        // Robustness test: some transfers arrive twice, as in a network with
+        // retries. The destination must discard the duplicate.
         if self.params.duplicate_every > 0 {
             let mut dups = Vec::new();
             for tr in &out {
@@ -959,7 +959,7 @@ impl World {
         self.steps += 1;
         self.step_busy_max.push(busy_max);
         self.wall += t0.elapsed();
-        drop(recoger);
+        drop(collect);
         if self.now % HOUR == 0 && self.params.cities > 1 {
             self.job_market();
         }
@@ -974,11 +974,11 @@ impl World {
         }
     }
 
-    /// Mercado de trabajo entre ciudades vecinas, cada hora de juego: a cada parado se le
-    /// propone un puesto libre real de una vecina. La ciudad del puesto lo reserva si sigue
-    /// libre y avisa a la del parado, que lo contrata (o lo devuelve si ya no le hace falta).
+    /// Job market between neighboring cities, every game hour: each unemployed person is
+    /// offered a real opening in a neighbor. The job's city reserves it if it is still
+    /// open and tells the person's city, which hires them (or returns it if no longer needed).
     fn job_market(&mut self) {
-        let _m = medir(M::MundoMercadoTrabajo);
+        let _m = measure(M::WorldJobMarket);
         for w in &self.workers {
             w.tx.send(Cmd::Market).unwrap();
         }
@@ -991,7 +991,7 @@ impl World {
         }
         both.sort_by_key(|o| o.0.hex);
         let (mut offers, exports): (Vec<MarketOffer>, Vec<i64>) = both.into_iter().unzip();
-        // Una ciudad abandonada no ofrece nada ni busca trabajo fuera: se está vaciando.
+        // An abandoned city offers nothing and seeks no work outside: it is emptying out.
         for o in offers.iter_mut().filter(|o| o.abandoned) {
             o.unemployed.clear();
             o.seats.clear();
@@ -999,8 +999,8 @@ impl World {
             o.goods_supply = [0; 3];
             o.free_homes = 0;
         }
-        // Servicios: una ciudad sin oficinas paga a la vecina con más puestos de oficina.
-        // Si no hay ninguna, el dinero vuelve a su ciudad y espera a la próxima hora.
+        // Services: a city without offices pays the neighbor with the most office jobs.
+        // If there is none, the money goes back to its city and waits for the next hour.
         for (a, &cents) in exports.iter().enumerate() {
             if cents == 0 {
                 continue;
@@ -1024,7 +1024,7 @@ impl World {
             });
         }
         let idx: HashMap<u32, usize> = offers.iter().enumerate().map(|(i, o)| (o.hex, i)).collect();
-        // Puestos que quedan en cada ciudad, en orden.
+        // Jobs left in each city, in order.
         let mut seats: Vec<Vec<(u32, u32)>> = offers.iter().map(|o| o.seats.clone()).collect();
         for a in 0..offers.len() {
             let hex = offers[a].hex;
@@ -1038,7 +1038,7 @@ impl World {
             }
             let mut k = 0;
             for &gid in &offers[a].unemployed {
-                // Por turnos entre las vecinas que aún tienen puestos.
+                // Taking turns among the neighbors that still have jobs.
                 let mut placed = false;
                 for step in 0..nbs.len() {
                     let b = nbs[(k + step) % nbs.len()];
@@ -1061,7 +1061,7 @@ impl World {
                 }
             }
         }
-        // Productos: a cada ciudad se le dice qué vecina tiene más existencias de cada uno.
+        // Products: each city is told which neighbor has the most stock of each one.
         for o in &offers {
             let mut sources = [(o.hex, 0u32); 3];
             for h in self.nbs(o.hex) {
@@ -1079,8 +1079,8 @@ impl World {
                 sources,
             });
         }
-        // Vecina con más viviendas libres: adonde se mudan las familias que se quedan sin
-        // casa (por ejemplo, de una ciudad abandonada).
+        // Neighbor with the most vacant homes: where families left without a home move
+        // to (for example, from an abandoned city).
         for o in &offers {
             let best = self
                 .nbs(o.hex)
@@ -1098,7 +1098,7 @@ impl World {
                 free,
             });
         }
-        // Viviendas libres de cada vecina: quien trabaja en una puede mudarse a ella.
+        // Vacant homes of each neighbor: whoever works in one can move there.
         for o in &offers {
             let homes: Vec<(u32, u32)> = self
                 .nbs(o.hex)
@@ -1112,8 +1112,8 @@ impl World {
                 homes,
             });
         }
-        // Cuántos puestos quedan cerca de cada ciudad: sirve para dejar venir inmigrantes
-        // aunque en su ciudad no haya trabajo.
+        // How many jobs are left near each city: used to let immigrants come
+        // even if there is no work in their city.
         for o in &offers {
             let free: u32 = self
                 .nbs(o.hex)
@@ -1136,10 +1136,10 @@ impl World {
         loads
     }
 
-    /// Reparto por carga medida: mueve ciudades del worker más cargado al menos cargado
-    /// mientras eso baje la carga máxima de forma apreciable.
+    /// Balancing by measured load: moves cities from the busiest worker to the least busy
+    /// as long as that lowers the maximum load noticeably.
     pub fn rebalance(&mut self) {
-        let _m = medir(M::MundoRebalanceo);
+        let _m = measure(M::WorldRebalance);
         let before = self.worker_loads();
         let total: f64 = before.iter().sum();
         if total <= 0.0 || self.workers.len() < 2 {
@@ -1161,7 +1161,7 @@ impl World {
                 .enumerate()
                 .min_by(|a, b| a.1.total_cmp(b.1))
                 .unwrap();
-            // La ciudad del más cargado que deja el par más equilibrado.
+            // The city of the busiest worker that leaves the pair most balanced.
             let mut best: Option<(u32, f64)> = None;
             let mut cands: Vec<u32> = assign
                 .iter()
@@ -1201,9 +1201,9 @@ impl World {
         }
     }
 
-    /// Mueve una ciudad a otro worker entre dos pasos.
+    /// Moves a city to another worker between two steps.
     pub fn migrate(&mut self, hex: u32, to: u32) {
-        let _m = medir(M::MundoMigrar);
+        let _m = measure(M::WorldMigrate);
         let t0 = Instant::now();
         let (from, epoch) = self.directory[&hex];
         assert_ne!(from, to);
@@ -1246,22 +1246,20 @@ impl World {
         });
     }
 
-    /// Funda una ciudad nueva en un hexágono libre cerca de las que ya hay. Empieza como
-    /// pueblo, en el worker con menos ciudades, y pasa a ser vecina de las de alrededor.
+    /// Founds a new city on a free hexagon near the existing ones. It starts as a
+    /// village, on the worker with the fewest cities, and becomes a neighbor of those around it.
     pub fn found_city(&mut self, cell: u64) -> Result<u32, String> {
         let Some(c) = protocol::planet::cell(cell) else {
-            return Err("Hexágono no válido".into());
+            return Err("Invalid hexagon".into());
         };
         if self.cells.contains(&cell) {
-            return Err("Ese hexágono ya tiene ciudad".into());
+            return Err("That hexagon already has a city".into());
         }
         if !self.planet.buildable(c) {
-            return Err("Ahí no se puede fundar una ciudad (agua o pentágono)".into());
+            return Err("You can't found a city there (water or special area)".into());
         }
         if !self.planet.offered(&self.cells).contains(&cell) {
-            return Err(
-                "Ese hexágono aún no está abierto: tiene que estar cerca de otra ciudad".into(),
-            );
+            return Err("That hexagon is not open yet: it has to be near another city".into());
         }
         let hex = self.cells.len() as u32;
         let cp = CityParams {
@@ -1307,14 +1305,14 @@ impl World {
         Ok(hex)
     }
 
-    /// Ciudades vecinas de `hex` que siguen vivas (sin las abandonadas).
+    /// Neighboring cities of `hex` that are still alive (without the abandoned ones).
     fn nbs(&self, hex: u32) -> Vec<u32> {
         let mut v = neighbors(hex, &self.cells);
         v.retain(|h| !self.abandoned.contains(h));
         v
     }
 
-    /// Avisa a cada ciudad de sus vecinas actuales.
+    /// Tells each city its current neighbors.
     fn refresh_neighbors(&self, hexes: &[u32]) {
         for &n in hexes {
             if let Some(&(w, _)) = self.directory.get(&n) {
@@ -1329,8 +1327,8 @@ impl World {
         }
     }
 
-    /// Abandona una ciudad (su dueño ya no juega): cierra, sus vecinos se mudan a las
-    /// ciudades de al lado y, cuando se vacía, desaparece (ver `abandon`).
+    /// Abandons a city (its owner no longer plays): it closes, its residents move to the
+    /// cities next door and, once empty, it disappears (see `abandon`).
     pub fn abandon(&mut self, hex: u32) -> Result<String, String> {
         let r = self.order(hex, Order::Abandon)?;
         self.abandoned.insert(hex);
@@ -1340,10 +1338,10 @@ impl World {
         Ok(r)
     }
 
-    /// Borra las ciudades abandonadas que ya no tienen a nadie (ni vecinos, ni visitantes,
-    /// ni nadie de camino) y deja libre su hexágono.
+    /// Deletes the abandoned cities with nobody left (no residents, no visitors
+    /// and nobody on the way) and frees their hexagon.
     fn destroy_empty(&mut self) {
-        let _m = medir(M::MundoDestruirVacias);
+        let _m = measure(M::WorldDestroyEmpty);
         let rep = self.report();
         let mut gone = Vec::new();
         for r in rep.iter().filter(|r| self.abandoned.contains(&r.hex)) {
@@ -1371,7 +1369,7 @@ impl World {
                 Reply::Released { .. } => {}
                 _ => unreachable!(),
             }
-            // Lo que quedaba en caja (tesorería, empresas) sale del mundo con ella.
+            // Whatever cash was left (treasury, businesses) leaves the world with it.
             self.initial_money -= money;
             let nbs = neighbors(hex, &self.cells);
             self.directory.remove(&hex);
@@ -1393,7 +1391,7 @@ impl World {
         self.total_population = self.total_population.min(pop);
     }
 
-    /// Hexágono (celda H3) de la ciudad, o `None` si ya no existe.
+    /// Hexagon (H3 cell) of the city, or `None` if it no longer exists.
     pub fn cell_of(&self, hex: u32) -> Option<u64> {
         self.cells.get(hex as usize).copied().filter(|&c| c != 0)
     }
@@ -1403,7 +1401,7 @@ impl World {
     }
 
     pub fn layout(&self, hex: u32) -> CityLayout {
-        let _m = medir(M::MundoPlano);
+        let _m = measure(M::WorldLayout);
         let (w, _) = self.directory[&hex];
         self.workers[w as usize]
             .tx
@@ -1415,11 +1413,11 @@ impl World {
         }
     }
 
-    /// Orden de un jugador para una ciudad. Se aplica entre dos pasos, así que el resultado
-    /// es igual de determinista que el resto de la simulación.
+    /// A player's order for a city. It is applied between two steps, so the result
+    /// is as deterministic as the rest of the simulation.
     pub fn order(&mut self, hex: u32, order: Order) -> Result<String, String> {
         let Some(&(w, _)) = self.directory.get(&hex) else {
-            return Err("Esa ciudad no existe".into());
+            return Err("That city does not exist".into());
         };
         self.workers[w as usize]
             .tx
@@ -1432,7 +1430,7 @@ impl World {
     }
 
     pub fn report(&self) -> Vec<CityReport> {
-        let _m = medir(M::MundoInforme);
+        let _m = measure(M::WorldReport);
         let mut all = Vec::new();
         for w in &self.workers {
             w.tx.send(Cmd::Report).unwrap();
@@ -1447,8 +1445,8 @@ impl World {
         all
     }
 
-    /// Dinero y personas que están ahora mismo en la carretera entre ciudades
-    /// (sin contar los duplicados de prueba).
+    /// Money and people currently on the road between cities
+    /// (not counting the test duplicates).
     pub fn in_transit(&self) -> (usize, i64) {
         let mut seen = std::collections::HashSet::new();
         let mut n = 0;
@@ -1506,15 +1504,11 @@ mod tests {
         let present: usize = rep.iter().map(|r| r.present).sum();
         let population: usize = rep.iter().map(|r| r.residents).sum();
         assert!(population >= w.total_population);
-        assert_eq!(
-            present + tn,
-            population,
-            "alguien se ha duplicado o perdido"
-        );
+        assert_eq!(present + tn, population, "someone was duplicated or lost");
         assert_eq!(
             rep.iter().map(|r| r.money).sum::<i64>() + tm,
             w.initial_money,
-            "el dinero no cuadra"
+            "the money does not add up"
         );
         rep.iter().map(|r| r.fingerprint).collect()
     }
@@ -1536,8 +1530,8 @@ mod tests {
         b.run_until(2 * DAY);
         assert_eq!(fa, check(&b));
 
-        // Con reparto automático por carga y ciudades de distinto tamaño, el resultado
-        // tampoco depende de dónde se ejecuta cada ciudad.
+        // With automatic load balancing and cities of different sizes, the result
+        // does not depend on where each city runs either.
         let mut c = World::new(WorldParams {
             rebalance_every_s: 3600,
             size_variation: 0.6,
@@ -1565,7 +1559,7 @@ mod tests {
             let l = w.layout(0);
             let y0 = l.size / 2.0;
             let mut out = vec![
-                // Calle norte-sur que cruza la avenida, y una curva.
+                // North-south street crossing the avenue, and a curve.
                 w.order(
                     0,
                     Order::Road {
@@ -1584,7 +1578,7 @@ mod tests {
                         avenue: false,
                     },
                 ),
-                // Fuera del terreno: rechazada.
+                // Outside the land: rejected.
                 w.order(
                     0,
                     Order::Road {
@@ -1596,7 +1590,7 @@ mod tests {
                 ),
             ];
             let l = w.layout(0);
-            // Calle suelta, sin conexión: su solar no se puede zonificar.
+            // Loose street, not connected: its lot can't be zoned.
             let lone = w.order(
                 0,
                 Order::Road {
@@ -1618,18 +1612,14 @@ mod tests {
                     kind: BuildingKind::Residential,
                 },
             ));
-            // Zonificar los solares vacíos junto a la calle nueva.
+            // Zone the empty lots along the new street.
             let empty: Vec<u32> = (0..l.lots.len() as u32)
                 .filter(|&b| {
                     l.lots[b as usize].2 == BuildingKind::Empty as u8
                         && (l.lots[b as usize].0.x - 500.0).abs() < 30.0
                 })
                 .collect();
-            assert!(
-                empty.len() >= 10,
-                "solares junto a la calle: {}",
-                empty.len()
-            );
+            assert!(empty.len() >= 10, "lots along the street: {}", empty.len());
             for (k, &b) in empty.iter().take(12).enumerate() {
                 let kind = [
                     BuildingKind::Residential,
@@ -1657,16 +1647,16 @@ mod tests {
         let mut w = World::new(params.clone());
         check(&w);
         let pop0 = w.total_population;
-        assert!((1..=20).contains(&pop0), "pueblo inicial de {pop0}");
+        assert!((1..=20).contains(&pop0), "initial village of {pop0}");
         let res = orders(&mut w);
         assert!(res[0].is_ok() && res[1].is_ok(), "{res:?}");
         assert!(res[2].is_err());
-        assert!(res[3].is_err(), "solar sin conexión: {:?}", res[3]);
+        assert!(res[3].is_err(), "lot without connection: {:?}", res[3]);
         assert!(res[4..res.len() - 1].iter().all(|r| r.is_ok()), "{res:?}");
         assert!(res.last().unwrap().is_err());
         let l = w.layout(0);
         assert!(l.lots.iter().any(|x| x.2 & KIND_UNDER_CONSTRUCTION != 0));
-        // La calle norte-sur parte la avenida: hay un cruce en (500, y0).
+        // The north-south street splits the avenue: there is a junction at (500, y0).
         assert!(l
             .nodes
             .iter()
@@ -1675,20 +1665,20 @@ mod tests {
         let rep = w.report();
         check(&w);
         eprintln!(
-            "pueblo inicial {pop0}; tras un día: ciudad 0 = {} (inmigrantes {}, paro {}, viviendas libres {}, puestos libres {}), ciudad 1 = {}",
+            "initial village {pop0}; after one day: city 0 = {} (immigrants {}, unemployed {}, vacant homes {}, job openings {}), city 1 = {}",
             rep[0].residents, rep[0].stats.immigrants, rep[0].unemployed, rep[0].free_homes, rep[0].free_jobs, rep[1].residents
         );
         assert!(
             rep[0].residents > rep[1].residents,
-            "la ciudad con obras crece más"
+            "the city with constructions grows more"
         );
         assert!(rep[0].stats.immigrants > 0);
         let l = w.layout(0);
         assert!(l.lots.iter().all(|x| x.2 & KIND_UNDER_CONSTRUCTION == 0));
         assert!(!w.dirty_layouts.is_empty());
 
-        // Las órdenes son deterministas: repetirlas en otro reparto da el mismo mundo,
-        // también tras mover la ciudad de worker (snapshot con la red libre).
+        // Orders are deterministic: repeating them with other balancing gives the same world,
+        // also after moving the city to another worker (snapshot with the free-form network).
         let mut b = World::new(WorldParams {
             workers: 1,
             ..params.clone()
@@ -1706,7 +1696,7 @@ mod tests {
 
     #[test]
     fn taxes_pay_for_roads_and_schools() {
-        // Dos pueblos iguales; uno con impuestos altos. Mismo plano en los dos.
+        // Two identical villages; one with high taxes. Same layout in both.
         let params = WorldParams {
             cities: 2,
             citizens_per_city: 20_000,
@@ -1776,7 +1766,7 @@ mod tests {
                 },
             )
             .unwrap();
-            // Solo la ciudad 0 tiene bomberos, comisaría y centro de salud.
+            // Only city 0 has a fire station, a police station and a clinic.
             if hex == 0 {
                 for (k, kind) in [
                     BuildingKind::FireStation,
@@ -1802,18 +1792,18 @@ mod tests {
             w.run_until(d * DAY + HOUR);
             let r = &w.report()[0];
             if d == 20 {
-                // Del día 10 al 20 los vecinos gastan en tiendas la mayor parte de lo que
-                // cobran (parte de su ocio es el parque, que es gratis).
+                // From day 10 to 20 residents spend most of what they earn in shops
+                // (part of their leisure is the park, which is free).
                 let (dw, ds) = (r.stats.wages_paid - last.0, r.stats.sales - last.1);
                 eprintln!(
-                    "  gasto en tiendas del día 10 al 20: {:.0} % del sueldo",
+                    "  shop spending from day 10 to 20: {:.0}% of wages",
                     100.0 * ds as f64 / dw as f64
                 );
-                assert!(ds as f64 > 0.6 * dw as f64, "gastan {ds} de {dw}");
+                assert!(ds as f64 > 0.6 * dw as f64, "they spend {ds} of {dw}");
             }
             last = (r.stats.wages_paid, r.stats.sales);
             eprintln!(
-                "día {d}: hab {} · caja tiendas {} € · oficinas {} € · vecinos {} € · sueldos {} € · ventas {} €",
+                "day {d}: pop {} · shop cash €{} · offices €{} · residents €{} · wages €{} · sales €{}",
                 r.residents, r.cash_by_kind[1] / 100, r.cash_by_kind[2] / 100, r.citizen_money / 100,
                 r.stats.wages_paid / 100, r.stats.sales / 100
             );
@@ -1823,47 +1813,51 @@ mod tests {
         for r in &rep {
             let b = &r.budget;
             eprintln!(
-                "ciudad {}: renta {} %, ventas {} %; ayer: renta {} €, ventas {} €, calles {} €, colegios {} €; habitantes {}; demanda viv {} tiendas {} trabajo {}",
+                "city {}: income {}%, sales {}%; yesterday: income €{}, sales €{}, streets €{}, schools €{}; population {}; demand homes {} shops {} jobs {}",
                 r.hex, b.income_tax_pct, b.sales_tax_pct,
                 b.yesterday[0] / 100, b.yesterday[1] / 100, b.yesterday[2] / 100, b.yesterday[3] / 100,
                 r.residents, r.demand_homes, r.demand_shops, r.demand_jobs
             );
             eprintln!(
-                "  parque: {} visitas; sin parque cerca: {}",
+                "  park: {} visits; no park nearby: {}",
                 r.stats.park_visits, r.demand_parks
             );
             assert!(b.yesterday[crate::city::BUDGET_INCOME_TAX] > 0);
             assert!(b.yesterday[crate::city::BUDGET_ROADS] < 0);
-            // (En la ciudad sin bomberos el colegio puede haber ardido.)
+            // (In the city without firefighters the school may have burned down.)
             assert!(r.hex == 1 || b.yesterday[crate::city::BUDGET_SCHOOLS] < 0);
             assert!(b.yesterday[crate::city::BUDGET_PARKS] < 0);
-            assert!(r.stats.park_visits > 0, "nadie va al parque");
+            assert!(r.stats.park_visits > 0, "nobody goes to the park");
         }
         for r in &rep {
             eprintln!(
-                "  ciudad {}: incendios {}, apagados {}, edificios perdidos {}; sin bomberos cerca {}",
-                r.hex, r.stats.fires, r.stats.fires_put_out, r.stats.buildings_burned, r.demand_fire
+                "  city {}: fires {}, put out {}, buildings lost {}; no firefighters nearby {}",
+                r.hex,
+                r.stats.fires,
+                r.stats.fires_put_out,
+                r.stats.buildings_burned,
+                r.demand_fire
             );
         }
         assert!(
             rep[0].stats.fires_put_out > 0,
-            "los bomberos no han apagado nada"
+            "the firefighters put nothing out"
         );
-        // (Alguno puede perderse antes de que el parque de bomberos tenga plantilla.)
+        // (One may be lost before the fire station has staff.)
         assert!(rep[0].stats.fires_put_out > 3 * rep[0].stats.buildings_burned);
         assert!(
             rep[1].stats.buildings_burned > 0,
-            "sin bomberos no arde nada"
+            "without firefighters nothing burns"
         );
         assert!(rep[0].budget.yesterday[crate::city::BUDGET_FIRE] < 0);
         for r in &rep {
             eprintln!(
-                "  ciudad {}: enfermos atendidos {}, sin médico {}; robos {}, parados por la policía {}; sin comisaría {}, sin centro de salud {}",
+                "  city {}: sick treated {}, without a doctor {}; robberies {}, stopped by the police {}; no police station {}, no clinic {}",
                 r.hex, r.stats.sick_treated, r.stats.sick_untreated, r.stats.crimes,
                 r.stats.crimes_stopped, r.demand_police, r.demand_health
             );
         }
-        assert!(rep[0].stats.sick_treated > 0, "nadie va al centro de salud");
+        assert!(rep[0].stats.sick_treated > 0, "nobody goes to the clinic");
         assert!(rep[0].stats.sick_treated > rep[0].stats.sick_untreated);
         assert_eq!(rep[1].stats.sick_treated, 0);
         assert!(rep[1].stats.sick_untreated > 0);
@@ -1871,45 +1865,45 @@ mod tests {
         assert!(rep[1].demand_police > 0 && rep[1].demand_health > 0);
         assert!(rep[0].budget.yesterday[crate::city::BUDGET_POLICE] < 0);
         assert!(rep[0].budget.yesterday[crate::city::BUDGET_HEALTH] < 0);
-        // Con policía, casi ningún robo sale bien (alguno antes de que tenga plantilla).
+        // With police, almost no robbery succeeds (maybe one before it has staff).
         assert!(rep[0].stats.crimes <= rep[0].stats.crimes_stopped);
-        // Con impuestos altos se cobra más por cada euro de sueldo.
+        // With high taxes more is collected per euro of wages.
         let per_wage =
             |r: &CityReport| r.budget.yesterday[0] as f64 / r.stats.wages_paid.max(1) as f64;
         assert!(per_wage(&rep[1]) > per_wage(&rep[0]));
-        // Impuesto a empresas: las dos lo cobran; la del 25 % le saca más a cada euro
-        // vendido.
+        // Business tax: both collect it; the one at 25% gets more out of each euro
+        // sold.
         for r in &rep {
             eprintln!(
-                "  ciudad {}: empresas {} % → cobrado {} € (ayer {} €), ventas {} €",
+                "  city {}: business {}% → collected €{} (yesterday €{}), sales €{}",
                 r.hex,
                 r.budget.business_tax_pct,
                 r.stats.business_tax / 100,
                 r.budget.yesterday[crate::city::BUDGET_BUSINESS_TAX] / 100,
                 r.stats.sales / 100
             );
-            assert!(r.stats.business_tax > 0, "ninguna empresa paga");
+            assert!(r.stats.business_tax > 0, "no business pays");
             let mut v = r.budget.to_vec();
             v.push(0);
             assert_eq!(crate::city::Budget::from_vec(&v), r.budget);
         }
-        // Tiempo libre por necesidades: se eligen todas las opciones reales.
+        // Free time by needs: all the real options get chosen.
         for r in &rep {
             eprintln!(
-                "  ciudad {}: tiempo libre {:?} = {:?}",
+                "  city {}: free time {:?} = {:?}",
                 r.hex,
                 crate::needs::CHOICE_NAMES,
                 r.stats.choices
             );
             assert!(
                 r.stats.choices[..5].iter().all(|&n| n > 0),
-                "alguna opción nunca se elige"
+                "some option is never chosen"
             );
         }
-        // Salud: con centro de salud (ciudad 0) se va al médico al encontrarse mal; sin él
-        // (ciudad 1), no, y la salud media acaba siendo peor.
-        eprintln!("  salud media: {} % / {} %", rep[0].health, rep[1].health);
-        assert!(rep[0].stats.choices[5] > 0, "nadie va al médico");
+        // Health: with a clinic (city 0) people see the doctor when they feel ill; without
+        // one (city 1) they don't, and the average health ends up worse.
+        eprintln!("  average health: {}% / {}%", rep[0].health, rep[1].health);
+        assert!(rep[0].stats.choices[5] > 0, "nobody sees the doctor");
         assert_eq!(rep[1].stats.choices[5], 0);
         assert!(rep[0].health > rep[1].health);
         let per_sale = |r: &CityReport| r.stats.business_tax as f64 / r.stats.sales.max(1) as f64;
@@ -1918,8 +1912,8 @@ mod tests {
 
     #[test]
     fn police_stops_robberies_by_the_unemployed() {
-        // Dos pueblos iguales; solo el 0 tiene comisaría. Al cerrar las oficinas, la gente
-        // queda en paro y alguno roba en las tiendas.
+        // Two identical villages; only 0 has a police station. When the offices close, people
+        // lose their jobs and some rob the shops.
         let params = WorldParams {
             cities: 2,
             citizens_per_city: 20_000,
@@ -1972,7 +1966,7 @@ mod tests {
         w.run_until(4 * DAY);
         for hex in 0..2 {
             for &b in &offices[hex as usize] {
-                // (Alguna puede haber ardido ya.)
+                // (One may have burned down already.)
                 let _ = w.order(hex, Order::DemolishLot { lot: b });
             }
         }
@@ -1981,21 +1975,21 @@ mod tests {
         let rep = w.report();
         for r in &rep {
             eprintln!(
-                "  ciudad {}: parados {}, robos {}, parados por la policía {}",
+                "  city {}: unemployed {}, robberies {}, stopped by the police {}",
                 r.hex, r.unemployed, r.stats.crimes, r.stats.crimes_stopped
             );
         }
-        assert!(rep[1].stats.crimes > 0, "sin policía nadie roba");
-        assert!(rep[0].stats.crimes_stopped > 0, "la policía no para nada");
+        assert!(rep[1].stats.crimes > 0, "without police nobody robs");
+        assert!(rep[0].stats.crimes_stopped > 0, "the police stop nothing");
         assert!(rep[0].stats.crimes < rep[0].stats.crimes_stopped);
         assert!(rep[0].budget.yesterday[crate::city::BUDGET_POLICE] < 0);
     }
 
     #[test]
     fn citizens_are_born_pair_up_move_out_and_die() {
-        // Un pueblo con casas, oficinas, tiendas, colegio y centro de salud. En 40 días
-        // (40 años de vida) tiene que haber nacimientos, parejas, jóvenes que se van de
-        // casa de sus padres, jubilaciones y muertes, sin que se pierda dinero ni casas.
+        // A village with homes, offices, shops, a school and a clinic. In 40 days
+        // (40 years of life) there must be births, couples, young people moving out of
+        // their parents' home, retirements and deaths, without losing money or homes.
         let params = WorldParams {
             cities: 1,
             citizens_per_city: 20_000,
@@ -2036,12 +2030,12 @@ mod tests {
         for day in 1..=40 {
             w.run_until(day * DAY + HOUR);
             let r = &w.report()[0];
-            assert_eq!(r.home_mismatch, 0, "día {day}: viviendas que no cuadran");
+            assert_eq!(r.home_mismatch, 0, "day {day}: homes that do not add up");
             if day % 10 == 0 {
                 eprintln!(
-                    "  día {day}: residentes {} (niños {}, adultos {}, jubilados {}), \
-                     nacidos {}, muertos {}, parejas {}, se independizan {}, jubilados {}, \
-                     inmigrantes {}, viviendas libres {}",
+                    "  day {day}: residents {} (children {}, adults {}, retired {}), \
+                     born {}, dead {}, couples {}, moved out {}, retired {}, \
+                     immigrants {}, vacant homes {}",
                     r.residents,
                     r.ages[0],
                     r.ages[1],
@@ -2054,27 +2048,27 @@ mod tests {
                     r.stats.immigrants,
                     r.free_homes
                 );
-                assert!(r.residents > last / 2, "la ciudad se ha despoblado");
+                assert!(r.residents > last / 2, "the city has lost its population");
                 last = r.residents;
             }
         }
         check(&w);
         let r = &w.report()[0];
-        assert!(r.stats.births > 0, "no nace nadie");
-        assert!(r.stats.deaths > 0, "no muere nadie");
-        assert!(r.stats.couples > 0, "nadie se empareja");
-        assert!(r.stats.moved_out > 0, "nadie se independiza");
-        assert!(r.stats.retirements > 0, "nadie se jubila");
-        // Sin parques ni vecinas, nadie elige parque ni turismo.
+        assert!(r.stats.births > 0, "nobody is born");
+        assert!(r.stats.deaths > 0, "nobody dies");
+        assert!(r.stats.couples > 0, "nobody pairs up");
+        assert!(r.stats.moved_out > 0, "nobody moves out");
+        assert!(r.stats.retirements > 0, "nobody retires");
+        // Without parks or neighbors, nobody chooses the park or sightseeing.
         assert_eq!(r.stats.choices[3] + r.stats.choices[4], 0);
         assert!(r.stats.choices[1] > 0 && r.stats.choices[2] > 0);
     }
 
     #[test]
     fn abandoned_city_empties_into_its_neighbors_and_frees_the_hex() {
-        // Tres pueblos vecinos con casas, trabajo y tiendas. Se abandona el 0: sus familias
-        // se mudan a casas libres reales de los otros dos (o se van del mundo), la ciudad
-        // desaparece y su hexágono vuelve a estar libre. Ni dinero ni gente se pierden.
+        // Three neighboring villages with homes, jobs and shops. Number 0 is abandoned: its families
+        // move to real vacant homes in the other two (or leave the world), the city
+        // disappears and its hexagon is free again. Neither money nor people are lost.
         let params = WorldParams {
             cities: 3,
             citizens_per_city: 20_000,
@@ -2101,7 +2095,7 @@ mod tests {
                 .filter(|&b| l.lots[b as usize].2 == BuildingKind::Empty as u8)
                 .collect();
             for (k, &b) in lots.iter().enumerate() {
-                // En las vecinas sobran casas (no hay trabajo para llenarlas).
+                // The neighbors have spare homes (there are no jobs to fill them).
                 let homes = if hex == 0 { 2 } else { 3 };
                 let kind = match k {
                     0 => BuildingKind::School,
@@ -2116,7 +2110,7 @@ mod tests {
         check(&w);
         let before = w.report();
         eprintln!(
-            "  antes: habitantes {} / {} / {}; casas libres en las vecinas {} / {}",
+            "  before: population {} / {} / {}; vacant homes in the neighbors {} / {}",
             before[0].residents,
             before[1].residents,
             before[2].residents,
@@ -2149,12 +2143,12 @@ mod tests {
         let mut day = 4;
         while !w.destroyed.contains(&0) {
             day += 1;
-            assert!(day < 30, "la ciudad abandonada no se vacía");
+            assert!(day < 30, "the abandoned city does not empty out");
             w.run_until(day * DAY);
             if w.directory.contains_key(&0) {
                 let r = &w.report()[0];
                 eprintln!(
-                    "  día {day}: quedan {} vecinos y {} visitantes; se han mudado {}, se han ido del mundo {}",
+                    "  day {day}: {} residents and {} visitors left; {} have moved, {} have left the world",
                     r.residents, r.visitors, r.stats.moved_away, r.stats.emigrants
                 );
                 assert_eq!(r.home_mismatch, 0);
@@ -2166,16 +2160,16 @@ mod tests {
         assert_eq!(rep.len(), 2);
         let moved_in: u64 = rep.iter().map(|r| r.stats.moved_in).sum();
         eprintln!(
-            "  ciudad borrada el día {day}; llegaron mudándose {moved_in}; habitantes ahora {} / {}",
+            "  city deleted on day {day}; moved in {moved_in}; population now {} / {}",
             rep[0].residents, rep[1].residents
         );
-        assert!(moved_in > 0, "nadie se ha mudado a las vecinas");
+        assert!(moved_in > 0, "nobody has moved to the neighbors");
         for r in &rep {
             assert_eq!(r.home_mismatch, 0);
         }
         assert!(w.cell_of(0).is_none());
         assert_eq!(w.neighbors_of(1).contains(&0), false);
-        // El hexágono vuelve a estar libre para un jugador nuevo.
+        // The hexagon is free again for a new player.
         let hex = w.found_city(cell).unwrap();
         w.run_until((day + 2) * DAY);
         check(&w);
@@ -2184,9 +2178,9 @@ mod tests {
 
     #[test]
     fn families_move_to_the_city_where_they_work() {
-        // El pueblo 0 tiene casas pero casi nada de trabajo; el 1, mucho trabajo. Los
-        // parados del 0 consiguen puesto en el 1 por el mercado y, cuando en el 1 hay
-        // casas libres, se mudan allí con su familia sin perder el puesto.
+        // Village 0 has homes but almost no jobs; village 1 has many jobs. The unemployed
+        // people of 0 get jobs in 1 through the market and, when 1 has vacant
+        // homes, they move there with their family without losing the job.
         let params = WorldParams {
             cities: 2,
             citizens_per_city: 20_000,
@@ -2234,11 +2228,11 @@ mod tests {
         w.run_until(5 * DAY);
         let r = w.report();
         eprintln!(
-            "  día 5: trabajan en la vecina {}; habitantes {} / {}",
+            "  day 5: working in the neighbor {}; population {} / {}",
             r[0].stats.hired_elsewhere, r[0].residents, r[1].residents
         );
         assert!(r[0].stats.hired_elsewhere > 0);
-        // Ahora el 1 construye viviendas.
+        // Now 1 builds homes.
         for &b in &lots_of[1][half..] {
             let _ = w.order(
                 1,
@@ -2252,17 +2246,17 @@ mod tests {
         check(&w);
         let r = w.report();
         eprintln!(
-            "  día 10: se mudan por trabajo {}; llegan al 1 {}; habitantes {} / {}; parados {} / {}",
+            "  day 10: moving for work {}; arriving in 1 {}; population {} / {}; unemployed {} / {}",
             r[0].stats.moved_for_work, r[1].stats.moved_in, r[0].residents, r[1].residents,
             r[0].unemployed, r[1].unemployed
         );
         assert!(
             r[0].stats.moved_for_work > 0,
-            "nadie se muda a donde trabaja"
+            "nobody moves to where they work"
         );
         assert!(r[1].stats.moved_in > 0);
-        // Alguna casa libre puede ocuparla antes un inmigrante: son pocos los que llegan
-        // y ya no la encuentran.
+        // An immigrant may take a vacant home first: only a few arrive
+        // and no longer find it.
         assert!(r[1].stats.migrants_turned_away * 20 < r[1].stats.moved_in);
         for x in &r {
             assert_eq!(x.home_mismatch, 0);
@@ -2271,8 +2265,8 @@ mod tests {
 
     #[test]
     fn factories_supply_shops_by_truck() {
-        // Dos pueblos vecinos; solo el 0 tiene industria. Las tiendas del 1 le compran a
-        // él (en camión por la carretera) y lo que no tiene lo traen de fuera del mapa.
+        // Two neighboring villages; only 0 has industry. The shops of 1 buy from
+        // it (by truck on the highway) and what it lacks they bring from off the map.
         let params = WorldParams {
             cities: 2,
             citizens_per_city: 20_000,
@@ -2315,21 +2309,24 @@ mod tests {
         for r in &rep {
             let s = &r.stats;
             eprintln!(
-                "  ciudad {}: producidas {}, a tiendas de la ciudad {}, de fuera {}, de la vecina {}, a la vecina {}, vendidas {}, sin existencias {}, demanda industria {}",
+                "  city {}: produced {}, to shops in the city {}, from outside {}, from the neighbor {}, to the neighbor {}, sold {}, out of stock {}, industry demand {}",
                 r.hex, s.goods_produced, s.goods_local, s.goods_imported, s.goods_from_neighbors,
                 s.goods_exported, s.goods_sold, s.out_of_stock, r.demand_industry
             );
         }
         let (a, b) = (&rep[0].stats, &rep[1].stats);
-        assert!(a.goods_produced > 0, "las fábricas no producen");
-        assert!(a.goods_local > 0, "ninguna tienda compra a las fábricas");
+        assert!(a.goods_produced > 0, "the factories do not produce");
+        assert!(a.goods_local > 0, "no shop buys from the factories");
         assert!(a.goods_sold > 0 && b.goods_sold > 0);
         assert_eq!(b.goods_produced + b.goods_local, 0);
-        // La ciudad 1 compra a las fábricas de su vecina (y lo demás, de fuera).
-        assert!(b.goods_from_neighbors > 0, "no llega nada de la vecina");
+        // City 1 buys from its neighbor's factories (and the rest, from outside).
+        assert!(
+            b.goods_from_neighbors > 0,
+            "nothing arrives from the neighbor"
+        );
         assert!(a.goods_exported >= b.goods_from_neighbors);
         assert!(b.goods_from_neighbors <= b.goods_ordered_out);
-        // Lo vendido sale de lo que llegó a las tiendas (más lo que tenían al abrir).
+        // What was sold comes from what reached the shops (plus what they had when opening).
         assert!(a.goods_sold <= a.goods_local + a.goods_imported + 60 * 40);
     }
 
@@ -2346,7 +2343,7 @@ mod tests {
         let t = l.terrain;
         let y = l.size / 2.0 + 300.0;
         let rx = t.river_x(y);
-        // Acabar en el agua: no.
+        // Ending in the water: no.
         assert!(w
             .order(
                 0,
@@ -2358,7 +2355,7 @@ mod tests {
                 }
             )
             .is_err());
-        // Cruzar el río: sí, con puente y más caro.
+        // Crossing the river: yes, with a bridge and more expensive.
         let r = w
             .order(
                 0,
@@ -2371,15 +2368,15 @@ mod tests {
             )
             .unwrap();
         eprintln!("{r}");
-        assert!(r.contains("en puente"), "{r}");
-        // Ningún solar en el agua ni en cuesta fuerte.
+        assert!(r.contains("of bridge"), "{r}");
+        // No lot in the water or on a steep slope.
         let l = w.layout(0);
         for lot in &l.lots {
             if lot.2 == BuildingKind::Empty as u8 {
                 assert!(!t.is_water(lot.0.x, lot.0.y));
             }
         }
-        // Cruzar otra calle encima del agua: no.
+        // Crossing another street over the water: no.
         assert!(w
             .order(
                 0,
@@ -2424,9 +2421,9 @@ mod tests {
                 )
                 .unwrap();
             }
-            // Ciudad 0: solo oficinas. Ciudad 1: solo viviendas, y se derriba su única
-            // oficina. La gente de la 1 tendrá que trabajar en la 0, y sus tiendas pagarán
-            // los servicios a las oficinas de la 0.
+            // City 0: only offices. City 1: only homes, and its only office is
+            // demolished. The people of 1 will have to work in 0, and its shops will pay
+            // the offices of 0 for services.
             let l1 = w.layout(1);
             for b in 0..l1.lots.len() as u32 {
                 if l1.lots[b as usize].2 == BuildingKind::Office as u8 {
@@ -2454,7 +2451,7 @@ mod tests {
                 .unwrap();
             }
             w.run_until(DAY);
-            // Demoler las viviendas iniciales de la ciudad 0 (con gente dentro).
+            // Demolish the initial homes of city 0 (with people inside).
             let l = w.layout(0);
             let homes: Vec<u32> = (0..l.lots.len() as u32)
                 .filter(|&b| l.lots[b as usize].2 == BuildingKind::Residential as u8)
@@ -2479,23 +2476,23 @@ mod tests {
             .filter(|&&b| l.lots[b as usize].2 != BuildingKind::Empty as u8)
             .count();
         eprintln!(
-            "contratados en la vecina: {}; ciudad 0: emigrados {}, mudanzas {}, a la vecina {}, despidos {}, edificios sin derribar {left}; propuestas {}",
+            "hired in the neighbor: {}; city 0: emigrated {}, moves {}, to the neighbor {}, laid off {}, buildings not torn down {left}; proposals {}",
             rep[1].stats.hired_elsewhere, rep[0].stats.emigrants, rep[0].stats.relocations, rep[0].stats.moved_away, rep[0].stats.layoffs, w.market_proposals
         );
         assert!(
             rep[1].stats.hired_elsewhere > 0,
-            "nadie de la ciudad 1 trabaja en la 0"
+            "nobody from city 1 works in 0"
         );
-        // Sin casa libre en su ciudad, se mudan a la vecina (o se van del mundo).
+        // With no vacant home in their city, they move to the neighbor (or leave the world).
         assert!(rep[0].stats.emigrants + rep[0].stats.relocations + rep[0].stats.moved_away > 0);
         eprintln!(
-            "servicios pagados a oficinas de otra ciudad: {} €",
+            "services paid to offices in another city: €{}",
             w.services_between_cities / 100
         );
         assert!(w.services_between_cities > 0);
-        assert_eq!(left, 0, "las viviendas vacías se derriban");
+        assert_eq!(left, 0, "empty homes are torn down");
 
-        // Calles: no se puede quitar una con edificios; una suelta sí, con reembolso.
+        // Streets: one with buildings can't be removed; a loose one can, with a refund.
         let l = w.layout(0);
         let busy = l
             .lots
@@ -2520,7 +2517,7 @@ mod tests {
         assert_eq!(w.layout(0).edges[lone as usize].3, crate::roads::KIND_DEAD);
         check(&w);
 
-        // Determinista con otro reparto de workers.
+        // Deterministic with a different spread over workers.
         let mut b = World::new(WorldParams {
             workers: 1,
             ..params
@@ -2550,17 +2547,17 @@ mod tests {
         w.run_until(8 * HOUR);
         assert!(
             w.neighbors_of(0).contains(&1),
-            "las dos primeras son vecinas"
+            "the first two are neighbors"
         );
-        // Agua, ocupado o lejos: rechazado.
+        // Water, taken or far away: rejected.
         assert!(w.found_city(w.cells[0]).is_err());
         let far = protocol::planet::Planet::new(1234).start_cell();
         assert!(w.found_city(u64::from(far)).is_err());
         let offered = w.planet.offered(&w.cells);
         let cell = offered[offered.len() / 2];
-        let hex = w.found_city(cell).expect("fundar");
+        let hex = w.found_city(cell).expect("found");
         assert_eq!(hex, 2);
-        assert!(!w.neighbors_of(2).is_empty(), "la nueva tiene vecinas");
+        assert!(!w.neighbors_of(2).is_empty(), "the new one has neighbors");
         for n in w.neighbors_of(2) {
             assert!(w.neighbors_of(n).contains(&2));
         }
@@ -2569,7 +2566,7 @@ mod tests {
         check(&w);
         let rep = w.report();
         assert_eq!(rep.len(), 3);
-        assert!(rep[2].residents > 0, "la ciudad nueva tiene vecinos");
+        assert!(rep[2].residents > 0, "the new city has residents");
         assert!(w.layout(2).neighbors.len() == w.neighbors_of(2).len());
     }
 
@@ -2584,10 +2581,10 @@ mod tests {
         let mut a = World::new(params.clone());
         a.run_until(9 * HOUR);
         let offered = a.planet.offered(&a.cells);
-        a.found_city(offered[0]).expect("fundar");
+        a.found_city(offered[0]).expect("found");
         a.run_until(DAY + 8 * HOUR);
         let data = a.save();
-        // Otro reparto de workers al cargar: el resultado debe ser el mismo.
+        // A different spread over workers on load: the result must be the same.
         let mut b = World::load(
             WorldParams {
                 workers: 1,
@@ -2595,19 +2592,19 @@ mod tests {
             },
             &data,
         )
-        .expect("cargar");
+        .expect("load");
         assert_eq!(b.now, a.now);
         assert_eq!(b.cells, a.cells);
         assert_eq!(check(&b), check(&a));
         a.run_until(2 * DAY + 8 * HOUR);
         b.run_until(2 * DAY + 8 * HOUR);
-        assert_eq!(check(&a), check(&b), "tras cargar, el mundo sigue igual");
+        assert_eq!(check(&a), check(&b), "after loading, the world is the same");
         let ra = a.report();
         let rb = b.report();
         for (x, y) in ra.iter().zip(&rb) {
             assert_eq!(x.stats.immigrants, y.stats.immigrants);
             assert_eq!(x.treasury, y.treasury);
         }
-        println!("mundo guardado: {} KB", data.len() / 1024);
+        println!("world saved: {} KB", data.len() / 1024);
     }
 }

@@ -1,14 +1,14 @@
-//! Cuentas de jugador: un nombre y una clave secreta que el navegador guarda para volver
-//! a entrar. Cada ciudad tiene como mucho un dueño, y solo él puede construir en ella;
-//! los demás la miran.
+//! Player accounts: a name and a secret key that the browser keeps to log back
+//! in. Each city has at most one owner, and only the owner can build in it;
+//! everyone else just watches.
 //!
-//! Todavía no hay contraseñas: la clave es un número aleatorio de 128 bits que solo
-//! conoce el navegador que creó la cuenta (y este servidor). Se guarda con el mundo.
+//! There are no passwords yet: the key is a random 128-bit number known only to
+//! the browser that created the account (and this server). It is saved with the world.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Ciudades que puede gobernar un jugador a la vez.
+/// Cities a player can run at once.
 pub const MAX_CITIES: usize = 1;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -16,7 +16,7 @@ pub struct Player {
     pub name: String,
     pub token: String,
     pub cities: Vec<u32>,
-    /// Tiempo de juego al crear la cuenta y la última vez que entró (para el abandono).
+    /// Game time when the account was created and when it last logged in (for abandonment).
     pub created: u32,
     pub last_seen: u32,
 }
@@ -24,7 +24,7 @@ pub struct Player {
 #[derive(Serialize, Deserialize, Default, Debug)]
 pub struct Accounts {
     pub players: Vec<Player>,
-    /// Dueño de cada ciudad (índice en `players`).
+    /// Owner of each city (index into `players`).
     #[serde(skip)]
     owner: HashMap<u32, usize>,
     #[serde(skip)]
@@ -34,13 +34,13 @@ pub struct Accounts {
 impl Accounts {
     pub fn from_bytes(b: &[u8]) -> Result<Accounts, String> {
         let mut a: Accounts =
-            postcard::from_bytes(b).map_err(|e| format!("cuentas no válidas: {e}"))?;
+            postcard::from_bytes(b).map_err(|e| format!("invalid accounts: {e}"))?;
         a.reindex();
         Ok(a)
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
-        postcard::to_allocvec(self).expect("serializar cuentas")
+        postcard::to_allocvec(self).expect("serialize accounts")
     }
 
     fn reindex(&mut self) {
@@ -58,7 +58,7 @@ impl Accounts {
         &self.players[id]
     }
 
-    /// Nombre del dueño de una ciudad (vacío si no tiene).
+    /// Name of a city's owner (empty if it has none).
     pub fn owner_name(&self, hex: u32) -> String {
         self.owner
             .get(&hex)
@@ -74,17 +74,17 @@ impl Accounts {
         let name = name.trim();
         let n = name.chars().count();
         if !(3..=20).contains(&n) {
-            return Err("El nombre debe tener entre 3 y 20 letras".into());
+            return Err("Your name must be between 3 and 20 characters long".into());
         }
         if !name
             .chars()
             .all(|c| c.is_alphanumeric() || c == ' ' || c == '-' || c == '_')
         {
-            return Err("El nombre solo puede llevar letras, números, espacios, - y _".into());
+            return Err("Your name can only contain letters, numbers, spaces, - and _".into());
         }
         let low = name.to_lowercase();
         if self.players.iter().any(|p| p.name.to_lowercase() == low) {
-            return Err(format!("Ya hay un jugador que se llama {name}"));
+            return Err(format!("There is already a player called {name}"));
         }
         let token = new_token()?;
         self.players.push(Player {
@@ -105,10 +105,10 @@ impl Accounts {
         Some(id)
     }
 
-    /// ¿Puede este jugador quedarse (o fundar) otra ciudad?
+    /// Can this player claim (or found) another city?
     pub fn can_take(&self, id: usize) -> Result<(), String> {
         if self.players[id].cities.len() >= MAX_CITIES {
-            return Err("Ya gobiernas una ciudad".into());
+            return Err("You already run a city".into());
         }
         Ok(())
     }
@@ -119,12 +119,12 @@ impl Accounts {
         self.owner.insert(hex, id);
     }
 
-    /// El jugador ha hecho algo (entrar, dar una orden): sigue activo.
+    /// The player did something (logged in, gave an order): still active.
     pub fn touch(&mut self, id: usize, now: u32) {
         self.players[id].last_seen = now;
     }
 
-    /// Ciudades cuyo dueño lleva más de `limit` segundos de juego sin aparecer.
+    /// Cities whose owner has not shown up for more than `limit` game seconds.
     pub fn inactive(&self, now: u32, limit: u32) -> Vec<u32> {
         let mut v: Vec<u32> = self
             .players
@@ -136,31 +136,31 @@ impl Accounts {
         v
     }
 
-    /// La ciudad deja de tener dueño (se ha abandonado): el jugador puede fundar otra.
+    /// The city no longer has an owner (it was abandoned): the player can found another.
     pub fn take_away(&mut self, hex: u32) {
         if let Some(i) = self.owner.remove(&hex) {
             self.players[i].cities.retain(|&c| c != hex);
         }
     }
 
-    /// Comprueba que `player` gobierna `hex`.
+    /// Checks that `player` runs `hex`.
     pub fn check_owner(&self, player: Option<usize>, hex: u32) -> Result<(), String> {
         match (player, self.owner(hex)) {
-            (_, None) => Err("Esta ciudad no tiene dueño: quédatela para construir".into()),
-            (None, Some(_)) => Err("Entra con tu nombre para construir".into()),
+            (_, None) => Err("This city has no owner: claim it to build here".into()),
+            (None, Some(_)) => Err("Enter your name to build".into()),
             (Some(p), Some(o)) if p == o => Ok(()),
             (Some(_), Some(o)) => Err(format!(
-                "Esta ciudad es de {}: solo puedes mirar",
+                "This city belongs to {}: you can only look",
                 self.players[o].name
             )),
         }
     }
 }
 
-/// Clave aleatoria de 128 bits en hexadecimal.
+/// Random 128-bit key in hexadecimal.
 fn new_token() -> Result<String, String> {
     let mut b = [0u8; 16];
-    getrandom::fill(&mut b).map_err(|e| format!("sin números aleatorios: {e}"))?;
+    getrandom::fill(&mut b).map_err(|e| format!("no random numbers: {e}"))?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
@@ -172,9 +172,9 @@ mod tests {
     fn register_login_and_ownership() {
         let mut a = Accounts::default();
         let ana = a.register("Ana", 10).unwrap();
-        assert!(a.register("ana", 11).is_err(), "nombre repetido");
-        assert!(a.register("x", 11).is_err(), "nombre corto");
-        assert!(a.register("<b>hola</b>", 11).is_err(), "caracteres raros");
+        assert!(a.register("ana", 11).is_err(), "repeated name");
+        assert!(a.register("x", 11).is_err(), "short name");
+        assert!(a.register("<b>hello</b>", 11).is_err(), "odd characters");
         let bea = a.register("Bea García", 12).unwrap();
         a.give(ana, 0);
         assert!(a.can_take(ana).is_err());
@@ -182,15 +182,15 @@ mod tests {
         assert!(a.check_owner(Some(bea), 0).is_err());
         assert!(a.check_owner(None, 0).is_err());
         assert!(a.check_owner(Some(bea), 1).is_err());
-        // Guardar y cargar conserva claves y dueños.
+        // Saving and loading keeps keys and owners.
         let token = a.player(ana).token.clone();
         let mut b = Accounts::from_bytes(&a.to_bytes()).unwrap();
         assert_eq!(b.login(&token, 50), Some(ana));
         assert_eq!(b.player(ana).last_seen, 50);
         assert_eq!(b.owner_name(0), "Ana");
         assert_eq!(b.owner_name(1), "");
-        assert_eq!(b.login("nada", 50), None);
-        // Abandono: Ana no aparece en 100 s; su ciudad queda sin dueño y puede fundar otra.
+        assert_eq!(b.login("nothing", 50), None);
+        // Abandonment: Ana does not show up for 100 s; her city loses its owner and she can found another.
         assert_eq!(b.inactive(120, 100), Vec::<u32>::new());
         assert_eq!(b.inactive(151, 100), vec![0]);
         b.take_away(0);
