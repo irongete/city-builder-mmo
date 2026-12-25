@@ -119,6 +119,15 @@ impl Globe {
     }
 }
 
+/// The player who owns the city, on its own line; nothing if it has no owner.
+fn owner_line(c: &CityInfo) -> String {
+    if c.owner.is_empty() {
+        String::new()
+    } else {
+        format!("<span class='nick'>{}</span>", crate::esc(&c.owner))
+    }
+}
+
 #[derive(Component)]
 pub struct PlanetPart;
 #[derive(Component)]
@@ -478,10 +487,11 @@ pub fn planet_system(
         let mut html = String::new();
         for c in &globe.cities {
             html.push_str(&format!(
-                "<button class='plabel' id='pl-{}' data-hex='{}'>{}<small id='pl-{}-n'></small></button>",
+                "<button class='plabel' id='pl-{}' data-hex='{}'>{}{}<small id='pl-{}-n'></small></button>",
                 c.hex,
                 c.hex,
                 crate::esc(&c.name),
+                owner_line(c),
                 c.hex
             ));
         }
@@ -530,8 +540,9 @@ pub fn planet_system(
         gizmos.linestrip(ring, Color::WHITE);
         let tip = if let Some(c) = globe.city_at(id) {
             format!(
-                "<b>{}</b> · {} hab.<br>Clic: entrar en la ciudad",
+                "<b>{}</b>{}<div>{} hab.</div>Clic: entrar en la ciudad",
                 crate::esc(&c.name),
+                owner_line(c),
                 crate::thousands(c.population as i64)
             )
         } else if globe.offered.contains(&id) {
